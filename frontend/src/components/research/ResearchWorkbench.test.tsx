@@ -73,7 +73,7 @@ const noteEditorSpies = vi.hoisted(() => ({
   flushBeforeLeave: vi.fn(async () => null),
 }))
 
-vi.mock('@/lib/research/issue585/use-note-catalog', () => ({
+vi.mock('@/lib/research/notes/use-note-catalog', () => ({
   useNoteCatalog: () => ({
     items: noteCatalogStub.items,
     isLoading: false,
@@ -82,7 +82,7 @@ vi.mock('@/lib/research/issue585/use-note-catalog', () => ({
   }),
 }))
 
-vi.mock('@/lib/research/issue585/use-note-capabilities', () => ({
+vi.mock('@/lib/research/notes/use-note-capabilities', () => ({
   useNoteCapabilities: () => ({
     capabilities: {
       noteEditor: { available: true, reason: null },
@@ -97,7 +97,7 @@ vi.mock('@/lib/research/issue585/use-note-capabilities', () => ({
   }),
 }))
 
-vi.mock('@/lib/research/issue585/use-note-editor', () => ({
+vi.mock('@/lib/research/notes/use-note-editor', () => ({
   useNoteEditor: () => ({
     state: {
       status: 'idle',

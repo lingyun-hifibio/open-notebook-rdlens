@@ -26,11 +26,11 @@ import type {
   NoteCapabilities,
   NoteEditorActions,
   NoteEditorState,
-} from '@/lib/research/issue585/types'
-import { NoteEditorView } from '../issue585/NoteEditorView'
-import { NoteExportAction } from '../issue585/NoteExportAction'
-import { NoteSaveStatus } from '../issue585/NoteSaveStatus'
-import { useNoteWorkspaceOptional } from '../issue585/NoteWorkspaceProvider'
+} from '@/lib/research/notes/types'
+import { NoteEditorView } from '../notes/NoteEditorView'
+import { NoteExportAction } from '../notes/NoteExportAction'
+import { NoteSaveStatus } from '../notes/NoteSaveStatus'
+import { useNoteWorkspaceOptional } from '../notes/NoteWorkspaceProvider'
 import {
   TARGET_EDITOR_BACK_BAR_HEIGHT,
   resolveTargetEditorLayout,

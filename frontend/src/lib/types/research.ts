@@ -267,7 +267,7 @@ export type ResearchSaveResultResponse = SavedNoteRecord | SavedInsightRecord
 // 只描述 d2-v1 契约（`X-Research-Note-Contract: d2-v1`）新增的读取投影与
 // 能力/回执形状；旧 v1 响应没有这些键，因此全部为**加性**类型。编辑器内部
 // 状态类型（ResearchNoteD2/NoteEditorState/…）在
-// `lib/research/issue585/types.ts`，本文件只放 wire 层 DTO。
+// `lib/research/notes/types.ts`，本文件只放 wire 层 DTO。
 
 /** d2-v1 编辑格式标识（受保护 Note）；旧未保护 Note 为 null。 */
 export type ResearchNoteEditSchema = 'd2-v1'
@@ -298,7 +298,7 @@ export interface ResearchNoteCapabilityProjection {
  * 既有 `ResearchCapabilities` 是封闭接口且不在本 PR 白名单内；这里以
  * 交叉类型的方式记录新增键，供 `lib/research/api.ts::listModels` 返回类型
  * 加性扩展。解析/归一（camelCase + fail-closed）由
- * `lib/research/issue585/use-note-capabilities.ts` 负责。
+ * `lib/research/notes/use-note-capabilities.ts` 负责。
  */
 export interface ResearchNoteCapabilitiesProjection {
   note_editor?: unknown

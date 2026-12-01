@@ -556,7 +556,7 @@ vi.mock('./TargetNotesWorkspace', async () => {
 const noteWorkspaceProviderFixture = vi.hoisted(() => ({
   props: null as Record<string, unknown> | null,
 }))
-vi.mock('@/components/research/issue585/NoteWorkspaceProvider', async () => {
+vi.mock('@/components/research/notes/NoteWorkspaceProvider', async () => {
   const React = await import('react')
   return {
     NoteWorkspaceProvider: (props: { children?: React.ReactNode } & Record<string, unknown>) => {

@@ -15,7 +15,7 @@ import type {
   NoteEditorActions,
   NoteEditorState,
   ResearchNoteD2,
-} from '@/lib/research/issue585/types'
+} from '@/lib/research/notes/types'
 import {
   TargetNotesWorkspaceContext,
   type TargetNotesWorkspaceValue,

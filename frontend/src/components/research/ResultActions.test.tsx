@@ -35,7 +35,7 @@ const workspaceMock = vi.hoisted(() => ({
     openExcerptInsert: (source: unknown) => void
   },
 }))
-vi.mock('./issue585/NoteWorkspaceProvider', () => ({
+vi.mock('./notes/NoteWorkspaceProvider', () => ({
   useNoteWorkspaceOptional: () => workspaceMock.current,
 }))
 

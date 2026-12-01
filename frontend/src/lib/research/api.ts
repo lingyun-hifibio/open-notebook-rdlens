@@ -84,7 +84,7 @@ import {
   parseSessionRef,
   type ResearchSessionRef,
 } from './session-contract'
-import type { WritingSubmissionRequest } from './issue585/writing-types'
+import type { WritingSubmissionRequest } from './notes/writing-types'
 
 const researchPath = (projectId: string, ...segments: string[]): string =>
   `/v1/research/projects/${projectId}${segments.length > 0 ? `/${segments.join('/')}` : ''}`

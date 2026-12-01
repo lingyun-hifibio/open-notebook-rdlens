@@ -46,8 +46,8 @@ import { useTargetConversation } from './use-target-conversation'
 import {
   WritingLaunchProvider,
   type WritingLaunchValue,
-} from '@/lib/research/issue585/writing-launch'
-import { NoteWorkspaceProvider } from '../issue585/NoteWorkspaceProvider'
+} from '@/lib/research/notes/writing-launch'
+import { NoteWorkspaceProvider } from '../notes/NoteWorkspaceProvider'
 import { useResearchPurposeCapability } from './use-purpose-capability'
 import {
   citationReaderRequest,

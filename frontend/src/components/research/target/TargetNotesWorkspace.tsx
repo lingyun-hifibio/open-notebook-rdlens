@@ -34,30 +34,30 @@ import { useDebounce } from 'use-debounce'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
-import { useNoteCatalog } from '@/lib/research/issue585/use-note-catalog'
-import { useNoteCapabilities } from '@/lib/research/issue585/use-note-capabilities'
-import { getNoteD2, normalizeNoteApiError } from '@/lib/research/issue585/note-client'
-import { useNoteDelete } from '@/lib/research/issue585/use-note-delete'
-import { useNoteEditor } from '@/lib/research/issue585/use-note-editor'
-import { useNoteEnable } from '@/lib/research/issue585/use-note-enable'
+import { useNoteCatalog } from '@/lib/research/notes/use-note-catalog'
+import { useNoteCapabilities } from '@/lib/research/notes/use-note-capabilities'
+import { getNoteD2, normalizeNoteApiError } from '@/lib/research/notes/note-client'
+import { useNoteDelete } from '@/lib/research/notes/use-note-delete'
+import { useNoteEditor } from '@/lib/research/notes/use-note-editor'
+import { useNoteEnable } from '@/lib/research/notes/use-note-enable'
 import {
   listRecoverableNoteDrafts,
   readNoteDraftForRetrieval,
   readOrCreateNoteDraftTabId,
   type RecoverableNoteDraftSummary,
-} from '@/lib/research/issue585/note-draft-cache'
-import { downloadLocalDraftMarkdown } from '@/lib/research/issue585/note-download'
+} from '@/lib/research/notes/note-draft-cache'
+import { downloadLocalDraftMarkdown } from '@/lib/research/notes/note-download'
 import type {
   NoteCapabilitiesResult,
   NoteDraftCacheRecord,
   NoteEditorActions,
   NoteEditorState,
   ResearchNoteD2,
-} from '@/lib/research/issue585/types'
-import { NoteDeleteDialog } from '../issue585/NoteDeleteDialog'
-import { NoteEnableDialog } from '../issue585/NoteEnableDialog'
-import { useNoteWorkspaceOptional } from '../issue585/NoteWorkspaceProvider'
-import { blockReasonLabelKey, noteErrorLabelKey } from '../issue585/note-ui-labels'
+} from '@/lib/research/notes/types'
+import { NoteDeleteDialog } from '../notes/NoteDeleteDialog'
+import { NoteEnableDialog } from '../notes/NoteEnableDialog'
+import { useNoteWorkspaceOptional } from '../notes/NoteWorkspaceProvider'
+import { blockReasonLabelKey, noteErrorLabelKey } from '../notes/note-ui-labels'
 import {
   attachedEditorRequest,
   openEditorRequest,

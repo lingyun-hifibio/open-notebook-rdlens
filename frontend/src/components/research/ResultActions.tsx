@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
-import { useNoteWorkspaceOptional } from './issue585/NoteWorkspaceProvider'
+import { useNoteWorkspaceOptional } from './notes/NoteWorkspaceProvider'
 import { useSaveResearchResult, useSavedResultEntry } from '@/lib/hooks/use-research'
 import { buildResultCopyText, type ResultCopyCitation } from './result-copy'
 import type {
