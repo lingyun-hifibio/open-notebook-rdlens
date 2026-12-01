@@ -13,8 +13,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
-import type { ResearchNoteD2 } from '@/lib/research/issue585/types'
-import { NoteWorkspaceProvider } from '../issue585/NoteWorkspaceProvider'
+import type { ResearchNoteD2 } from '@/lib/research/notes/types'
+import { NoteWorkspaceProvider } from '../notes/NoteWorkspaceProvider'
 import {
   TargetNotesWorkspaceProvider,
   useTargetNotesWorkspace,
@@ -56,8 +56,8 @@ const clientMock = vi.hoisted(() => ({
   getNoteD2: vi.fn(),
 }))
 
-vi.mock('@/lib/research/issue585/note-client', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/research/issue585/note-client')>()
+vi.mock('@/lib/research/notes/note-client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/research/notes/note-client')>()
   return {
     ...actual,
     listNotesD2: clientMock.listNotesD2,

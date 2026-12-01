@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
-import type { NoteEditorState, ResearchNoteD2 } from '@/lib/research/issue585/types'
+import type { NoteEditorState, ResearchNoteD2 } from '@/lib/research/notes/types'
 import { openEditorRequest } from './target-editor-state'
 import {
   TargetNotesWorkspaceProvider,
@@ -34,7 +34,7 @@ const noteWorkspaceMock = vi.hoisted(() => ({
   openExcerptInsert: vi.fn(),
   insertionAvailable: true,
 }))
-vi.mock('../issue585/NoteWorkspaceProvider', () => ({
+vi.mock('../notes/NoteWorkspaceProvider', () => ({
   useNoteWorkspaceOptional: () => ({
     pendingOpenNote: noteWorkspaceMock.pendingOpenNote,
     notesChangedSeq: noteWorkspaceMock.notesChangedSeq,
@@ -62,7 +62,7 @@ const catalogMock = vi.hoisted(() => ({
   items: [] as ResearchNoteD2[],
   refresh: vi.fn(async () => undefined),
 }))
-vi.mock('@/lib/research/issue585/use-note-catalog', () => ({
+vi.mock('@/lib/research/notes/use-note-catalog', () => ({
   useNoteCatalog: () => ({
     items: catalogMock.items,
     isLoading: false,
@@ -71,7 +71,7 @@ vi.mock('@/lib/research/issue585/use-note-catalog', () => ({
   }),
 }))
 
-vi.mock('@/lib/research/issue585/use-note-capabilities', () => ({
+vi.mock('@/lib/research/notes/use-note-capabilities', () => ({
   useNoteCapabilities: () => ({
     capabilities: {
       noteEditor: { available: true, reason: null },
@@ -129,7 +129,7 @@ const editorMock = vi.hoisted(() => {
   }
   return { state: null as unknown as NoteEditorState, actions }
 })
-vi.mock('@/lib/research/issue585/use-note-editor', () => ({
+vi.mock('@/lib/research/notes/use-note-editor', () => ({
   useNoteEditor: () => ({ state: editorMock.state, actions: editorMock.actions }),
 }))
 
@@ -144,7 +144,7 @@ const deleteMock = vi.hoisted(() => ({
     reconfirm: vi.fn(),
   },
 }))
-vi.mock('@/lib/research/issue585/use-note-delete', () => ({
+vi.mock('@/lib/research/notes/use-note-delete', () => ({
   useNoteDelete: () => deleteMock,
 }))
 
@@ -158,7 +158,7 @@ const enableMock = vi.hoisted(() => ({
     dismiss: vi.fn(),
   },
 }))
-vi.mock('@/lib/research/issue585/use-note-enable', () => ({
+vi.mock('@/lib/research/notes/use-note-enable', () => ({
   useNoteEnable: () => enableMock,
 }))
 

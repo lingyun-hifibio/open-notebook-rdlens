@@ -13,15 +13,15 @@ import type {
   NoteEditorActions,
   NoteEditorState,
   ResearchNoteD2,
-} from '@/lib/research/issue585/types'
+} from '@/lib/research/notes/types'
 import { TargetEditorFocus } from './TargetEditorFocus'
 
-vi.mock('./issue585/NoteWorkspaceProvider', () => ({
+vi.mock('./notes/NoteWorkspaceProvider', () => ({
   useNoteWorkspaceOptional: () => null,
 }))
 
 const workspaceFixture = vi.hoisted(() => ({ current: null as unknown }))
-vi.mock('../issue585/NoteWorkspaceProvider', () => ({
+vi.mock('../notes/NoteWorkspaceProvider', () => ({
   useNoteWorkspaceOptional: () => workspaceFixture.current,
 }))
 

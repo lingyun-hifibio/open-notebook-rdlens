@@ -12,11 +12,11 @@ import { ResearchJobsProvider } from '@/components/research/ResearchJobsProvider
 import { ResearchHeader } from '@/components/research/ResearchHeader'
 import { ResearchEgressConsentDialog } from '@/components/research/ResearchEgressConsentDialog'
 import { ResearchWorkbench } from '@/components/research/ResearchWorkbench'
-import { NoteWorkspaceProvider } from '@/components/research/issue585/NoteWorkspaceProvider'
+import { NoteWorkspaceProvider } from '@/components/research/notes/NoteWorkspaceProvider'
 import {
   WritingLaunchProvider,
   type WritingLaunchValue,
-} from '@/lib/research/issue585/writing-launch'
+} from '@/lib/research/notes/writing-launch'
 import { ResearchWorkspace } from '@/components/research/ResearchWorkspace'
 import { ResearchSourceChatPanel } from '@/components/research/ResearchSourceChatPanel'
 import { ResearchLayout } from '@/components/research/ResearchLayout'

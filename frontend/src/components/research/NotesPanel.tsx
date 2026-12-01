@@ -28,33 +28,33 @@ import {
   useDeleteResearchNote,
   useUpdateResearchNote,
 } from '@/lib/hooks/use-research'
-import { useNoteCatalog } from '@/lib/research/issue585/use-note-catalog'
-import { useNoteCapabilities } from '@/lib/research/issue585/use-note-capabilities'
-import { getNoteD2, normalizeNoteApiError } from '@/lib/research/issue585/note-client'
-import { useNoteDelete } from '@/lib/research/issue585/use-note-delete'
-import { useNoteEditor } from '@/lib/research/issue585/use-note-editor'
-import { useNoteEnable } from '@/lib/research/issue585/use-note-enable'
+import { useNoteCatalog } from '@/lib/research/notes/use-note-catalog'
+import { useNoteCapabilities } from '@/lib/research/notes/use-note-capabilities'
+import { getNoteD2, normalizeNoteApiError } from '@/lib/research/notes/note-client'
+import { useNoteDelete } from '@/lib/research/notes/use-note-delete'
+import { useNoteEditor } from '@/lib/research/notes/use-note-editor'
+import { useNoteEnable } from '@/lib/research/notes/use-note-enable'
 import {
   listRecoverableNoteDrafts,
   readNoteDraftForRetrieval,
   readOrCreateNoteDraftTabId,
   type RecoverableNoteDraftSummary,
-} from '@/lib/research/issue585/note-draft-cache'
-import { downloadLocalDraftMarkdown } from '@/lib/research/issue585/note-download'
+} from '@/lib/research/notes/note-draft-cache'
+import { downloadLocalDraftMarkdown } from '@/lib/research/notes/note-download'
 import type {
   NoteDraftCacheRecord,
   NoteEditorActions,
   ResearchNoteD2,
-} from '@/lib/research/issue585/types'
+} from '@/lib/research/notes/types'
 import { AdminReadOnlyBanner } from './AdminReadOnlyBanner'
-import { NoteCatalog } from './issue585/NoteCatalog'
-import { NoteCapabilityBlocked } from './issue585/NoteCapabilityBlocked'
-import { NoteDeleteDialog } from './issue585/NoteDeleteDialog'
-import { NoteEditorView } from './issue585/NoteEditorView'
-import { NoteEnableDialog } from './issue585/NoteEnableDialog'
-import { NoteRecoveryInbox } from './issue585/NoteRecoveryInbox'
-import { useNoteWorkspaceOptional } from './issue585/NoteWorkspaceProvider'
-import { blockReasonLabelKey, noteErrorLabelKey } from './issue585/note-ui-labels'
+import { NoteCatalog } from './notes/NoteCatalog'
+import { NoteCapabilityBlocked } from './notes/NoteCapabilityBlocked'
+import { NoteDeleteDialog } from './notes/NoteDeleteDialog'
+import { NoteEditorView } from './notes/NoteEditorView'
+import { NoteEnableDialog } from './notes/NoteEnableDialog'
+import { NoteRecoveryInbox } from './notes/NoteRecoveryInbox'
+import { useNoteWorkspaceOptional } from './notes/NoteWorkspaceProvider'
+import { blockReasonLabelKey, noteErrorLabelKey } from './notes/note-ui-labels'
 
 /**
  * Notes 工作台（UI-02，REQ-SCOPE-04/REQ-API-01/REQ-DIS-01，设计 §4.4）。

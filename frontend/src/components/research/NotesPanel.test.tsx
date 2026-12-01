@@ -5,31 +5,31 @@ import { NotesPanel } from './NotesPanel'
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
 import { ResearchScopeProvider, useResearchScope } from '@/lib/research/scope'
 import * as researchApi from '@/lib/research/api'
-import { useNoteCatalog } from '@/lib/research/issue585/use-note-catalog'
-import { useNoteCapabilities } from '@/lib/research/issue585/use-note-capabilities'
-import { useNoteEditor } from '@/lib/research/issue585/use-note-editor'
-import { useNoteDelete } from '@/lib/research/issue585/use-note-delete'
-import { useNoteEnable } from '@/lib/research/issue585/use-note-enable'
+import { useNoteCatalog } from '@/lib/research/notes/use-note-catalog'
+import { useNoteCapabilities } from '@/lib/research/notes/use-note-capabilities'
+import { useNoteEditor } from '@/lib/research/notes/use-note-editor'
+import { useNoteDelete } from '@/lib/research/notes/use-note-delete'
+import { useNoteEnable } from '@/lib/research/notes/use-note-enable'
 import type {
   NoteDeleteActions,
   NoteDeleteState,
-} from '@/lib/research/issue585/note-delete'
+} from '@/lib/research/notes/note-delete'
 import type {
   NoteEnableActions,
   NoteEnableState,
-} from '@/lib/research/issue585/note-enable'
+} from '@/lib/research/notes/note-enable'
 import {
   clearNoteDraftMemoryFallback,
   readOrCreateNoteDraftTabId,
   removeNoteDraft,
   writeNoteDraft,
-} from '@/lib/research/issue585/note-draft-cache'
+} from '@/lib/research/notes/note-draft-cache'
 import type {
   NoteCapabilities,
   NoteEditorActions,
   NoteEditorState,
   ResearchNoteD2,
-} from '@/lib/research/issue585/types'
+} from '@/lib/research/notes/types'
 
 // UI-02 Red：Notes 工作台（REQ-SCOPE-04/REQ-API-01/REQ-DIS-01，设计
 // §4.4）——Owner 可 CRUD；Admin 只读（无写入口）且 403 写入失败仍以
@@ -62,31 +62,31 @@ vi.mock('@/lib/research/api', () => ({
 }))
 
 const downloadLocalDraftMarkdownMock = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/research/issue585/note-download', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/research/issue585/note-download')>()
+vi.mock('@/lib/research/notes/note-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/research/notes/note-download')>()
   return { ...actual, downloadLocalDraftMarkdown: downloadLocalDraftMarkdownMock }
 })
 
-vi.mock('@/lib/research/issue585/use-note-catalog', () => ({
+vi.mock('@/lib/research/notes/use-note-catalog', () => ({
   useNoteCatalog: vi.fn(),
 }))
-vi.mock('@/lib/research/issue585/use-note-capabilities', () => ({
+vi.mock('@/lib/research/notes/use-note-capabilities', () => ({
   useNoteCapabilities: vi.fn(),
 }))
-vi.mock('@/lib/research/issue585/use-note-editor', () => ({
+vi.mock('@/lib/research/notes/use-note-editor', () => ({
   useNoteEditor: vi.fn(),
 }))
-vi.mock('@/lib/research/issue585/use-note-enable', () => ({
+vi.mock('@/lib/research/notes/use-note-enable', () => ({
   useNoteEnable: vi.fn(),
 }))
-vi.mock('@/lib/research/issue585/use-note-delete', () => ({
+vi.mock('@/lib/research/notes/use-note-delete', () => ({
   useNoteDelete: vi.fn(),
 }))
 
 // Issue #1134（round-1 MEDIUM-1）：409 冲突后按既有权限另行读取最新版。
 const getNoteD2Mock = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/research/issue585/note-client', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/research/issue585/note-client')>()
+vi.mock('@/lib/research/notes/note-client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/research/notes/note-client')>()
   return { ...actual, getNoteD2: getNoteD2Mock }
 })
 
@@ -98,7 +98,7 @@ const workspaceMock = vi.hoisted(() => ({
     notesChangedSeq?: number
   },
 }))
-vi.mock('./issue585/NoteWorkspaceProvider', () => ({
+vi.mock('./notes/NoteWorkspaceProvider', () => ({
   useNoteWorkspaceOptional: () => workspaceMock.current,
 }))
 

@@ -39,8 +39,8 @@ import {
   joinSourceSnapshotText,
   resolveSourceCitationReading,
   type SourceCitationReadingLocator,
-} from '@/lib/research/issue585/excerpt'
-import { useNoteWorkspaceOptional } from './issue585/NoteWorkspaceProvider'
+} from '@/lib/research/notes/excerpt'
+import { useNoteWorkspaceOptional } from './notes/NoteWorkspaceProvider'
 import type {
   WireSelectionContext,
   WireSelectionProjection,

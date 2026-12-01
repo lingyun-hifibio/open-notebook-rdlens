@@ -14,11 +14,11 @@ import { ShieldCheck } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import type { ResearchNoteD2 } from '@/lib/research/issue585/types'
+import type { ResearchNoteD2 } from '@/lib/research/notes/types'
 import { AdminReadOnlyBanner } from '../AdminReadOnlyBanner'
-import { NoteCapabilityBlocked } from '../issue585/NoteCapabilityBlocked'
-import { NoteCatalog } from '../issue585/NoteCatalog'
-import { NoteRecoveryInbox } from '../issue585/NoteRecoveryInbox'
+import { NoteCapabilityBlocked } from '../notes/NoteCapabilityBlocked'
+import { NoteCatalog } from '../notes/NoteCatalog'
+import { NoteRecoveryInbox } from '../notes/NoteRecoveryInbox'
 import { useTargetNotesWorkspace } from './TargetNotesWorkspace'
 
 /**
