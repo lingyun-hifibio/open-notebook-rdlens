@@ -319,6 +319,126 @@ vi.mock('@/components/ui/markdown-renderer', () => ({
   ),
 }))
 
+// #1429：搜索历史只读入口——能力位与记录 API 替身（真实 Dialog 由
+// `SearchHistoryDialog.test.tsx` 覆盖；这里只验证 shell 接线与关闭时序）。
+const searchHistoryFixture = vi.hoisted(() => ({
+  capability: false,
+  listPage: {
+    schema_version: 'd1f-search-record-list-v1',
+    items: [
+      {
+        schema_version: 'd1f-search-record-v1',
+        record_id: 'gen_1',
+        generation_id: 'gen_1',
+        created_at: '2026-11-04T10:00:00+00:00',
+        completed_at: null,
+        query: 'prior query',
+        outcome: 'completed',
+        outcome_detail: null,
+        generation_state: 'completed',
+        requested_mode: 'auto',
+        resolved_mode: 'hybrid_rag',
+        context_level: 'focused',
+        hit_count: 1,
+        scope_mode: 'all',
+        source_total: 4,
+        failure_code: null,
+        degradation_codes: [],
+      },
+    ],
+    next_cursor: null,
+  },
+  detail: {
+    schema_version: 'd1f-search-record-v2',
+    record_id: 'gen_1',
+    generation_id: 'gen_1',
+    created_at: '2026-11-04T10:00:00+00:00',
+    completed_at: '2026-11-04T10:00:05+00:00',
+    query: 'prior query',
+    outcome: 'completed',
+    outcome_detail: null,
+    generation_state: 'completed',
+    requested_mode: 'auto',
+    resolved_mode: 'hybrid_rag',
+    context_level: 'focused',
+    hit_count: 1,
+    scope: {
+      schema_version: 'd1f-search-scope-v1',
+      contract_version: null,
+      resolution: 'execution_resolution',
+      mode: 'selected',
+      requested_source_ids: [],
+      note_ids: [],
+      resolved_source_refs: [{ document_id: 'doc_ready', document_version: 'v1' }],
+      missing_source_ids: [],
+      includes_exact_versions: true,
+      contains_document_body: false,
+      single_source_id: null,
+      warnings: [],
+      source_total: 1,
+    },
+    source_counts: { total: 1, visible: 1, restricted: 0 },
+    sources: [
+      {
+        document_id: 'doc_ready',
+        document_version: 'v1',
+        source_id: 'src_ready',
+        status: 'ready',
+        warning: null,
+      },
+    ],
+    conclusion: { text: 'prior conclusion', truncated: false },
+    degradations: [],
+    degradation_schema_version: null,
+    failure: null,
+    coverage: null,
+    record_visibility: 'visible',
+    warnings: [],
+    result_available: true,
+    hits: { total: 0, truncated: false, items: [] },
+    citations: {
+      total: 1,
+      truncated: false,
+      items: [
+        {
+          citation_id: 1,
+          chunk_id: 'chunk_1',
+          document_id: 'doc_ready',
+          document_version: 'v1',
+          page_idx: 2,
+          source_id: 'src_ready',
+          claim: 'prior claim',
+          snippet: 'prior snippet',
+          warning: null,
+        },
+      ],
+    },
+    model: { model_id: 'model_1', provider_id: 'provider_1' },
+  },
+}))
+
+vi.mock('@/lib/research/api', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/research/api')>()
+  return {
+    ...original,
+    listModels: vi.fn(async () => ({
+      capabilities: { search_history: searchHistoryFixture.capability },
+    })),
+    listSearchRecords: vi.fn(async () => searchHistoryFixture.listPage),
+    getSearchRecord: vi.fn(async () => searchHistoryFixture.detail),
+  }
+})
+
+vi.mock('@/lib/hooks/use-research-search-records', async (importOriginal) => {
+  const original = await importOriginal<
+    typeof import('@/lib/hooks/use-research-search-records')
+  >()
+  return {
+    ...original,
+    useResearchSearchHistoryCapability: () => searchHistoryFixture.capability,
+  }
+})
+
 vi.mock('@/components/research/ResearchGlobalModelBar', () => ({
   ResearchGlobalModelBar: () => <div data-testid="model-bar" />,
 }))
@@ -878,6 +998,7 @@ beforeEach(() => {
   conversationFixture.editor.setDraftText.mockClear()
   overviewFixture.capability = false
   overviewFixture.data = null
+  searchHistoryFixture.capability = false
   ingest.mockClear()
 })
 
@@ -999,6 +1120,73 @@ describe('UI-02 顶栏（§5.2 / D-UI-01）', () => {
   })
 })
 
+describe('#1429 搜索历史只读入口（顶栏）', () => {
+  it('capability 非严格 true：不渲染入口（fail-closed）', () => {
+    renderShell()
+    expect(screen.queryByTestId('rdlens-target-search-history')).toBeNull()
+  })
+
+  it('capability=true：入口可访问名/标题为既有文案 key，打开只读历史', async () => {
+    searchHistoryFixture.capability = true
+    renderShell()
+    const entry = screen.getByTestId('rdlens-target-search-history')
+    expect(entry).toHaveAttribute('aria-label', 'research.searchHistory.title')
+    expect(entry).toHaveAttribute('title', 'research.searchHistory.title')
+    fireEvent.click(entry)
+    expect(await screen.findByTestId('search-history-dialog')).toBeInTheDocument()
+    expect(await screen.findByTestId('search-history-row-gen_1')).toBeInTheDocument()
+  })
+
+  it('对话列表 loading：历史入口仍可打开（不依赖会话列表）', async () => {
+    searchHistoryFixture.capability = true
+    conversationFixture.sessions = sessionFixture({ loading: true })
+    renderShell()
+    fireEvent.click(screen.getByTestId('rdlens-target-search-history'))
+    expect(await screen.findByTestId('search-history-dialog')).toBeInTheDocument()
+  })
+
+  it('对话列表 error：历史入口仍可打开（不依赖会话列表）', async () => {
+    searchHistoryFixture.capability = true
+    conversationFixture.sessions = {
+      ...sessionFixture(),
+      error: 'unavailable',
+    }
+    renderShell()
+    fireEvent.click(screen.getByTestId('rdlens-target-search-history'))
+    expect(await screen.findByTestId('search-history-dialog')).toBeInTheDocument()
+  })
+
+  it('sources=[] 时历史仍可读（不因资料为空阻断）', async () => {
+    searchHistoryFixture.capability = true
+    const originalSources = fixtureRows.sources
+    fixtureRows.sources = []
+    try {
+      renderShell()
+      fireEvent.click(screen.getByTestId('rdlens-target-search-history'))
+      expect(await screen.findByTestId('search-history-list')).toBeInTheDocument()
+      expect(screen.getByTestId('search-history-row-gen_1')).toBeInTheDocument()
+    } finally {
+      fixtureRows.sources = originalSources
+    }
+  })
+
+  it('引用跳转先关 Dialog，再复用右栏资料预览链路', async () => {
+    searchHistoryFixture.capability = true
+    renderShell()
+    fireEvent.click(screen.getByTestId('rdlens-target-search-history'))
+    fireEvent.click(await screen.findByTestId('search-history-row-gen_1'))
+    fireEvent.click(await screen.findByTestId('search-record-citation-jump-0'))
+    await waitFor(() =>
+      expect(screen.getByTestId('rdlens-target-right-pane')).toHaveAttribute(
+        'data-pane-kind',
+        'source',
+      ),
+    )
+    expect(screen.queryByTestId('search-history-dialog')).toBeNull()
+    expect(screen.getByTestId('rdlens-target-source-preview-name')).toHaveTextContent('doc_ready')
+  })
+})
+
 describe('UI-12 右栏焦点与 Esc（§5.6 / A11Y-02）', () => {
   it('打开时焦点进入面板关闭按钮；Esc 关闭后焦点回到触发控件', async () => {
     renderShell()
@@ -1112,9 +1300,9 @@ describe('composer（UI-10，§5.5）', () => {
     expect(conversationFixture.send).toHaveBeenCalledWith('What changed?')
   })
 
-  it('次级操作行：证据搜索/比较资料可用，深入研究明确不可用', () => {
+  it('次级操作行：不再有独立证据搜索入口；比较资料可用，深入研究明确不可用', () => {
     renderShell()
-    expect(screen.getByTestId('rdlens-target-secondary-search')).not.toBeDisabled()
+    expect(screen.queryByTestId('rdlens-target-secondary-search')).toBeNull()
     expect(screen.getByTestId('rdlens-target-secondary-compare')).not.toBeDisabled()
     expect(screen.getByTestId('rdlens-target-secondary-deep-research')).toBeDisabled()
     expect(screen.getByTestId('rdlens-target-deep-research-reason')).toHaveTextContent(
@@ -1156,11 +1344,11 @@ describe('composer（UI-10，§5.5）', () => {
     expect(jobsFixture.createCompare).not.toHaveBeenCalled()
   })
 
-  it('证据搜索打开既有面板作为中央次级视图并可返回对话', async () => {
+  it('比较资料打开既有面板作为中央次级视图、对话保活并可返回对话', async () => {
     renderShell()
-    fireEvent.click(screen.getByTestId('rdlens-target-secondary-search'))
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-compare'))
     await waitFor(() =>
-      expect(screen.getByTestId('rdlens-target-secondary-evidence-search')).toBeInTheDocument(),
+      expect(screen.getByTestId('compare-entire-project')).toBeInTheDocument(),
     )
     // 对话保持挂载（隐藏不卸载）
     expect(screen.getByTestId('rdlens-target-conversation')).toBeInTheDocument()
@@ -1269,25 +1457,25 @@ describe('左资料栏（UI-04，§5.3）', () => {
 })
 
 describe('审查第 1 轮修复回归（F3/F4/F5/F7/F9/F10/F11/F15/F18/F19/F21）', () => {
-  it('F4：空 selected 同时阻断证据搜索/比较，并显示与 composer 同源的阻断原因', () => {
+  it('F4：空 selected 阻断比较（搜索入口已移除），并显示与 composer 同源的阻断原因', () => {
     renderShell()
     fireEvent.click(screen.getByTestId('rdlens-target-source-select-src_ready'))
     fireEvent.click(screen.getByTestId('rdlens-target-source-select-src_stale'))
     fireEvent.click(screen.getByTestId('rdlens-target-source-select-src_ready'))
     fireEvent.click(screen.getByTestId('rdlens-target-source-select-src_stale'))
     expect(screen.getByTestId('scope-probe-source-count')).toHaveTextContent('0')
-    expect(screen.getByTestId('rdlens-target-secondary-search')).toBeDisabled()
+    expect(screen.queryByTestId('rdlens-target-secondary-search')).toBeNull()
     expect(screen.getByTestId('rdlens-target-secondary-compare')).toBeDisabled()
     expect(screen.getByTestId('rdlens-target-secondary-blocked')).toHaveTextContent(
       'research.target.composer.scopeBlocked',
     )
   })
 
-  it('F4：次级视图已打开后 range 变空 → 不渲染搜索面板，fail-closed 显示阻断', async () => {
+  it('F4：次级视图已打开后 range 变空 → 不渲染比较面板，fail-closed 显示阻断', async () => {
     renderShell()
-    fireEvent.click(screen.getByTestId('rdlens-target-secondary-search'))
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-compare'))
     await waitFor(() =>
-      expect(screen.getByTestId('rdlens-target-secondary-panel')).toBeInTheDocument(),
+      expect(screen.getByTestId('compare-entire-project')).toBeInTheDocument(),
     )
     fireEvent.click(screen.getByTestId('rdlens-target-source-select-src_ready'))
     fireEvent.click(screen.getByTestId('rdlens-target-source-select-src_ready'))
@@ -1507,16 +1695,6 @@ describe('审查 B 附条件修复（I18N/数量/说明/搜索档位/内边距�
     expect(screen.getByTestId('rdlens-target-notes-entry-hint')).toBeInTheDocument()
   })
 
-  it('证据搜索：隐藏可编辑档位但显示本次检索级别只读摘要（不静默）', async () => {
-    renderShell()
-    fireEvent.click(screen.getByTestId('rdlens-target-secondary-search'))
-    const summary = await screen.findByTestId('search-context-summary')
-    expect(summary).toHaveAttribute('data-context-level')
-    expect(summary).toHaveTextContent('research.target.secondary.searchLevel')
-    // 可编辑档位控件在目标壳不渲染
-    expect(screen.queryByTestId('search-context-selector')).toBeNull()
-  })
-
   it('F10：资料栏/右栏滚动容器留 ≥6px 焦点环空间', async () => {
     renderShell()
     expect(screen.getByTestId('rdlens-target-sources-list').className).toContain('py-[6px]')
@@ -1719,15 +1897,15 @@ describe('#1125：主题概览入口接入默认目标壳（中央对话起始�
     expect(conversationFixture.editor.setDraftText).not.toHaveBeenCalled()
   })
 
-  it('LOW-1：次级视图不渲染概览入口（仅对话中心视图注入 slot），返回后恢复', async () => {
+  it('LOW-1：比较次级视图不渲染概览入口（仅对话中心视图注入 slot），返回后恢复', async () => {
     overviewFixture.capability = true
     overviewFixture.data = readyOverviewFixture()
     renderShell()
     expect(screen.getByTestId('topic-overview-entry')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByTestId('rdlens-target-secondary-search'))
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-compare'))
     await waitFor(() =>
-      expect(screen.getByTestId('rdlens-target-secondary-evidence-search')).toBeInTheDocument(),
+      expect(screen.getByTestId('compare-entire-project')).toBeInTheDocument(),
     )
     // 次级视图：对话列 hidden 且概览入口**未挂载**（不残留 hidden 入口）。
     expect(screen.queryByTestId('rdlens-target-overview-slot')).toBeNull()

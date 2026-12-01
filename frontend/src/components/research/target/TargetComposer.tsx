@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, ChevronDown, GitCompareArrows, Search, Telescope } from 'lucide-react'
+import { ArrowRight, Check, ChevronDown, GitCompareArrows, Telescope } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
@@ -27,7 +27,7 @@ import type { UseResearchEditorResult } from '@/lib/hooks/use-research-editor'
  *   footerSlot、describedById），既有旧壳默认行为不变；
  * - 最小 52px、最大 170px；空输入不可提交、提交中禁用重复；
  * - 单篇限定 chip（BEH-02，可清除）可见可移除；
- * - 次级操作行：证据搜索 / 比较资料 → 打开既有面板作为中央次级视图；
+ * - 次级操作行：比较资料 → 打开既有面板作为中央次级视图；
  *   空 selected 时与 composer 同源阻断（BEH-03/F4）；深入研究在 P6 前
  *   **明确不可用**（不建假任务）；
  * - 「本次用途」（UI-11，#1106）：摘要常显 + 展开三选（资料查询/探索讨论/
@@ -51,9 +51,7 @@ export function TargetComposer({
   sendError,
   onClearSendError,
   onSend,
-  onOpenSearch,
   onOpenCompare,
-  searchAvailable,
   compareAvailable,
   secondaryBlockedReason,
   compactScopeChip,
@@ -79,9 +77,7 @@ export function TargetComposer({
   sendError: string | null
   onClearSendError: () => void
   onSend: (text: string) => Promise<boolean>
-  onOpenSearch: () => void
   onOpenCompare: () => void
-  searchAvailable: boolean
   compareAvailable: boolean
   /** 空 selected 时次级操作的阻断原因（与 composer 同源，F4） */
   secondaryBlockedReason: string | null
@@ -337,18 +333,6 @@ export function TargetComposer({
     <div className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <span className="sr-only">{t('research.target.secondary.label')}</span>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="h-8 gap-1 px-2 text-xs"
-          disabled={!searchAvailable}
-          onClick={onOpenSearch}
-          data-testid="rdlens-target-secondary-search"
-        >
-          <Search aria-hidden="true" className="h-3.5 w-3.5" />
-          {t('research.target.secondary.search')}
-        </Button>
         <Button
           type="button"
           size="sm"
