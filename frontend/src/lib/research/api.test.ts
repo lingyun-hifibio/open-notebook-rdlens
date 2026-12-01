@@ -238,11 +238,11 @@ describe('researchApi（Gateway 白名单契约）', () => {
     })
   })
 
-  it('createExport → GET .../export?artifacts=note,insight,transformation_result', async () => {
+  it('createExport → GET .../export?artifacts=note,insight,transformation_result,report', async () => {
     const captured = await capture(() => researchApi.createExport(P))
     expect(captured.method).toBe('GET')
     expect(captured.url).toBe(`/v1/research/projects/${P}/export`)
-    expect(captured.params).toEqual({ artifacts: 'note,insight,transformation_result' })
+    expect(captured.params).toEqual({ artifacts: 'note,insight,transformation_result,report' })
   })
 
   it('downloadExport → GET 下载路径，blob 响应', async () => {

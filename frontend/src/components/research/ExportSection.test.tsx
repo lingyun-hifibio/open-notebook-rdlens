@@ -66,7 +66,7 @@ describe('ExportSection', () => {
       export_id: 'exp_1',
       project_id: 'proj_1',
       format: 'json',
-      artifacts: ['note', 'insight', 'transformation_result'],
+      artifacts: ['note', 'insight', 'transformation_result', 'report'],
       created_at: '2026-08-06T02:00:00Z',
       download_url: '/v1/research/projects/proj_1/export/exp_1/file',
     })
