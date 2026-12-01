@@ -557,7 +557,7 @@ export async function saveResultFromResult(
 
 // ── 导出（契约 §7.4；Owner/Admin 均可，均审计） ──
 
-export const EXPORT_ARTIFACTS = 'note,insight,transformation_result'
+export const EXPORT_ARTIFACTS = 'note,insight,transformation_result,report'
 
 export async function createExport(projectId: string): Promise<ResearchExport> {
   const response = await apiClient.get<ResearchExport>(researchPath(projectId, 'export'), {
