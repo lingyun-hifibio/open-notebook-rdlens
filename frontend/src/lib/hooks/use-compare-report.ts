@@ -25,7 +25,7 @@
  * 赋值。
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { isAxiosError } from 'axios'
 import { getCompareReport, getLongReport } from '@/lib/research/api'
 import { extractResearchErrorCode } from '@/lib/research/errors'
@@ -85,9 +85,10 @@ function classifyFailure(
 /**
  * 通用 Job 报告读取：失败分类/清空旧正文/显式重试语义的唯一实现。
  *
- * `restrictedCodes` 与 `fetchReport` 必须是稳定引用（模块常量/模块函数），
- * 否则 effect 会在每次渲染后重新发起请求；两个导出的专用 hook 均满足该
- * 约束。
+ * `restrictedCodes` 与 `fetchReport` 通过 ref 读取最新值（render 时同步），
+ * 因此调用方可以安全传入内联数组/内联函数——它们的变化不会进入 effect
+ * 依赖，不会因为父组件每次渲染而重复发请求。effect 只在
+ * `attempt/enabled/jobId/projectId` 变化时重新执行。
  */
 export function useJobReport<TReport>(
   projectId: string,
@@ -108,6 +109,13 @@ export function useJobReport<TReport>(
   const [attempt, setAttempt] = useState(0)
   const retry = useCallback(() => setAttempt((value) => value + 1), [])
 
+  // 调用方可能传内联数组/函数：用 ref 只保留「最新值」，effect 依赖收敛为
+  // 真正决定请求语义的四个标量，避免渲染即重发。
+  const restrictedCodesRef = useRef(restrictedCodes)
+  const fetchReportRef = useRef(fetchReport)
+  restrictedCodesRef.current = restrictedCodes
+  fetchReportRef.current = fetchReport
+
   useEffect(() => {
     if (!enabled || !jobId || !projectId) {
       setState({
@@ -127,8 +135,8 @@ export function useJobReport<TReport>(
       failureKind: null,
       loading: true,
     })
-    const restrictedCodeSet: ReadonlySet<string> = new Set(restrictedCodes)
-    fetchReport(projectId, jobId)
+    const restrictedCodeSet: ReadonlySet<string> = new Set(restrictedCodesRef.current)
+    fetchReportRef.current(projectId, jobId)
       .then((report) => {
         if (!cancelled) {
           setState({
@@ -155,7 +163,7 @@ export function useJobReport<TReport>(
     return () => {
       cancelled = true
     }
-  }, [attempt, enabled, jobId, projectId, fetchReport, restrictedCodes])
+  }, [attempt, enabled, jobId, projectId])
 
   return { ...state, retry }
 }

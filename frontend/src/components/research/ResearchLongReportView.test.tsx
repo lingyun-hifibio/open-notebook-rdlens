@@ -125,6 +125,20 @@ describe('ResearchLongReportView · #1442 长研究报告回访', () => {
     expect(screen.queryByTestId('research-citations')).toBeNull()
   })
 
+  it('响应缺 citations_recorded（旧后端）：按已记录容错，正常渲染正文/引用，不显示未记录提示', async () => {
+    const legacyReport: Partial<ResearchLongReportResponse> = { ...REPORT }
+    delete legacyReport.citations_recorded
+    vi.mocked(getLongReport).mockResolvedValue(
+      legacyReport as ResearchLongReportResponse,
+    )
+    renderView()
+    await openView()
+
+    expect(screen.getByText(/结论正文/)).toBeInTheDocument()
+    expect(screen.getByTestId('research-citations')).toBeInTheDocument()
+    expect(screen.queryByTestId('long-report-citations-not-recorded')).toBeNull()
+  })
+
   it('report 410 revoked：受限占位，不渲染正文/引用', async () => {
     vi.mocked(getLongReport).mockRejectedValue(
       axiosError(410, 'research_report_sources_revoked'),
@@ -151,6 +165,22 @@ describe('ResearchLongReportView · #1442 长研究报告回访', () => {
     expect(restricted).toHaveTextContent('research.compareReportRestrictedUnverifiable')
     expect(restricted).toHaveAttribute('data-code', 'research_report_sources_unverifiable')
     expect(screen.queryByTestId('long-report-content')).toBeNull()
+  })
+
+  it('report 410 未知 code：仍按 restricted fail-closed 展示受限占位（无正文/引用）', async () => {
+    vi.mocked(getLongReport).mockRejectedValue(
+      axiosError(410, 'research_report_sources_other'),
+    )
+    renderView()
+    fireEvent.click(screen.getByTestId('long-report-toggle-job_long'))
+
+    const restricted = await screen.findByTestId('long-report-restricted')
+    expect(restricted).toHaveTextContent('research.compareReportRestrictedTitle')
+    expect(restricted).toHaveTextContent('research.compareReportRestrictedGeneric')
+    expect(restricted).toHaveAttribute('data-code', 'research_report_sources_other')
+    expect(screen.queryByTestId('long-report-content')).toBeNull()
+    expect(screen.queryByText(/结论正文/)).toBeNull()
+    expect(screen.queryByTestId('research-citations')).toBeNull()
   })
 
   it('410 之后不得展示缓存/旧正文（先成功、关闭、再打开遇 410）', async () => {
