@@ -25,7 +25,7 @@ export function TargetSecondaryView({
   onBack: () => void
   /**
    * F4/BEH-03：空 selected 时次级视图也必须 fail-closed——即使视图已打开后
-   * 范围被清空，也不能把空 source_ids 派发给搜索/比较。
+   * 范围被清空，也不派发比较，避免误以为仍有可比较范围。
    */
   scopeBlockedText?: string | null
   compare: {
