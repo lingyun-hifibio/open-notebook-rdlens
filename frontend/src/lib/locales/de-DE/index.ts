@@ -1574,6 +1574,7 @@ export const deDE = {
     compareReportView: "Bericht anzeigen",
     compareReportHide: "Bericht ausblenden",
     compareReportLoading: "Bericht wird geladen…",
+    longReportCitationsNotRecorded: "Die Quellenangaben wurden bei der Erstellung dieses Berichts nicht aufgezeichnet.",
     compareReportError: "Bericht noch nicht verfügbar",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",

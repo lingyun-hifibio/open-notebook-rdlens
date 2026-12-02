@@ -1572,6 +1572,7 @@ export const frFR = {
     compareReportView: "Voir le rapport",
     compareReportHide: "Masquer le rapport",
     compareReportLoading: "Chargement du rapport…",
+    longReportCitationsNotRecorded: "Les références n'ont pas été enregistrées lors de la production de ce rapport.",
     compareReportError: "Rapport non disponible pour le moment",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",

@@ -1572,6 +1572,7 @@ export const ptBR = {
     compareReportView: "Ver relatório",
     compareReportHide: "Ocultar relatório",
     compareReportLoading: "Carregando relatório…",
+    longReportCitationsNotRecorded: "As referências não foram registradas quando este relatório foi gerado.",
     compareReportError: "Relatório ainda não disponível",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",

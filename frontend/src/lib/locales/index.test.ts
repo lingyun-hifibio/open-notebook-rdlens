@@ -120,6 +120,40 @@ describe('Placeholder Parity', () => {
   )
 })
 
+describe('Long Report Citations Copy (#1442)', () => {
+  const key = 'research.longReportCitationsNotRecorded'
+
+  it('all 14 locales define a non-empty translation (not the key itself)', () => {
+    const entries = Object.entries(resources)
+    expect(entries).toHaveLength(14)
+
+    const invalid: string[] = []
+    for (const [code, resource] of entries) {
+      const value: string | undefined = getLeafStrings(
+        resource.translation as Record<string, unknown>,
+      )[key]
+      if (typeof value !== 'string' || value.trim() === '' || value === key) {
+        invalid.push(
+          `${code}: ${value === undefined ? '<missing>' : JSON.stringify(value)}`,
+        )
+      }
+    }
+
+    expect(invalid, `Invalid ${key} translations:\n${invalid.join('\n')}`).toEqual(
+      [],
+    )
+  })
+
+  it('en-US / zh-CN lock the agreed copy', () => {
+    expect(getLeafStrings(enUS)[key]).toBe(
+      'References were not recorded when this report was produced.',
+    )
+    expect(
+      getLeafStrings(resources['zh-CN'].translation as Record<string, unknown>)[key],
+    ).toBe('该报告生成时未记录引用来源。')
+  })
+})
+
 describe('Unused Key Detection', () => {
   it(
     'all en-US leaf keys should be referenced in source files',

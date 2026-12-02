@@ -1572,6 +1572,7 @@ export const plPL = {
     compareReportView: "Pokaż raport",
     compareReportHide: "Ukryj raport",
     compareReportLoading: "Wczytywanie raportu…",
+    longReportCitationsNotRecorded: "Odwołania nie zostały zapisane podczas tworzenia tego raportu.",
     compareReportError: "Raport jest jeszcze niedostępny",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",

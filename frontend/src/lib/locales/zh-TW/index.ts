@@ -1572,6 +1572,7 @@ export const zhTW = {
     compareReportView: "查看報告",
     compareReportHide: "收起報告",
     compareReportLoading: "報告載入中…",
+    longReportCitationsNotRecorded: "該報告產生時未記錄引用來源。",
     compareReportError: "報告暫不可讀",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",
