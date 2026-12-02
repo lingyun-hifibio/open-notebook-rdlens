@@ -9,6 +9,7 @@ import { useSourceMedia } from '@/lib/hooks/use-source-media'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 import { useResearchHostOptional } from '@/lib/embedded/host-context'
 import { useResearchSources } from '@/lib/hooks/use-research'
+import { useResearchSearchHistoryCapability } from '@/lib/hooks/use-research-search-records'
 import { useResearchJobsController } from '../ResearchJobsProvider'
 import { useResearchGlobalModel } from '@/lib/hooks/use-research-global-model'
 import { countActiveJobs } from '@/lib/research/jobs'
@@ -29,6 +30,7 @@ import type {
   ResearchSource,
 } from '@/lib/types/research'
 import { resolveCitationSource } from '../citation-utils'
+import { SearchHistoryDialog } from '../SearchHistoryDialog'
 import { TargetTopBar } from './TargetTopBar'
 import { TargetSourcesPane } from './TargetSourcesPane'
 import { TargetConversation } from './TargetConversation'
@@ -64,6 +66,7 @@ import {
 } from './target-layout'
 import {
   TARGET_RIGHT_PANE_TITLE_KEYS,
+  type TargetCenterView,
   type TargetCitationPreview,
   type TargetRightPaneKind,
 } from './target-types'
@@ -102,6 +105,23 @@ function windowReturnTargetStorages(): {
     // 同上。
   }
   return storages
+}
+
+/**
+ * #1429：搜索历史引用跳转的固定时序——先关闭只读历史 Dialog，再复用既有
+ * 引用跳转链路（右栏资料预览），避免弹层与右栏焦点叠加。
+ *
+ * 独立成纯函数以便用 mock 固定调用顺序（L-4）；React 事件内两次 setState
+ * 会合并到同一提交，DOM 最终态无法区分语句先后。
+ */
+export function closeHistoryThenJump(
+  closeHistory: () => void,
+  jump: (sourceId: string, pageIdx: number | null) => void,
+  sourceId: string,
+  pageIdx: number | null,
+): void {
+  closeHistory()
+  jump(sourceId, pageIdx)
 }
 
 /**
@@ -237,9 +257,11 @@ function TargetShellBody({
   /** W2 #1077（计划 §2.3-3）：引用跳转的 `page_idx` 作为资料预览的初始页提示；
    *  该预览再进 reader 时作为 `initial_page_idx`（不再 `void pageIdx`）。 */
   const [sourcePreviewInitialPage, setSourcePreviewInitialPage] = useState<number | null>(null)
-  const [centerView, setCenterView] = useState<'conversation' | 'evidence-search' | 'compare'>(
-    'conversation',
-  )
+  const [centerView, setCenterView] = useState<TargetCenterView>('conversation')
+  // #1429：「搜索历史」由只读历史存档承担，不再以独立「证据搜索」入口新建搜索。
+  // 入口只在 `/models` 严格上报 `capabilities.search_history === true` 时显示。
+  const [searchHistoryOpen, setSearchHistoryOpen] = useState(false)
+  const searchHistoryEnabled = useResearchSearchHistoryCapability(projectId)
   const [scopeFocusRequest, setScopeFocusRequest] = useState(0)
   // —— W2 #1077：阅读器 overlay 状态（与工作台状态并存；关闭不丢） ——
   const [readerRequest, setReaderRequest] = useState<TargetReaderOpenRequest | null>(null)
@@ -778,6 +800,9 @@ function TargetShellBody({
         activeJobCount={countActiveJobs(jobsController.jobs)}
         rightPane={rightPane}
         onOpenPane={openPane}
+        searchHistoryEnabled={searchHistoryEnabled}
+        searchHistoryOpen={searchHistoryOpen}
+        onOpenSearchHistory={() => setSearchHistoryOpen(true)}
       />
 
       <div className="flex min-h-0 flex-1">
@@ -821,9 +846,7 @@ function TargetShellBody({
               onViewNote={handleViewNote}
               rightPane={rightPane}
               onOpenRightPane={openPane}
-              onOpenSearch={() => setCenterView('evidence-search')}
               onOpenCompare={() => setCenterView('compare')}
-              searchAvailable={secondaryAvailable}
               compareAvailable={secondaryAvailable}
               secondaryBlockedReason={scopeBlockedText}
               compactScopeChip={composerScopeLabel}
@@ -858,7 +881,6 @@ function TargetShellBody({
             <TargetSecondaryView
               view={centerView}
               onBack={() => setCenterView('conversation')}
-              onCitationJump={handleCitationJump}
               scopeBlockedText={scopeBlockedText}
               compare={{
                 isCreating: jobsController.isCreating,
@@ -947,6 +969,23 @@ function TargetShellBody({
         {paneTitle === null ? '' : t('research.target.rightPane.openedLive', { title: paneTitle })}
       </p>
       </div>
+
+      {/* #1429：搜索历史只读入口——打开既有 SearchHistoryDialog（不新建检索）；
+          点击引用先关弹层再复用 shell 既有右栏来源预览。 */}
+      <SearchHistoryDialog
+        open={searchHistoryOpen}
+        onOpenChange={setSearchHistoryOpen}
+        projectId={projectId}
+        sources={sources}
+        onCitationJump={(sourceId, pageIdx) => {
+          closeHistoryThenJump(
+            () => setSearchHistoryOpen(false),
+            handleCitationJump,
+            sourceId,
+            pageIdx,
+          )
+        }}
+      />
 
       {/* W2 #1077（UI 规格 v1 §5.7/BEH-05）：宽屏阅读器 overlay。
           覆盖整个工作台（fixed inset-0），不新增路由、不卸载 shell。 */}

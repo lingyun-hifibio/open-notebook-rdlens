@@ -62,9 +62,7 @@ export function TargetConversation({
   onViewNote,
   rightPane,
   onOpenRightPane,
-  onOpenSearch,
   onOpenCompare,
-  searchAvailable,
   compareAvailable,
   secondaryBlockedReason,
   compactScopeChip,
@@ -90,9 +88,15 @@ export function TargetConversation({
   /** 当前右栏面板（aria-expanded 与真实状态一致） */
   rightPane: TargetRightPaneKind | null
   onOpenRightPane: (kind: 'conversations', trigger: HTMLElement) => void
-  onOpenSearch: () => void
   onOpenCompare: () => void
-  searchAvailable: boolean
+  /**
+   * @deprecated #1429：默认工作台不再提供独立「证据搜索」入口（入口收敛到
+   * 对话内仅查证）；仅为未改动的 `TargetTopicOverview.test.tsx` 保留可编译，
+   * 组件内不再使用。
+   */
+  onOpenSearch?: () => void
+  /** @deprecated #1429：同上，组件内不再使用。 */
+  searchAvailable?: boolean
   compareAvailable: boolean
   /** 空 selected 时次级操作的阻断原因（F4，与 composer 同源） */
   secondaryBlockedReason: string | null
@@ -419,9 +423,7 @@ export function TargetConversation({
             sendError={conversation.sendError}
             onClearSendError={conversation.clearSendError}
             onSend={conversation.send}
-            onOpenSearch={onOpenSearch}
             onOpenCompare={onOpenCompare}
-            searchAvailable={searchAvailable}
             compareAvailable={compareAvailable}
             secondaryBlockedReason={secondaryBlockedReason}
             compactScopeChip={compactScopeChip}

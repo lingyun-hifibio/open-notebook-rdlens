@@ -88,9 +88,7 @@ function Harness({
       sendError={null}
       onClearSendError={() => {}}
       onSend={async () => true}
-      onOpenSearch={() => {}}
       onOpenCompare={() => {}}
-      searchAvailable
       compareAvailable
       secondaryBlockedReason={null}
       compactScopeChip={null}
