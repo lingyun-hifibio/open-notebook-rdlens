@@ -52,6 +52,48 @@ describe('ResearchJobList', () => {
     expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull()
   })
 
+  it('completed research_long 渲染长报告入口，不展示裸 result_ref', () => {
+    render(
+      <ResearchJobList
+        jobs={[
+          job({
+            job_id: 'job_long',
+            job_type: 'research_long',
+            status: 'completed',
+            progress: 1,
+            result_ref: 'art_long_1',
+          }),
+        ]}
+        isCreating={false}
+        onCancel={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('long-report-toggle-job_long')).toBeInTheDocument()
+    expect(screen.queryByText(/art_long_1/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull()
+  })
+
+  it('completed research_extra_long 渲染长报告入口，不展示裸 result_ref', () => {
+    render(
+      <ResearchJobList
+        jobs={[
+          job({
+            job_id: 'job_extra_long',
+            job_type: 'research_extra_long',
+            status: 'completed',
+            progress: 1,
+            result_ref: 'art_extra_long_1',
+          }),
+        ]}
+        isCreating={false}
+        onCancel={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('long-report-toggle-job_extra_long')).toBeInTheDocument()
+    expect(screen.queryByText(/art_extra_long_1/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull()
+  })
+
   it('cancelling/cancelled 均不可再取消（终态一次）', () => {
     const onCancel = vi.fn()
     render(

@@ -1,20 +1,23 @@
 'use client'
 
 /**
- * #307：deep_compare Job 最终报告一次性读取。
+ * #307 / #1442：长期运行 Job 最终报告一次性读取。
  *
  * 与 coverage 报告共用 GET /jobs/{id}/report 端点（后端按 job_type
- * 分支返回 compare 形态：正文 + citations，无 coverage 专属字段）。
- * 只在 ``enabled``（Job completed 且 result_ref 已产出）时发起一次
- * 请求；失败**不静默重试**，按状态码落成可区分终态：
+ * 分支返回）：deep_compare 返回 compare 形态（正文 + citations），
+ * `research_long` / `research_extra_long` 在其上追加
+ * `citations_recorded`。只在 ``enabled``（Job completed 且 result_ref
+ * 已产出）时发起一次请求；失败**不静默重试**，按状态码落成可区分终态：
  *
- * - `restricted`（#1017）：HTTP 410
- *   `compare_report_sources_revoked` / `compare_report_sources_unverifiable`
- *   —— 现行权限判定拒绝（#1018 PR #1193 已合入）。此时 `report` 必须为
- *   `null`：**不得展示任何缓存/旧正文或引用**，只渲染受限占位；
+ * - `restricted`：#1017 / #1442 的 HTTP 410 —— compare 为
+ *   `compare_report_sources_revoked` / `compare_report_sources_unverifiable`，
+ *   长研究为 `research_report_sources_revoked` /
+ *   `research_report_sources_unverifiable`（现行权限判定拒绝）。此时
+ *   `report` 必须为 `null`：**不得展示任何缓存/旧正文或引用**，只渲染
+ *   受限占位；
  * - `retryable`：HTTP 503（authority/存储临时不可用，fail-closed）——
  *   显示可重试入口，重试发起新请求；
- * - `unavailable`：其余失败（409 `report_unavailable`、网络错误等）——
+ * - `unavailable`：其余失败（409 `*_report_unavailable`、网络错误等）——
  *   既有错误文案呈现。
  *
  * 每次请求开始即清空 `report`（不保留陈旧正文），因此 410 之后即使同一
@@ -24,21 +27,30 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { isAxiosError } from 'axios'
-import { getCompareReport } from '@/lib/research/api'
+import { getCompareReport, getLongReport } from '@/lib/research/api'
 import { extractResearchErrorCode } from '@/lib/research/errors'
-import type { ResearchCompareReportResponse } from '@/lib/research/types'
+import type {
+  ResearchCompareReportResponse,
+  ResearchLongReportResponse,
+} from '@/lib/research/types'
 
 /** 回访失败的可区分终态（计划 §2.9/§2.11）。 */
-export type CompareReportFailureKind = 'restricted' | 'retryable' | 'unavailable'
+export type JobReportFailureKind = 'restricted' | 'retryable' | 'unavailable'
 
-export interface UseCompareReportState {
-  report: ResearchCompareReportResponse | null
+/** #307 兼容别名（既有 compare 视图的公开类型不变）。 */
+export type CompareReportFailureKind = JobReportFailureKind
+
+export interface UseJobReportState<TReport> {
+  report: TReport | null
   error: string | null
   /** HTTP `detail.code`（有则用于受限占位的精确文案映射） */
   errorCode: string | null
-  failureKind: CompareReportFailureKind | null
+  failureKind: JobReportFailureKind | null
   loading: boolean
 }
+
+export type UseCompareReportState = UseJobReportState<ResearchCompareReportResponse>
+export type UseLongReportState = UseJobReportState<ResearchLongReportResponse>
 
 /** compare report 的受限稳定码（410；不返回正文/引用）。 */
 export const COMPARE_REPORT_RESTRICTED_CODES = [
@@ -46,29 +58,45 @@ export const COMPARE_REPORT_RESTRICTED_CODES = [
   'compare_report_sources_unverifiable',
 ] as const
 
-const RESTRICTED_CODE_SET: ReadonlySet<string> = new Set(COMPARE_REPORT_RESTRICTED_CODES)
+/** #1442 长研究报告的受限稳定码（410；不复用 compare 码）。 */
+export const LONG_REPORT_RESTRICTED_CODES = [
+  'research_report_sources_revoked',
+  'research_report_sources_unverifiable',
+] as const
 
-function classifyFailure(err: unknown): {
-  kind: CompareReportFailureKind
+function classifyFailure(
+  err: unknown,
+  restrictedCodeSet: ReadonlySet<string>,
+): {
+  kind: JobReportFailureKind
   code: string | null
   message: string
 } {
   const code = extractResearchErrorCode(err)
   const status = isAxiosError(err) ? err.response?.status : undefined
   const message = err instanceof Error ? err.message : String(err)
-  if (status === 410 || (code !== null && RESTRICTED_CODE_SET.has(code))) {
+  if (status === 410 || (code !== null && restrictedCodeSet.has(code))) {
     return { kind: 'restricted', code, message }
   }
   if (status === 503) return { kind: 'retryable', code, message }
   return { kind: 'unavailable', code, message }
 }
 
-export function useCompareReport(
+/**
+ * 通用 Job 报告读取：失败分类/清空旧正文/显式重试语义的唯一实现。
+ *
+ * `restrictedCodes` 与 `fetchReport` 必须是稳定引用（模块常量/模块函数），
+ * 否则 effect 会在每次渲染后重新发起请求；两个导出的专用 hook 均满足该
+ * 约束。
+ */
+export function useJobReport<TReport>(
   projectId: string,
   jobId: string | null,
   enabled: boolean,
-): UseCompareReportState & { retry: () => void } {
-  const [state, setState] = useState<UseCompareReportState>({
+  restrictedCodes: readonly string[],
+  fetchReport: (projectId: string, jobId: string) => Promise<TReport>,
+): UseJobReportState<TReport> & { retry: () => void } {
+  const [state, setState] = useState<UseJobReportState<TReport>>({
     report: null,
     error: null,
     errorCode: null,
@@ -99,7 +127,8 @@ export function useCompareReport(
       failureKind: null,
       loading: true,
     })
-    getCompareReport(projectId, jobId)
+    const restrictedCodeSet: ReadonlySet<string> = new Set(restrictedCodes)
+    fetchReport(projectId, jobId)
       .then((report) => {
         if (!cancelled) {
           setState({
@@ -113,7 +142,7 @@ export function useCompareReport(
       })
       .catch((err: unknown) => {
         if (cancelled) return
-        const failure = classifyFailure(err)
+        const failure = classifyFailure(err, restrictedCodeSet)
         // 失败即丢弃正文：410/503/409 都不得展示上一次成功拉取的报告。
         setState({
           report: null,
@@ -126,7 +155,36 @@ export function useCompareReport(
     return () => {
       cancelled = true
     }
-  }, [attempt, enabled, jobId, projectId])
+  }, [attempt, enabled, jobId, projectId, fetchReport, restrictedCodes])
 
   return { ...state, retry }
+}
+
+export function useCompareReport(
+  projectId: string,
+  jobId: string | null,
+  enabled: boolean,
+): UseCompareReportState & { retry: () => void } {
+  return useJobReport<ResearchCompareReportResponse>(
+    projectId,
+    jobId,
+    enabled,
+    COMPARE_REPORT_RESTRICTED_CODES,
+    getCompareReport,
+  )
+}
+
+/** #1442：`research_long` / `research_extra_long` 报告读取。 */
+export function useLongReport(
+  projectId: string,
+  jobId: string | null,
+  enabled: boolean,
+): UseLongReportState & { retry: () => void } {
+  return useJobReport<ResearchLongReportResponse>(
+    projectId,
+    jobId,
+    enabled,
+    LONG_REPORT_RESTRICTED_CODES,
+    getLongReport,
+  )
 }

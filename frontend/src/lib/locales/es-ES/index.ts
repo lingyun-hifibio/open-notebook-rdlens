@@ -1573,6 +1573,7 @@ export const esES = {
     compareReportView: "Ver informe",
     compareReportHide: "Ocultar informe",
     compareReportLoading: "Cargando informe…",
+    longReportCitationsNotRecorded: "Las referencias no se registraron cuando se generó este informe.",
     compareReportError: "El informe aún no está disponible",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",

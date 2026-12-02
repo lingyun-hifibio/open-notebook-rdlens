@@ -1553,6 +1553,7 @@ export const enUS = {
     compareReportView: "View report",
     compareReportHide: "Hide report",
     compareReportLoading: "Loading report…",
+    longReportCitationsNotRecorded: "References were not recorded when this report was produced.",
     compareReportError: "Report is not available yet",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",

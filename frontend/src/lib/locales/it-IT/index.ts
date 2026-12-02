@@ -1572,6 +1572,7 @@ export const itIT = {
     compareReportView: "Visualizza rapporto",
     compareReportHide: "Nascondi rapporto",
     compareReportLoading: "Caricamento rapporto…",
+    longReportCitationsNotRecorded: "I riferimenti non sono stati registrati quando è stato prodotto questo rapporto.",
     compareReportError: "Rapporto non ancora disponibile",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",

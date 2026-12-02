@@ -13,6 +13,7 @@ import {
 import { formatResearchTimestamp } from '@/lib/research/format'
 import { CoverageJobDetails } from './CoverageJobDetails'
 import { CompareReportView } from './CompareReportView'
+import { ResearchLongReportView } from './ResearchLongReportView'
 import type { ResearchCitationDisplayItem, ResearchJob } from '@/lib/research/types'
 
 /**
@@ -131,6 +132,9 @@ export function ResearchJobCard({
         job.job_type === 'deep_compare' ? (
           // #307：compare 完成后提供报告查看入口（替代裸 result_ref 文本）
           <CompareReportView job={job} onCitationJump={onCitationJump} />
+        ) : job.job_type === 'research_long' || job.job_type === 'research_extra_long' ? (
+          // #1442：长研究报告完成后提供回访查看入口（不并读 job detail）
+          <ResearchLongReportView job={job} onCitationJump={onCitationJump} />
         ) : !isCoverage ? (
           <div className="text-xs text-muted-foreground">
             {t('research.jobsResultRef')}: <code>{job.result_ref}</code>

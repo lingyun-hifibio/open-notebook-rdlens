@@ -50,6 +50,7 @@ import type {
   ResearchEgressConsentResponse,
   ResearchExecutionPreferences,
   ResearchJob,
+  ResearchLongReportResponse,
   ResearchModelsResponse,
   ResearchSearchOutcome,
   ResearchSearchRecordDetail,
@@ -1113,6 +1114,23 @@ export async function getCompareReport(
   jobId: string,
 ): Promise<ResearchCompareReportResponse> {
   const response = await apiClient.get<ResearchCompareReportResponse>(
+    researchPath(projectId, 'jobs', jobId, 'report'),
+  )
+  return response.data
+}
+
+/**
+ * #1442：`research_long` / `research_extra_long` Job 最终报告读取
+ * （与 compare/coverage 共用 GET /jobs/{id}/report 端点，后端按 job_type
+ * 分支返回；长研究分支在 #307 形状上追加 `citations_recorded`）。
+ * 仅 completed 且 result_ref 指向报告 Artifact 可读；未完成/Artifact
+ * 不可读 → 409 `research_report_unavailable`，撤权/无法核验 → 410。
+ */
+export async function getLongReport(
+  projectId: string,
+  jobId: string,
+): Promise<ResearchLongReportResponse> {
+  const response = await apiClient.get<ResearchLongReportResponse>(
     researchPath(projectId, 'jobs', jobId, 'report'),
   )
   return response.data

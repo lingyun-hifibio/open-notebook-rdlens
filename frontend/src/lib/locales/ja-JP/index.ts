@@ -1572,6 +1572,7 @@ export const jaJP = {
     compareReportView: "レポートを表示",
     compareReportHide: "レポートを隠す",
     compareReportLoading: "レポートを読み込み中…",
+    longReportCitationsNotRecorded: "このレポートの生成時に引用元は記録されませんでした。",
     compareReportError: "レポートはまだ利用できません",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",

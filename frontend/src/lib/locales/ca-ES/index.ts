@@ -1572,6 +1572,7 @@ export const caES = {
     compareReportView: "Veure l'informe",
     compareReportHide: "Amaga l'informe",
     compareReportLoading: "Carregant l'informe…",
+    longReportCitationsNotRecorded: "Les referències no es van registrar quan es va generar aquest informe.",
     compareReportError: "L'informe encara no està disponible",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",

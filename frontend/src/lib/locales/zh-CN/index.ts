@@ -1571,6 +1571,7 @@ export const zhCN = {
     compareReportView: "查看报告",
     compareReportHide: "收起报告",
     compareReportLoading: "报告加载中…",
+    longReportCitationsNotRecorded: "该报告生成时未记录引用来源。",
     compareReportError: "报告暂不可读",
     compareOverDefault: "超出默认上限 30 篇——允许创建，但不超过硬上限 50 篇。",
     compareOverHard: "最多 50 篇（当前已选 {{count}} 篇）。",

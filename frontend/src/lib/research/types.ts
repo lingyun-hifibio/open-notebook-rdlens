@@ -561,6 +561,24 @@ export interface ResearchCompareReportResponse {
   citations: ResearchCoverageCitation[]
 }
 
+/**
+ * #1442：GET /jobs/{id}/report（`research_long` / `research_extra_long`
+ * 分支）。在 #307 报告形状上仅追加 `citations_recorded`：
+ *
+ * - `true`：引用已记录；`citations` 为空列表表示「已记录、确实没有引用」；
+ * - `false`：报告生成时未记录引用（legacy v0 Job），`citations` 恒为 `[]`。
+ *
+ * compare/coverage 响应**不含**该键；视图只在显式 `false` 时给出提示，
+ * 缺键按 `true`（不提示）容错。
+ */
+export interface ResearchLongReportResponse {
+  job_id: string
+  status: string
+  report: { ref: string; markdown: string }
+  citations: ResearchCoverageCitation[]
+  citations_recorded: boolean
+}
+
 // ── #1017（D1-H）：deep_compare 结果回访读回 wire 形状 ──
 //
 // 全部键都是**加性**的：flag off / 旧后端不返回时按缺失处理（不崩溃、不

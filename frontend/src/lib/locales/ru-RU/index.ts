@@ -1572,6 +1572,7 @@ export const ruRU = {
     compareReportView: "Показать отчёт",
     compareReportHide: "Скрыть отчёт",
     compareReportLoading: "Загрузка отчёта…",
+    longReportCitationsNotRecorded: "Ссылки не были записаны при создании этого отчёта.",
     compareReportError: "Отчёт пока недоступен",
     compareOverDefault: "Exceeds the default limit of 30 — allowed up to the hard cap of 50.",
     compareOverHard: "Maximum 50 documents (selected {{count}}).",
