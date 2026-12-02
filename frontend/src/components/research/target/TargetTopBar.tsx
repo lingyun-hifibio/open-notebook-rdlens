@@ -25,6 +25,7 @@ export function TargetTopBar({
   rightPane,
   onOpenPane,
   searchHistoryEnabled,
+  searchHistoryOpen,
   onOpenSearchHistory,
 }: {
   /** 宿主项目可读名；null = 宿主未提供 → 通用「Research」 */
@@ -37,6 +38,8 @@ export function TargetTopBar({
   onOpenPane: (kind: TargetRightPaneKind, trigger: HTMLElement) => void
   /** `/models` 严格上报 `capabilities.search_history === true` 才显示入口 */
   searchHistoryEnabled: boolean
+  /** 只读历史 Dialog 当前打开态（驱动 aria-expanded；不伪造展开态） */
+  searchHistoryOpen: boolean
   onOpenSearchHistory: () => void
 }) {
   const { t } = useTranslation()
@@ -88,6 +91,8 @@ export function TargetTopBar({
             data-testid="rdlens-target-search-history"
             aria-label={t('research.searchHistory.title')}
             title={t('research.searchHistory.title')}
+            aria-haspopup="dialog"
+            aria-expanded={searchHistoryOpen}
             onClick={onOpenSearchHistory}
           >
             <History aria-hidden="true" className="h-4 w-4" />

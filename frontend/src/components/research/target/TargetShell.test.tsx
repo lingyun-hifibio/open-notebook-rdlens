@@ -13,7 +13,7 @@ vi.mock('@/lib/hooks/use-translation', () => ({
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
 import { ResearchHostProvider } from '@/lib/embedded/host-context'
 import { ResearchScopeProvider, useResearchScope } from '@/lib/research/scope'
-import { TargetShell } from './TargetShell'
+import { TargetShell, closeHistoryThenJump } from './TargetShell'
 import type { TargetConversationState } from './use-target-conversation'
 import type { UseResearchSessionsResult } from '@/lib/hooks/use-research-sessions'
 import type { TopicOverviewWire } from '@/lib/research/topic-overview'
@@ -323,6 +323,8 @@ vi.mock('@/components/ui/markdown-renderer', () => ({
 // `SearchHistoryDialog.test.tsx` 覆盖；这里只验证 shell 接线与关闭时序）。
 const searchHistoryFixture = vi.hoisted(() => ({
   capability: false,
+  /** 能力位查询入参（L-3：必须按当前 projectId 查询）。 */
+  capabilityCalls: [] as string[],
   listPage: {
     schema_version: 'd1f-search-record-list-v1',
     items: [
@@ -435,7 +437,10 @@ vi.mock('@/lib/hooks/use-research-search-records', async (importOriginal) => {
   >()
   return {
     ...original,
-    useResearchSearchHistoryCapability: () => searchHistoryFixture.capability,
+    useResearchSearchHistoryCapability: (projectId: string) => {
+      searchHistoryFixture.capabilityCalls.push(projectId)
+      return searchHistoryFixture.capability
+    },
   }
 })
 
@@ -999,6 +1004,7 @@ beforeEach(() => {
   overviewFixture.capability = false
   overviewFixture.data = null
   searchHistoryFixture.capability = false
+  searchHistoryFixture.capabilityCalls.length = 0
   ingest.mockClear()
 })
 
@@ -1121,20 +1127,32 @@ describe('UI-02 顶栏（§5.2 / D-UI-01）', () => {
 })
 
 describe('#1429 搜索历史只读入口（顶栏）', () => {
-  it('capability 非严格 true：不渲染入口（fail-closed）', () => {
+  it('capability=false：不渲染入口（fail-closed）', () => {
     renderShell()
     expect(screen.queryByTestId('rdlens-target-search-history')).toBeNull()
   })
 
-  it('capability=true：入口可访问名/标题为既有文案 key，打开只读历史', async () => {
+  it('capability=true：入口可访问名/标题为既有文案 key，且按 projectId 查询能力位', async () => {
     searchHistoryFixture.capability = true
     renderShell()
     const entry = screen.getByTestId('rdlens-target-search-history')
     expect(entry).toHaveAttribute('aria-label', 'research.searchHistory.title')
     expect(entry).toHaveAttribute('title', 'research.searchHistory.title')
+    // L-2：声明打开的是 dialog；展开态真实反映弹层开合（不伪造）。
+    expect(entry).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(entry).toHaveAttribute('aria-expanded', 'false')
+    // L-3：能力位必须按当前项目查询（非空串/非全局）。
+    expect(searchHistoryFixture.capabilityCalls.length).toBeGreaterThan(0)
+    expect(searchHistoryFixture.capabilityCalls.every((id) => id === 'proj_1')).toBe(true)
     fireEvent.click(entry)
     expect(await screen.findByTestId('search-history-dialog')).toBeInTheDocument()
     expect(await screen.findByTestId('search-history-row-gen_1')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByTestId('rdlens-target-search-history')).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      ),
+    )
   })
 
   it('对话列表 loading：历史入口仍可打开（不依赖会话列表）', async () => {
@@ -1170,8 +1188,25 @@ describe('#1429 搜索历史只读入口（顶栏）', () => {
     }
   })
 
-  it('引用跳转先关 Dialog，再复用右栏资料预览链路', async () => {
+  it('引用跳转调用时序固定：先关 Dialog，再执行跳转（L-4 mock 记录顺序）', () => {
+    const order: string[] = []
+    const closeHistory = vi.fn(() => {
+      order.push('close-dialog')
+    })
+    const jump = vi.fn(() => {
+      order.push('jump')
+    })
+    closeHistoryThenJump(closeHistory, jump, 'src_ready', 2)
+    expect(order).toEqual(['close-dialog', 'jump'])
+    expect(closeHistory.mock.invocationCallOrder[0]).toBeLessThan(
+      jump.mock.invocationCallOrder[0],
+    )
+    expect(jump).toHaveBeenCalledWith('src_ready', 2)
+  })
+
+  it('引用跳转先关 Dialog，再复用右栏资料预览链路并透传 page_idx=2', async () => {
     searchHistoryFixture.capability = true
+    d1eFixture.ready = true
     renderShell()
     fireEvent.click(screen.getByTestId('rdlens-target-search-history'))
     fireEvent.click(await screen.findByTestId('search-history-row-gen_1'))
@@ -1184,6 +1219,16 @@ describe('#1429 搜索历史只读入口（顶栏）', () => {
     )
     expect(screen.queryByTestId('search-history-dialog')).toBeNull()
     expect(screen.getByTestId('rdlens-target-source-preview-name')).toHaveTextContent('doc_ready')
+    // page_idx=2 不是仅打开右栏：作为资料预览的初始页提示，再进 reader 时
+    // 成为 `initialPageIdx` 并落到 reader 的当前页（等价于 spy openSourcePreview）。
+    fireEvent.click(screen.getByTestId('rdlens-target-source-open-original'))
+    await screen.findByTestId('rdlens-target-reader')
+    expect(readerFocusFixture.props?.request).toMatchObject({
+      origin: 'source',
+      sourceId: 'src_ready',
+      initialPageIdx: 2,
+    })
+    await waitFor(() => expect(screen.getByTestId('fake-reader-page-idx')).toHaveTextContent('2'))
   })
 })
 

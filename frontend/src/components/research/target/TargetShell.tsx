@@ -108,6 +108,23 @@ function windowReturnTargetStorages(): {
 }
 
 /**
+ * #1429：搜索历史引用跳转的固定时序——先关闭只读历史 Dialog，再复用既有
+ * 引用跳转链路（右栏资料预览），避免弹层与右栏焦点叠加。
+ *
+ * 独立成纯函数以便用 mock 固定调用顺序（L-4）；React 事件内两次 setState
+ * 会合并到同一提交，DOM 最终态无法区分语句先后。
+ */
+export function closeHistoryThenJump(
+  closeHistory: () => void,
+  jump: (sourceId: string, pageIdx: number | null) => void,
+  sourceId: string,
+  pageIdx: number | null,
+): void {
+  closeHistory()
+  jump(sourceId, pageIdx)
+}
+
+/**
  * 目标工作台壳（W1 #1104；UI 规格 v1 §2.2/§3/§5/§7）。
  *
  * 布局：UI-02 顶栏（72px）＋ UI-04 左资料栏（282px）＋ UI-07 中央对话 ＋
@@ -784,6 +801,7 @@ function TargetShellBody({
         rightPane={rightPane}
         onOpenPane={openPane}
         searchHistoryEnabled={searchHistoryEnabled}
+        searchHistoryOpen={searchHistoryOpen}
         onOpenSearchHistory={() => setSearchHistoryOpen(true)}
       />
 
@@ -958,10 +976,14 @@ function TargetShellBody({
         open={searchHistoryOpen}
         onOpenChange={setSearchHistoryOpen}
         projectId={projectId}
-        sources={sourcesQuery.data?.items ?? []}
+        sources={sources}
         onCitationJump={(sourceId, pageIdx) => {
-          setSearchHistoryOpen(false)
-          handleCitationJump(sourceId, pageIdx)
+          closeHistoryThenJump(
+            () => setSearchHistoryOpen(false),
+            handleCitationJump,
+            sourceId,
+            pageIdx,
+          )
         }}
       />
 
