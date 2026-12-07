@@ -1457,6 +1457,7 @@ export function reduceConversation(
           ...handoff,
           phase: 'exchanging',
           chosenScope: event.scope,
+          lastError: null,
           attempts: handoff.attempts + 1,
         },
       }
@@ -1469,6 +1470,10 @@ export function reduceConversation(
       }
       const handoff = turn.noteContext
       if (handoff === null) {
+        return unchanged
+      }
+      // 吸收态单调：迟到的兑换成功不得把 expired/unavailable 升级。
+      if (ABSORBING_PHASES.has(handoff.phase)) {
         return unchanged
       }
       const next: ConversationTurn = {
@@ -1493,6 +1498,10 @@ export function reduceConversation(
       }
       const handoff = turn.noteContext
       if (handoff === null) {
+        return unchanged
+      }
+      // 吸收态单调：迟到的兑换失败不得把 redeemed 降级。
+      if (ABSORBING_PHASES.has(handoff.phase)) {
         return unchanged
       }
       const next: ConversationTurn = {

@@ -2221,4 +2221,76 @@ describe('#1500 P10 交接投影旁挂（不新增 turn 状态）', () => {
     }).state
     expect(turnOf(state).noteContext).toBeNull()
   })
+
+  it('吸收态守卫：迟到的 succeeded 不得把 expired/unavailable 升级', () => {
+    const expired = reduceConversation(exchangingState(), {
+      type: 'note_context_exchange_failed',
+      turnId: TURN,
+      status: 410,
+      code: 'note_context_expired',
+      retryable: false,
+    }).state
+    const afterExpired = reduceConversation(expired, {
+      type: 'note_context_exchange_succeeded',
+      turnId: TURN,
+      result: exchangeResult(),
+    }).state
+    expect(turnOf(afterExpired).noteContext?.phase).toBe('expired')
+    expect(turnOf(afterExpired).noteContext?.lastError).toMatchObject({ status: 410 })
+
+    const unavailable = reduceConversation(exchangingState(), {
+      type: 'note_context_exchange_failed',
+      turnId: TURN,
+      status: 404,
+      code: 'route_unavailable',
+      retryable: false,
+    }).state
+    const afterUnavailable = reduceConversation(unavailable, {
+      type: 'note_context_exchange_succeeded',
+      turnId: TURN,
+      result: exchangeResult(),
+    }).state
+    expect(turnOf(afterUnavailable).noteContext?.phase).toBe('unavailable')
+  })
+
+  it('吸收态守卫：迟到的 failed 不得把 redeemed 降级', () => {
+    const redeemed = reduceConversation(exchangingState(), {
+      type: 'note_context_exchange_succeeded',
+      turnId: TURN,
+      result: exchangeResult(),
+    }).state
+    const after = reduceConversation(redeemed, {
+      type: 'note_context_exchange_failed',
+      turnId: TURN,
+      status: 503,
+      code: 'quota_unavailable',
+      retryable: true,
+    }).state
+    const handoff = turnOf(after).noteContext
+    expect(handoff?.phase).toBe('redeemed')
+    expect(handoff?.generationId).toBe('gen_9')
+    expect(handoff?.lastError).toBeNull()
+  })
+
+  it('exchange_started 清理上一轮 lastError', () => {
+    const failed = reduceConversation(exchangingState(), {
+      type: 'note_context_exchange_failed',
+      turnId: TURN,
+      status: 503,
+      code: 'quota_unavailable',
+      retryable: true,
+    }).state
+    expect(turnOf(failed).noteContext?.lastError).not.toBeNull()
+    const retried = reduceConversation(failed, {
+      type: 'note_context_exchange_started',
+      turnId: TURN,
+      scope: 'relevant',
+    }).state
+    expect(turnOf(retried).noteContext).toMatchObject({
+      phase: 'exchanging',
+      chosenScope: 'relevant',
+      attempts: 2,
+      lastError: null,
+    })
+  })
 })

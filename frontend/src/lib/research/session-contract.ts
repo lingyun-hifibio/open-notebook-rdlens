@@ -979,8 +979,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     terminal: ['completed', 'failed'],
     outcome_unknown: ['outcome_unknown'],
   }
-  const normalizedGenerationState = rawGenerationState === undefined ? null : (rawGenerationState as string | null)
-  if (!allowedStates[acceptance].includes(normalizedGenerationState)) {
+  if (!allowedStates[acceptance].includes(rawGenerationState as string | null)) {
     return invalid('generation_state', `generation_state is not consistent with acceptance_state=${acceptance}`)
   }
   if (acceptance === 'not_observed') {
@@ -992,7 +991,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
       value.submitted_draft_text,
       value.context_report,
     ]
-    if (nullish.some((entry) => entry !== null && entry !== undefined)) {
+    if (nullish.some((entry) => entry !== null)) {
       return invalid('acceptance_state', 'not_observed requires all derived fields to be null')
     }
     return ok({
@@ -1182,10 +1181,6 @@ function isNoteContextRedemptionState(value: unknown): value is NoteContextRedem
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
-}
-
-function isNullableNonNegativeInteger(value: unknown): value is number | null {
-  return value === null || isNonNegativeInteger(value)
 }
 
 function isNullableString(value: unknown): value is string | null {

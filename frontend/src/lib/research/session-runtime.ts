@@ -2257,7 +2257,7 @@ export function createConversationController(input: {
     retryable: boolean
   } {
     if (error === null || typeof error !== 'object') {
-      return { status: null, code: null, retryable: false }
+      return { status: null, code: null, retryable: true }
     }
     const record = error as Record<string, unknown>
     const response =
@@ -2279,14 +2279,17 @@ export function createConversationController(input: {
         : typeof response?.status === 'number'
           ? response.status
           : null
-    const code =
+    const rawCode =
       typeof detail?.code === 'string'
         ? detail.code
         : typeof record.code === 'string'
           ? record.code
           : null
+    // DESIGN D8：无 detail.code 的 404 是路由不存在（部署/网关），不是项目删除。
+    const code = status === 404 && rawCode === null ? 'route_unavailable' : rawCode
+    // DESIGN §3.3：无 HTTP status 即网络层异常，可重试；协议错误另走 retryable=false。
     const retryable =
-      typeof detail?.retryable === 'boolean' ? detail.retryable : status !== null && status >= 500
+      typeof detail?.retryable === 'boolean' ? detail.retryable : status === null || status >= 500
     return { status, code, retryable }
   }
 

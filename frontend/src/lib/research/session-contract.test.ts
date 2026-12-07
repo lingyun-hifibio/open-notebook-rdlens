@@ -1050,12 +1050,41 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
       draft_token: 'draft_initial',
       idempotency_key: NOTE_IDEMPOTENCY_KEY,
       acceptance_state: 'not_observed',
+      generation_id: null,
+      generation_state: null,
+      accepted_editor_revision: null,
+      editor_intent_hash: null,
+      submitted_draft_text: null,
+      context_report: null,
       note_context_ref: noteContextWire(),
     })
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.value.generationId).toBeNull()
     expect(parsed.value).not.toHaveProperty('noteContext')
+  })
+
+  it('not_observed 缺 generation_state 仍拒绝（旧严格性不放宽）', () => {
+    const parsed = parseSubmissionResponse({
+      session_ref: globalRef,
+      draft_token: 'draft_initial',
+      idempotency_key: NOTE_IDEMPOTENCY_KEY,
+      acceptance_state: 'not_observed',
+      generation_id: null,
+      accepted_editor_revision: null,
+      editor_intent_hash: null,
+      submitted_draft_text: null,
+      context_report: null,
+      note_context_ref: noteContextWire(),
+    })
+    expect(parsed).toEqual({
+      ok: false,
+      error: {
+        code: 'invalid_response',
+        message: 'generation_state is not consistent with acceptance_state=not_observed',
+        field: 'generation_state',
+      },
+    })
   })
 
   it('redeemed 投影的三元组一致性通过校验', () => {

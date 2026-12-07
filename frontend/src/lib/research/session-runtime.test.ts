@@ -764,15 +764,19 @@ describe('#1500 P10 exchangeNoteContext：错误映射与重试', () => {
 
   it('410 → expired；426 → unavailable；无码 404 → unavailable（route_unavailable）', async () => {
     const cases = [
-      [410, 'note_context_expired', 'expired'],
-      [426, 'note_context_contract_unsupported', 'unavailable'],
-      [404, null, 'unavailable'],
+      [410, 'note_context_expired', 'expired', 'note_context_expired'],
+      [426, 'note_context_contract_unsupported', 'unavailable', 'note_context_contract_unsupported'],
+      [404, null, 'unavailable', 'route_unavailable'],
     ] as const
-    for (const [status, code, phase] of cases) {
+    for (const [status, code, phase, recordedCode] of cases) {
       const h = noteContextHarness({ exchange: () => Promise.reject(httpFailure(status, code)) })
       await projectViaC1(h)
       expect((await h.controller.exchangeNoteContext({ scope: 'relevant' })).status).toBe('ok')
       expect(h.controller.getSnapshot().turn?.noteContext?.phase).toBe(phase)
+      expect(h.controller.getSnapshot().turn?.noteContext?.lastError).toMatchObject({
+        status,
+        code: recordedCode,
+      })
     }
   })
 
@@ -806,7 +810,7 @@ describe('#1500 P10 exchangeNoteContext：错误映射与重试', () => {
     const handoff = h.controller.getSnapshot().turn?.noteContext
     expect(handoff).toMatchObject({ phase: 'failed', chosenScope: 'relevant' })
     expect(handoff?.projection.ref).toBe(NOTE_REF)
-    expect(handoff?.lastError?.retryable).toBe(false)
+    expect(handoff?.lastError).toEqual({ status: null, code: null, retryable: true })
   })
 })
 
