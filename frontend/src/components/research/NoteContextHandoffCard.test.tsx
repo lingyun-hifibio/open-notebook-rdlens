@@ -15,8 +15,17 @@ import type { EditorSnapshot } from '@/lib/research/types'
 
 vi.mock('@/lib/hooks/use-translation', () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) =>
-      opts ? `${key}|${Object.values(opts).join(',')}` : key,
+    // conflictModel 用真实 en-US 模板回填：其余 key 继续返回 key 串做断言，
+    // 但模型不一致的文案必须能暴露漏传 {{model}} 的渲染缺陷。
+    t: (key: string, opts?: Record<string, unknown>) => {
+      if (opts && key === 'research.noteContext.conflictModel') {
+        return 'The confirmed model differs from the frozen model {{model}}. Switch back and confirm, then retry.'.replace(
+          /\{\{model\}\}/g,
+          String(opts.model),
+        )
+      }
+      return opts ? `${key}|${Object.values(opts).join(',')}` : key
+    },
     language: 'zh-CN',
   }),
 }))
@@ -163,7 +172,10 @@ describe('NoteContextHandoffCard：入口与投影', () => {
     )
     expect(screen.getByText('research.noteContext.title')).toBeInTheDocument()
     expect(screen.getByTestId('chat-note-context-model')).toHaveTextContent(
-      'research.noteContext.frozenModelLabel|label:qwen3.6-local',
+      'research.noteContext.frozenModelLabel',
+    )
+    expect(screen.getByTestId('chat-note-context-model-name')).toHaveTextContent(
+      'label:qwen3.6-local',
     )
     expect(screen.getByTestId('chat-note-context-expiry')).toHaveAttribute(
       'data-expires-at',
@@ -246,7 +258,7 @@ describe('NoteContextHandoffCard：提交门禁', () => {
       ],
       [
         { currentModelId: 'qwen3-small' },
-        'research.noteContext.conflictModel',
+        'The confirmed model differs from the frozen model label:qwen3.6-local.',
       ],
       [
         { handoff: handoff({ attempts: 3 }) },
@@ -331,8 +343,7 @@ describe('NoteContextHandoffCard：终态', () => {
     expect(onResubmit).toHaveBeenCalledTimes(1)
   })
 
-  it('conflict：按 code 显示文案；retryable 且 attempts<3 时可重试', () => {
-    const onChooseScope = vi.fn()
+  it('conflict（生产 409 retryable=false）：按 code 显示文案，不提供重试', () => {
     renderCard({
       handoff: handoff({
         phase: 'conflict',
@@ -340,31 +351,91 @@ describe('NoteContextHandoffCard：终态', () => {
         lastError: {
           status: 409,
           code: 'note_context_note_changed',
-          retryable: true,
+          retryable: false,
         },
       }),
-      onChooseScope,
     })
     expect(screen.getByText('research.noteContext.conflictTitle')).toBeInTheDocument()
     expect(screen.getByTestId('chat-note-context-hint')).toHaveTextContent(
       'research.noteContext.conflictNoteChanged',
     )
-    fireEvent.click(screen.getByTestId('chat-note-context-retry'))
-    expect(onChooseScope).toHaveBeenCalledWith('relevant')
+    expect(screen.queryByTestId('chat-note-context-retry')).not.toBeInTheDocument()
+    expect(screen.getByTestId('chat-note-context-resubmit')).toBeEnabled()
+  })
+
+  it('409 model_mismatch：hint 插值冻结模型名，渲染后无未替换占位符', () => {
+    renderCard({
+      handoff: handoff({
+        phase: 'conflict',
+        attempts: 1,
+        lastError: {
+          status: 409,
+          code: 'note_context_model_mismatch',
+          retryable: false,
+        },
+      }),
+      currentModelId: 'qwen3.6-max',
+    })
+    const hint = screen.getByTestId('chat-note-context-hint')
+    expect(hint).toHaveTextContent(
+      'The confirmed model differs from the frozen model label:qwen3.6-local.',
+    )
+    expect(hint.textContent ?? '').not.toContain('{{')
   })
 
   it('failed + quota_unavailable：服务不可用文案与重试', () => {
+    const onChooseScope = vi.fn()
     renderCard({
       handoff: handoff({
         phase: 'failed',
         attempts: 1,
         lastError: { status: 503, code: 'quota_unavailable', retryable: true },
       }),
+      onChooseScope,
     })
     expect(
       screen.getByText('research.noteContext.serviceUnavailable'),
     ).toBeInTheDocument()
-    expect(screen.getByTestId('chat-note-context-retry')).toBeEnabled()
+    fireEvent.click(screen.getByTestId('chat-note-context-retry'))
+    expect(onChooseScope).toHaveBeenCalledWith('relevant')
+  })
+
+  it('终态 resubmit 在 streaming/reconnecting 时禁用', () => {
+    const cases: Array<Partial<NoteContextHandoffCardProps>> = [
+      { handoff: handoff({ phase: 'expired' }), turnStatus: 'streaming' },
+      {
+        handoff: handoff({
+          phase: 'failed',
+          lastError: {
+            status: 503,
+            code: 'quota_unavailable',
+            retryable: false,
+          },
+        }),
+        turnStatus: 'reconnecting',
+      },
+      {
+        handoff: handoff({
+          phase: 'failed',
+          attempts: 1,
+          lastError: {
+            status: 503,
+            code: 'quota_unavailable',
+            retryable: true,
+          },
+        }),
+        turnStatus: 'reconnecting',
+      },
+    ]
+    for (const overrides of cases) {
+      const onResubmit = vi.fn()
+      const { unmount } = renderCard({ ...overrides, onResubmit })
+      const button = screen.getByTestId('chat-note-context-resubmit')
+      expect(button).toBeDisabled()
+      fireEvent.click(button)
+      expect(onResubmit).not.toHaveBeenCalled()
+      unmount()
+    }
   })
 
   it('attempts 达上限时即使 retryable 也不再显示重试', () => {

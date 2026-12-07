@@ -8,6 +8,7 @@ import { useTranslation } from '@/lib/hooks/use-translation'
 import type { CoverageSubmitOutcome } from '@/lib/hooks/use-research-chat'
 import { ResearchChatPanel } from '../ResearchChatPanel'
 import { translateOrFallback } from '@/lib/locales/translate-or-fallback'
+import { noteContextResubmitQuery } from '@/lib/research/note-context-handoff'
 import type { ResearchCitationDisplayItem } from '@/lib/research/types'
 import type { WireSelectionProjection } from '@/lib/research/session-contract'
 import type { TargetCitationPreview, TargetRightPaneKind } from './target-types'
@@ -401,7 +402,7 @@ export function TargetConversation({
             noteContextModelLabel={conversation.noteContextModelLabel}
             confirmedModelId={conversation.confirmedModelId}
             onNoteContextResubmit={(turn) => {
-              const query = turn.submittedQuery ?? turn.content
+              const query = noteContextResubmitQuery(turn)
               if (query.trim() !== '') void conversation.send(query)
             }}
             onOpenNoteContextJob={(_jobId, trigger) => {

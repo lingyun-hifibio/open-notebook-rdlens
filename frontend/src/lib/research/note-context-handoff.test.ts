@@ -4,6 +4,7 @@ import {
   NOTE_CONTEXT_MAX_ATTEMPTS,
   isNoteContextHandoffEnabled,
   noteContextExchangeInputFromBody,
+  noteContextResubmitQuery,
   noteContextScopeLabelKey,
   noteContextStatusCopyKey,
 } from './note-context-handoff'
@@ -197,5 +198,25 @@ describe('scope 与状态文案 key', () => {
       noteContextStatusCopyKey(handoff({ phase: 'failed', lastError: null })),
     ).toBe('research.noteContext.failedGeneric')
     expect(noteContextStatusCopyKey(handoff({ phase: 'projected' }))).toBeNull()
+  })
+})
+
+describe('noteContextResubmitQuery', () => {
+  it('投影行使用 controller 记录的 submittedQuery', () => {
+    expect(
+      noteContextResubmitQuery({
+        submittedQuery: '原始问题',
+        content: '助手回答正文',
+      }),
+    ).toBe('原始问题')
+  })
+
+  it('durable 历史行没有 submittedQuery：不把 assistant content 猜成查询', () => {
+    expect(
+      noteContextResubmitQuery({
+        content: '这段是助手回答，不是用户问题',
+      }),
+    ).toBe('')
+    expect(noteContextResubmitQuery({ submittedQuery: null })).toBe('')
   })
 })

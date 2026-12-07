@@ -58,8 +58,8 @@ describe('#445 导航文案契约', () => {
       noteContext: { title: string }
       submission: { notObserved: string }
     }
-    expect(en.noteContext.title).toBe('Long-note context')
-    expect(zh.noteContext.title).toBe('长笔记上下文')
+    expect(en.noteContext.title).toBe('Continue in background')
+    expect(zh.noteContext.title).toBe('转为后台任务')
     expect(en.submission.notObserved).toBe(
       'Original submission was not accepted (draft kept)',
     )

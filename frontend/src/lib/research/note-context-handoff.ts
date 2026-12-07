@@ -111,3 +111,16 @@ export function noteContextStatusCopyKey(
   }
   return 'research.noteContext.failedGeneric'
 }
+
+/**
+ * 终态「重新提交」要回填的查询：只信 controller 投影行携带的
+ * `submittedQuery`。durable 历史行（`noteContext` 投影未持久化该字段）
+ * 返回空串，由调用方跳过发送——不要把 assistant 正文当成用户问题。
+ */
+export function noteContextResubmitQuery(turn: {
+  readonly submittedQuery?: string | null
+  /** 只为让 durable 行的调用形状合法；这里刻意不使用它。 */
+  readonly content?: string
+}): string {
+  return turn.submittedQuery ?? ''
+}

@@ -75,7 +75,10 @@ export function NoteContextHandoffCard({
   useEffect(() => {
     if (!handoff) return
     setSelectedScope(handoff.chosenScope ?? 'relevant')
-  }, [ref, handoff])
+    // 只在交接 ref 变化时重置：同一交接内 chosenScope 的后续更新
+    // （例如兑换中）不应覆盖用户尚未提交的范围选择。
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅随投影 ref 重置
+  }, [ref])
 
   const labelFor = useMemo(
     () => modelLabel ?? ((id: string) => id),
@@ -146,6 +149,8 @@ export function NoteContextHandoffCard({
   const showScopePicker = phase === 'projected' || exchanging || canRetry
   const showSubmit = phase === 'projected' || exchanging
   const submitDisabled = exchanging || gate !== null
+  const resubmitDisabled =
+    turnStatus === 'streaming' || turnStatus === 'reconnecting'
 
   const title =
     phase === 'redeemed'
@@ -186,7 +191,10 @@ export function NoteContextHandoffCard({
                   (phase === 'conflict'
                     ? 'research.noteContext.conflictScope'
                     : 'research.noteContext.unavailableHint'),
-                { code: handoff.lastError?.code ?? 'unknown' },
+                {
+                  code: handoff.lastError?.code ?? 'unknown',
+                  model: labelFor(projection.model.modelId),
+                },
               )
           : null
 
@@ -223,9 +231,11 @@ export function NoteContextHandoffCard({
           data-testid="chat-note-context-model"
           className="text-xs text-muted-foreground"
         >
-          {t('research.noteContext.frozenModelLabel', {
-            model: labelFor(projection.model.modelId),
-          })}
+          {t('research.noteContext.frozenModelLabel')}
+          {' · '}
+          <span data-testid="chat-note-context-model-name">
+            {labelFor(projection.model.modelId)}
+          </span>
         </span>
       </div>
 
@@ -271,7 +281,7 @@ export function NoteContextHandoffCard({
                 data-testid="chat-note-context-job"
                 className="font-mono text-xs"
               >
-                {t('research.noteContext.jobLabel', { job: handoff.jobId })}
+                {t('research.noteContext.jobLabel')} <code>{handoff.jobId}</code>
               </span>
               <button
                 type="button"
@@ -359,8 +369,8 @@ export function NoteContextHandoffCard({
           <button
             type="button"
             data-testid="chat-note-context-resubmit"
-            className="text-xs font-medium text-muted-foreground underline underline-offset-2"
-            disabled={exchanging || turnStatus === 'streaming' || turnStatus === 'reconnecting'}
+            className="text-xs font-medium text-muted-foreground underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={exchanging || resubmitDisabled}
             onClick={onResubmit}
           >
             {t('research.noteContext.resubmit')}
@@ -395,7 +405,8 @@ export function NoteContextHandoffCard({
             <button
               type="button"
               data-testid="chat-note-context-resubmit"
-              className="text-xs font-medium text-muted-foreground underline underline-offset-2"
+              className="text-xs font-medium text-muted-foreground underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={resubmitDisabled}
               onClick={onResubmit}
             >
               {t('research.noteContext.resubmit')}
@@ -410,7 +421,8 @@ export function NoteContextHandoffCard({
             <button
               type="button"
               data-testid="chat-note-context-resubmit"
-              className="text-xs font-medium text-muted-foreground underline underline-offset-2"
+              className="text-xs font-medium text-muted-foreground underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={resubmitDisabled}
               onClick={onResubmit}
             >
               {t('research.noteContext.resubmit')}
@@ -424,7 +436,8 @@ export function NoteContextHandoffCard({
           <button
             type="button"
             data-testid="chat-note-context-resubmit"
-            className="text-xs font-medium text-muted-foreground underline underline-offset-2"
+            className="text-xs font-medium text-muted-foreground underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={resubmitDisabled}
             onClick={onResubmit}
           >
             {t('research.noteContext.resubmit')}
