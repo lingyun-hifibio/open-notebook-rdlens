@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '@/lib/api/client'
 import * as researchApi from './api'
+import type { ResearchChatStreamOptions } from './api'
 import { coverageAllSelectedFrom, localModelCapabilityFrom } from './types'
 
 // UI-02 Red：Research Gateway API 模块（契约 v0 §6/§7/§9，REQ-API-01、
@@ -772,5 +773,197 @@ describe('source media（F12：blob 请求 / URL / 参数 / 错误透传）', ()
     })
     expect(researchApi.isResearchMediaError(error)).toBe(true)
     expect(researchApi.isResearchMediaError(new Error('other'))).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// RDLens #1500 P10：note context 协商头（仅 session 提交/查回/兑换三处）
+// ---------------------------------------------------------------------------
+
+const NOTE_REF = `nch_${'d'.repeat(64)}`
+const SESSION_REF = {
+  domain: 'research',
+  kind: 'global',
+  projectId: 'proj_1',
+  sessionId: 'sess_1',
+  sourceId: null,
+} as const
+
+function sessionStreamOptions(
+  over: Record<string, unknown> = {},
+): ResearchChatStreamOptions {
+  return {
+    protocol: 'research-session-v1',
+    projectId: P,
+    kind: 'global',
+    sessionRef: SESSION_REF,
+    request: { query: 'q1', model_id: 'model-1' },
+    editorRevision: 3,
+    draftToken: 'draft_1',
+    editorIntentHash: 'a'.repeat(64),
+    idempotencyKey: `s1_${'b'.repeat(64)}`,
+    onEvent: () => {},
+    ...over,
+  } as unknown as ResearchChatStreamOptions
+}
+
+function stubSseFetch(): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(async () =>
+    new Response('', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    }),
+  )
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
+
+function fetchHeaders(mock: ReturnType<typeof vi.fn>): Record<string, string> {
+  const init = mock.mock.calls[0][1] as RequestInit
+  return (init.headers ?? {}) as Record<string, string>
+}
+
+describe('#1500 P10 协商头挂载点（C-03 P10）', () => {
+  afterEach(() => {
+    researchApi.__setNoteContextNegotiationEnabledForTest(true)
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  })
+
+  it('session 提交 POST 同时携带 session 契约头与 note context 头（逐字值）', () => {
+    const fetchMock = stubSseFetch()
+    const abort = researchApi.openResearchChatStream(sessionStreamOptions())
+    abort('terminal_reached')
+    const headers = fetchHeaders(fetchMock)
+    expect(headers['X-Research-Session-Contract']).toBe('research-session-v1')
+    expect(headers['X-Research-Note-Context']).toBe('note-context-v1')
+  })
+
+  it('列表/创建会话不挂 note context 头（旧端点零变化）', async () => {
+    researchApi.__setNoteContextNegotiationEnabledForTest(true)
+    installAdapter()
+    const listed = await capture(() =>
+      researchApi.listChatSessions(P, { kind: 'global' }),
+    )
+    expect(listed.headers?.['X-Research-Session-Contract']).toBe('research-session-v1')
+    expect(listed.headers?.['X-Research-Note-Context']).toBeUndefined()
+    const created = await capture(() =>
+      researchApi.createChatSession(P, { kind: 'global', sessionId: 'sess_1' }),
+    )
+    expect(created.headers?.['X-Research-Note-Context']).toBeUndefined()
+  })
+
+  it('legacy v1 提交不挂 note context 头', () => {
+    const fetchMock = stubSseFetch()
+    const abort = researchApi.openResearchChatStream({
+      projectId: P,
+      path: '/chat',
+      request: { query: 'q1', model_id: 'm-test' },
+      onEvent: () => {},
+    })
+    abort('terminal_reached')
+    const headers = fetchHeaders(fetchMock)
+    expect(headers['X-Research-Contract']).toBe('v1')
+    expect(headers['X-Research-Note-Context']).toBeUndefined()
+  })
+
+  it('模块开关关闭：提交/查回/兑换三处都不发 note context 头', async () => {
+    const fetchMock = stubSseFetch()
+    researchApi.__setNoteContextNegotiationEnabledForTest(false)
+    const abort = researchApi.openResearchChatStream(sessionStreamOptions())
+    abort('terminal_reached')
+    expect(fetchHeaders(fetchMock)['X-Research-Note-Context']).toBeUndefined()
+
+    installAdapter()
+    const submission = await capture(() =>
+      researchApi.getChatSubmission(P, { kind: 'global' }, 'sess_1', 'draft_1'),
+    )
+    expect(submission.headers?.['X-Research-Session-Contract']).toBe(
+      'research-session-v1',
+    )
+    expect(submission.headers?.['X-Research-Note-Context']).toBeUndefined()
+
+    const exchanged = await capture(() =>
+      researchApi.exchangeNoteContext(P, {
+        noteContextRef: NOTE_REF,
+        synthesisScope: 'relevant',
+        sessionId: 'sess_1',
+        draftToken: 'draft_1',
+        executionEpoch: 12,
+        modelId: 'model-frozen',
+        kind: 'global',
+      }),
+    )
+    expect(exchanged.headers?.['X-Research-Note-Context']).toBeUndefined()
+  })
+})
+
+describe('#1500 P10 查回/兑换传输', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  })
+
+  it('getChatSubmission 携带 session + note context 头并返回原始 JSON', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.getChatSubmission(P, { kind: 'global' }, 'sess_1', 'draft_1'),
+    )
+    expect(captured.method).toBe('GET')
+    expect(captured.url).toBe(
+      `/v1/research/projects/${P}/chat/sessions/sess_1/submissions/draft_1`,
+    )
+    expect(captured.headers?.['X-Research-Session-Contract']).toBe('research-session-v1')
+    expect(captured.headers?.['X-Research-Note-Context']).toBe('note-context-v1')
+  })
+
+  it('exchangeNoteContext：POST 固定路由、8 键 body、两枚契约头', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.exchangeNoteContext(P, {
+        noteContextRef: NOTE_REF,
+        synthesisScope: 'all_selected',
+        sessionId: 'sess_1',
+        draftToken: 'draft_1',
+        executionEpoch: 12,
+        modelId: 'model-frozen',
+        kind: 'source',
+        sourceId: 'src_1',
+      }),
+    )
+    expect(captured.method).toBe('POST')
+    expect(captured.url).toBe(`/v1/research/projects/${P}/note-context/exchange`)
+    expect(captured.data).toEqual({
+      note_context_ref: NOTE_REF,
+      synthesis_scope: 'all_selected',
+      session_id: 'sess_1',
+      draft_token: 'draft_1',
+      execution_epoch: 12,
+      model_id: 'model-frozen',
+      kind: 'source',
+      source_id: 'src_1',
+    })
+    expect(captured.headers?.['X-Research-Session-Contract']).toBe(
+      'research-session-v1',
+    )
+    expect(captured.headers?.['X-Research-Note-Context']).toBe('note-context-v1')
+  })
+
+  it('exchangeNoteContext global 不发送 source_id（后端拒绝多余键）', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.exchangeNoteContext(P, {
+        noteContextRef: NOTE_REF,
+        synthesisScope: 'relevant',
+        sessionId: 'sess_1',
+        draftToken: 'draft_1',
+        executionEpoch: 12,
+        modelId: 'model-frozen',
+        kind: 'global',
+        sourceId: 'src_1',
+      }),
+    )
+    expect(captured.data).not.toHaveProperty('source_id')
+    expect(captured.data).toMatchObject({ kind: 'global' })
   })
 })

@@ -458,3 +458,414 @@ describe('#892 尾部窗口：会话身份与代次守卫不变', () => {
     expect(SESSION_KEY).toBe('research.v1|proj_1|global||sess_1')
   })
 })
+
+// ---------------------------------------------------------------------------
+// RDLens #1500 P10：note context 交接——C1/C3 投影落地 + exchange 门禁与错误映射
+// ---------------------------------------------------------------------------
+
+const NOTE_REF = `nch_${'d'.repeat(64)}`
+const NOTE_EXPIRES_AT = '2026-12-09T03:44:44.000Z'
+
+function noteRedemption(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    state: 'offered',
+    synthesis_scope: null,
+    generation_id: null,
+    job_id: null,
+    retryable: true,
+    ...overrides,
+  }
+}
+
+function redeemedRedemption(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return noteRedemption({
+    state: 'redeemed',
+    synthesis_scope: 'relevant',
+    generation_id: 'gen_9',
+    job_id: 'job_9',
+    retryable: false,
+    ...overrides,
+  })
+}
+
+function noteContextWire(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    contract: 'note-context-v1',
+    ref: NOTE_REF,
+    expires_at: NOTE_EXPIRES_AT,
+    execution_epoch: 12,
+    synthesis_scopes: ['relevant', 'all_selected'],
+    model: {
+      model_id: 'model-frozen',
+      provider_id: 'prov-1',
+      execution_revision: 4,
+      provider_execution_revision: 2,
+      context_level: 'long',
+      work_purpose: { level: 'final', source: 'explicit' },
+    },
+    frozen: {
+      notes: 3,
+      documents: 2,
+      note_chars: 1200,
+      document_chars: 4000,
+      frozen_input_tokens: 9000,
+      model_input_cap: 32000,
+      zero_send: false,
+    },
+    redemption: noteRedemption(),
+    ...overrides,
+  }
+}
+
+function exchangeResponse(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    request_id: 'req_ex_1',
+    note_context_ref: noteContextWire({ redemption: redeemedRedemption() }),
+    session_ref: {
+      domain: 'research',
+      kind: 'global',
+      project_id: 'proj_1',
+      session_id: 'sess_1',
+      source_id: null,
+    },
+    generation_id: 'gen_9',
+    job_id: 'job_9',
+    status: 'queued',
+    ...over,
+  }
+}
+
+function httpFailure(status: number, code: string | null): unknown {
+  return {
+    response: {
+      status,
+      data: {
+        detail: {
+          code,
+          message: 'm',
+          retryable: status >= 500,
+          request_id: 'req_err',
+        },
+      },
+    },
+  }
+}
+
+interface ExchangeCall {
+  readonly sessionRef: ResearchSessionRef
+  readonly body: Record<string, unknown>
+}
+
+interface NoteContextHarness {
+  readonly controller: ReturnType<typeof createConversationController>
+  readonly streams: ConversationStreamInput[]
+  readonly exchangeCalls: ExchangeCall[]
+}
+
+function noteContextHarness(options: {
+  readonly ref?: ResearchSessionRef
+  readonly exchange?: (input: {
+    sessionRef: ResearchSessionRef
+    body: Record<string, unknown>
+  }) => unknown | Promise<unknown>
+  readonly submission?: () => Record<string, unknown>
+} = {}): NoteContextHarness {
+  const streams: ConversationStreamInput[] = []
+  const exchangeCalls: ExchangeCall[] = []
+  const transport: ConversationTransport = {
+    openStream: (input) => {
+      streams.push(input)
+      return { abort: () => {} }
+    },
+    getSubmission: () => submissionResponse(
+      options.submission === undefined ? {} : options.submission(),
+    ),
+    ...(options.exchange === undefined
+      ? {}
+      : {
+          exchangeNoteContext: (input: {
+            sessionRef: ResearchSessionRef
+            body: Record<string, unknown>
+          }) => {
+            exchangeCalls.push({ sessionRef: input.sessionRef, body: input.body })
+            return options.exchange!(input)
+          },
+        }),
+  }
+  const controller = createConversationController({
+    ref: options.ref ?? REF,
+    authGeneration: 1,
+    transport,
+  })
+  return { controller, streams, exchangeCalls }
+}
+
+async function projectViaC1(
+  h: NoteContextHarness,
+  wire: Record<string, unknown> = noteContextWire(),
+): Promise<void> {
+  expect((await h.controller.send(sendInput())).status).toBe('ok')
+  expect(h.streams).toHaveLength(1)
+  h.streams[0].onHttpError(422, {
+    detail: {
+      code: 'context_limit_exceeded',
+      message: 'm',
+      retryable: false,
+      request_id: 'req_1',
+      note_context_ref: wire,
+    },
+  })
+  await flush()
+}
+
+describe('#1500 P10 exchangeNoteContext：门禁', () => {
+  it('transport 不支持交换 → blocked transport_unavailable（不抛异常）', async () => {
+    const h = noteContextHarness()
+    const result = await h.controller.exchangeNoteContext({ scope: 'relevant' })
+    expect(result.status).toBe('blocked')
+    if (result.status !== 'blocked') return
+    expect(result.error?.code).toBe('transport_unavailable')
+  })
+
+  it('尚无投影 → blocked no_handoff，不调用 transport', async () => {
+    const h = noteContextHarness({ exchange: () => exchangeResponse() })
+    const result = await h.controller.exchangeNoteContext({ scope: 'relevant' })
+    expect(result.status).toBe('blocked')
+    if (result.status !== 'blocked') return
+    expect(result.error?.code).toBe('no_handoff')
+    expect(h.exchangeCalls).toHaveLength(0)
+  })
+
+  it('投影已过期（state=expired）→ blocked handoff_not_offered，不调用 transport', async () => {
+    const h = noteContextHarness({ exchange: () => exchangeResponse() })
+    await projectViaC1(
+      h,
+      noteContextWire({ redemption: noteRedemption({ state: 'expired', retryable: false }) }),
+    )
+    expect(h.controller.getSnapshot().turn?.noteContext?.phase).toBe('expired')
+    const result = await h.controller.exchangeNoteContext({ scope: 'relevant' })
+    expect(result.status).toBe('blocked')
+    if (result.status !== 'blocked') return
+    expect(result.error?.code).toBe('handoff_not_offered')
+    expect(h.exchangeCalls).toHaveLength(0)
+  })
+
+  it('scope 不在 synthesisScopes → blocked scope_not_allowed，不调用 transport', async () => {
+    const h = noteContextHarness({ exchange: () => exchangeResponse() })
+    await projectViaC1(h, noteContextWire({ synthesis_scopes: ['relevant'] }))
+    const result = await h.controller.exchangeNoteContext({ scope: 'all_selected' })
+    expect(result.status).toBe('blocked')
+    if (result.status !== 'blocked') return
+    expect(result.error?.code).toBe('scope_not_allowed')
+    expect(h.exchangeCalls).toHaveLength(0)
+  })
+})
+
+describe('#1500 P10 exchangeNoteContext：请求体与成功路径', () => {
+  it('source 会话成功：body 恰 8 键（含 kind/source_id），model 取冻结投影', async () => {
+    const sourceRef: ResearchSessionRef = {
+      domain: 'research',
+      kind: 'source',
+      projectId: 'proj_1',
+      sessionId: 'sess_src_1',
+      sourceId: 'src_1',
+    }
+    const h = noteContextHarness({
+      ref: sourceRef,
+      exchange: () =>
+        exchangeResponse({
+          session_ref: {
+            domain: 'research',
+            kind: 'source',
+            project_id: 'proj_1',
+            session_id: 'sess_src_1',
+            source_id: 'src_1',
+          },
+        }),
+    })
+    await projectViaC1(h)
+    const result = await h.controller.exchangeNoteContext({ scope: 'relevant' })
+    expect(result.status).toBe('ok')
+    expect(result.value).toEqual({ generationId: 'gen_9', jobId: 'job_9' })
+    expect(h.exchangeCalls).toHaveLength(1)
+    expect(h.exchangeCalls[0].sessionRef).toEqual(sourceRef)
+    expect(h.exchangeCalls[0].body).toEqual({
+      note_context_ref: NOTE_REF,
+      synthesis_scope: 'relevant',
+      session_id: 'sess_src_1',
+      draft_token: TOKEN,
+      execution_epoch: 12,
+      model_id: 'model-frozen',
+      kind: 'source',
+      source_id: 'src_1',
+    })
+    expect(h.controller.getSnapshot().turn?.noteContext).toMatchObject({
+      phase: 'redeemed',
+      generationId: 'gen_9',
+      jobId: 'job_9',
+      chosenScope: 'relevant',
+    })
+  })
+
+  it('global 会话成功：body 恰 7 键，不含 source_id/query/note_ids', async () => {
+    const h = noteContextHarness({ exchange: () => exchangeResponse() })
+    await projectViaC1(h)
+    expect((await h.controller.exchangeNoteContext({ scope: 'relevant' })).status).toBe('ok')
+    expect(h.exchangeCalls).toHaveLength(1)
+    expect(Object.keys(h.exchangeCalls[0].body).sort()).toEqual([
+      'draft_token',
+      'execution_epoch',
+      'kind',
+      'model_id',
+      'note_context_ref',
+      'session_id',
+      'synthesis_scope',
+    ])
+    expect(h.exchangeCalls[0].body).toMatchObject({
+      kind: 'global',
+      session_id: 'sess_1',
+      note_context_ref: NOTE_REF,
+      synthesis_scope: 'relevant',
+      draft_token: TOKEN,
+      execution_epoch: 12,
+      model_id: 'model-frozen',
+    })
+    expect(h.exchangeCalls[0].body).not.toHaveProperty('source_id')
+    expect(h.exchangeCalls[0].body).not.toHaveProperty('query')
+    expect(h.exchangeCalls[0].body).not.toHaveProperty('note_ids')
+  })
+
+  it('成功后 scope 锁定：再次交换被 blocked（redeemed 吸收）', async () => {
+    const h = noteContextHarness({ exchange: () => exchangeResponse() })
+    await projectViaC1(h)
+    expect((await h.controller.exchangeNoteContext({ scope: 'relevant' })).status).toBe('ok')
+    const again = await h.controller.exchangeNoteContext({ scope: 'all_selected' })
+    expect(again.status).toBe('blocked')
+    if (again.status !== 'blocked') return
+    expect(again.error?.code).toBe('handoff_not_offered')
+    expect(h.exchangeCalls).toHaveLength(1)
+  })
+})
+
+describe('#1500 P10 exchangeNoteContext：错误映射与重试', () => {
+  it('409 scope_conflict → 已映射：status ok、phase conflict、offer 保留', async () => {
+    const h = noteContextHarness({
+      exchange: () => Promise.reject(httpFailure(409, 'note_context_scope_conflict')),
+    })
+    await projectViaC1(h)
+    expect((await h.controller.exchangeNoteContext({ scope: 'relevant' })).status).toBe('ok')
+    const handoff = h.controller.getSnapshot().turn?.noteContext
+    expect(handoff).toMatchObject({
+      phase: 'conflict',
+      lastError: { status: 409, code: 'note_context_scope_conflict', retryable: false },
+    })
+    expect(handoff?.projection.redemption.state).toBe('offered')
+  })
+
+  it('410 → expired；426 → unavailable；无码 404 → unavailable（route_unavailable）', async () => {
+    const cases = [
+      [410, 'note_context_expired', 'expired', 'note_context_expired'],
+      [426, 'note_context_contract_unsupported', 'unavailable', 'note_context_contract_unsupported'],
+      [404, null, 'unavailable', 'route_unavailable'],
+    ] as const
+    for (const [status, code, phase, recordedCode] of cases) {
+      const h = noteContextHarness({ exchange: () => Promise.reject(httpFailure(status, code)) })
+      await projectViaC1(h)
+      expect((await h.controller.exchangeNoteContext({ scope: 'relevant' })).status).toBe('ok')
+      expect(h.controller.getSnapshot().turn?.noteContext?.phase).toBe(phase)
+      expect(h.controller.getSnapshot().turn?.noteContext?.lastError).toMatchObject({
+        status,
+        code: recordedCode,
+      })
+    }
+  })
+
+  it('503 → failed retryable，连续 3 次后 attempts 达上限 → blocked attempts_exhausted', async () => {
+    const h = noteContextHarness({
+      exchange: () => Promise.reject(httpFailure(503, 'quota_unavailable')),
+    })
+    await projectViaC1(h)
+    for (let i = 0; i < 3; i += 1) {
+      expect((await h.controller.exchangeNoteContext({ scope: 'relevant' })).status).toBe('ok')
+    }
+    expect(h.exchangeCalls).toHaveLength(3)
+    expect(h.controller.getSnapshot().turn?.noteContext).toMatchObject({
+      phase: 'failed',
+      attempts: 3,
+      lastError: { status: 503, code: 'quota_unavailable', retryable: true },
+    })
+    const blocked = await h.controller.exchangeNoteContext({ scope: 'relevant' })
+    expect(blocked.status).toBe('blocked')
+    if (blocked.status !== 'blocked') return
+    expect(blocked.error?.code).toBe('attempts_exhausted')
+    expect(h.exchangeCalls).toHaveLength(3)
+  })
+
+  it('网络异常不抛出：phase failed，投影与候选 scope 保留', async () => {
+    const h = noteContextHarness({
+      exchange: () => Promise.reject(new Error('boom')),
+    })
+    await projectViaC1(h)
+    expect((await h.controller.exchangeNoteContext({ scope: 'relevant' })).status).toBe('ok')
+    const handoff = h.controller.getSnapshot().turn?.noteContext
+    expect(handoff).toMatchObject({ phase: 'failed', chosenScope: 'relevant' })
+    expect(handoff?.projection.ref).toBe(NOTE_REF)
+    expect(handoff?.lastError).toEqual({ status: null, code: null, retryable: true })
+  })
+})
+
+describe('#1500 P10 通道端到端：C1/C2/C3 → 交换', () => {
+  it('C1：http_failure detail.note_context_ref → turn 投影为 projected', async () => {
+    const h = noteContextHarness({ exchange: () => exchangeResponse() })
+    await projectViaC1(h)
+    expect(h.controller.getSnapshot().turn?.noteContext).toMatchObject({
+      phase: 'projected',
+      chosenScope: 'relevant',
+    })
+    expect(h.controller.getSnapshot().turn?.noteContext?.projection.ref).toBe(NOTE_REF)
+  })
+
+  it('C2：SSE error 顶层 note_context_ref → turn 投影落地且错误码照常', async () => {
+    const h = noteContextHarness({ exchange: () => exchangeResponse() })
+    await h.controller.send(sendInput())
+    h.streams[0].onEvent(
+      sse(1, 'error', {
+        code: 'context_limit_exceeded',
+        message: 'm',
+        note_context_ref: noteContextWire(),
+      }),
+    )
+    await flush()
+    const turn = h.controller.getSnapshot().turn
+    expect(turn?.sse.errorCode).toBe('context_limit_exceeded')
+    expect(turn?.noteContext?.phase).toBe('projected')
+  })
+
+  it('C3：查回第 11 键 note_context_ref（redeemed）→ phase redeemed', async () => {
+    const h = noteContextHarness({
+      exchange: () => exchangeResponse(),
+      submission: () =>
+        submissionResponse({
+          acceptance_state: 'accepted',
+          generation_id: 'gen_9',
+          generation_state: 'running',
+          accepted_editor_revision: 3,
+          editor_intent_hash: HASH,
+          submitted_draft_text: 'q1',
+          note_context_ref: noteContextWire({ redemption: redeemedRedemption() }),
+        }),
+    })
+    await h.controller.send(sendInput())
+    h.streams[0].onNetworkError(new Error('net'))
+    await flush()
+    await flush()
+    const turn = h.controller.getSnapshot().turn
+    expect(turn?.state).toBe('accepted')
+    expect(turn?.noteContext).toMatchObject({
+      phase: 'redeemed',
+      generationId: 'gen_9',
+      jobId: 'job_9',
+      chosenScope: 'relevant',
+    })
+  })
+})

@@ -26,8 +26,13 @@
 
 import { applySseEvent, createSseState } from './sse'
 import type { ResearchAcceptedReceipt, ResearchSseState } from './sse'
-import { sessionKey } from './session-contract'
-import type { ResearchSessionRef } from './session-contract'
+import { parseNoteContextRef, sessionKey } from './session-contract'
+import type {
+  NoteContextExchangeResult,
+  NoteContextSynthesisScope,
+  ResearchNoteContextProjection,
+  ResearchSessionRef,
+} from './session-contract'
 import type { ResearchSseEvent } from './types'
 
 /** turn 状态（DESIGN §6.3 状态图）。 */
@@ -98,6 +103,110 @@ export interface ConversationSubmissionView {
   readonly acceptedEditorRevision: number | null
   readonly editorIntentHash: string | null
   readonly submittedDraftText: string | null
+  /** RDLens #1500 P10：C3 查回携带的交接投影（缺省 = 无交接）。 */
+  readonly noteContext?: ResearchNoteContextProjection | null
+}
+
+// ---------------------------------------------------------------------------
+// RDLens #1500 P10：长笔记上下文交接旁挂事实
+// ---------------------------------------------------------------------------
+
+/** 交接兑换相位（不是 turn 生命周期的一部分）。 */
+export type NoteContextExchangePhase =
+  | 'idle'
+  | 'projected'
+  | 'exchanging'
+  | 'redeemed'
+  | 'expired'
+  | 'conflict'
+  | 'unavailable'
+  | 'failed'
+
+/** 一次兑换失败的稳定记录（`status` 0 = 网络/协议层失败）。 */
+export interface NoteContextHandoffLastError {
+  readonly status: number | null
+  readonly code: string | null
+  readonly retryable: boolean
+}
+
+/** turn 上旁挂的交接状态（四通道收敛后唯一真源）。 */
+export interface NoteContextHandoffState {
+  readonly phase: NoteContextExchangePhase
+  readonly projection: ResearchNoteContextProjection
+  readonly chosenScope: NoteContextSynthesisScope | null
+  readonly generationId: string | null
+  readonly jobId: string | null
+  readonly lastError: NoteContextHandoffLastError | null
+  readonly attempts: number
+  /** 同一交接身份派生出不同 ref 时记录协议冲突（不覆盖既有状态）。 */
+  readonly protocolError: string | null
+}
+
+const HANDOFF_PROTOCOL_ERROR = 'same handoff identity must derive the same ref'
+
+const ABSORBING_PHASES: ReadonlySet<NoteContextExchangePhase> = new Set([
+  'redeemed',
+  'expired',
+  'unavailable',
+])
+
+/** 投影 → 旁挂状态（单调：吸收态不降级；同 ref 幂等，异 ref 记协议冲突）。 */
+function applyNoteContextProjection(
+  previous: NoteContextHandoffState | null,
+  projection: ResearchNoteContextProjection,
+): NoteContextHandoffState {
+  // 同一交接身份只能派生同一 ref：异 ref 不覆盖既有状态，仅记录协议冲突。
+  if (previous !== null && previous.projection.ref !== projection.ref) {
+    return { ...previous, protocolError: HANDOFF_PROTOCOL_ERROR }
+  }
+  const protocolError = previous?.protocolError ?? null
+  if (previous !== null && ABSORBING_PHASES.has(previous.phase)) {
+    return { ...previous, protocolError }
+  }
+  if (previous !== null && previous.phase === 'exchanging' && projection.redemption.state === 'offered') {
+    return { ...previous, protocolError }
+  }
+  const redemption = projection.redemption
+  const retainedScope =
+    previous?.chosenScope !== null &&
+    previous?.chosenScope !== undefined &&
+    projection.synthesisScopes.includes(previous.chosenScope)
+      ? previous.chosenScope
+      : null
+  if (redemption.state === 'redeemed') {
+    return {
+      phase: 'redeemed',
+      projection,
+      chosenScope: redemption.synthesisScope,
+      generationId: redemption.generationId,
+      jobId: redemption.jobId,
+      lastError: null,
+      attempts: previous?.attempts ?? 0,
+      protocolError,
+    }
+  }
+  if (redemption.state === 'expired' || redemption.state === 'unavailable') {
+    return {
+      phase: redemption.state,
+      projection,
+      chosenScope: retainedScope ?? projection.synthesisScopes[0] ?? null,
+      generationId: null,
+      jobId: null,
+      lastError: null,
+      attempts: previous?.attempts ?? 0,
+      protocolError,
+    }
+  }
+  return {
+    phase: 'projected',
+    projection,
+    chosenScope: retainedScope ?? projection.synthesisScopes[0] ?? null,
+    generationId: null,
+    jobId: null,
+    lastError: null,
+    attempts: previous?.attempts ?? 0,
+    protocolError,
+  }
 }
 
 /** 查回尝试的本轮记录（bounded lookup 用）。 */
@@ -128,6 +237,8 @@ export interface ConversationTurn {
   readonly incomplete: boolean
   /** 冷启动/无 turn 的外部 token 查回（不绑定编辑器快照）。 */
   readonly external: boolean
+  /** RDLens #1500 P10：交接旁挂事实；无交接时为 null。 */
+  readonly noteContext: NoteContextHandoffState | null
 }
 
 /** 对话状态（每 session 一份）。 */
@@ -501,6 +612,8 @@ export type ConversationEvent =
       readonly status: number
       readonly code: string | null
       readonly acceptance: 'accepted' | 'not_accepted' | 'unknown' | null
+      /** RDLens #1500 P10 C1：422 等非受理响应携带的交接投影。 */
+      readonly noteContext?: ResearchNoteContextProjection | null
     }
   | { readonly type: 'network_failure'; readonly turnId: string; readonly attempt: number; readonly hadTerminal?: boolean }
   | { readonly type: 'stream_end'; readonly turnId: string; readonly attempt: number; readonly hadTerminal: boolean }
@@ -544,6 +657,28 @@ export type ConversationEvent =
       readonly type: 'durable_restored'
       readonly turnId: string
       readonly complete: boolean
+    }
+  | {
+      readonly type: 'note_context_projected'
+      readonly turnId: string
+      readonly projection: ResearchNoteContextProjection
+    }
+  | {
+      readonly type: 'note_context_exchange_started'
+      readonly turnId: string
+      readonly scope: NoteContextSynthesisScope
+    }
+  | {
+      readonly type: 'note_context_exchange_succeeded'
+      readonly turnId: string
+      readonly result: NoteContextExchangeResult
+    }
+  | {
+      readonly type: 'note_context_exchange_failed'
+      readonly turnId: string
+      readonly status: number | null
+      readonly code: string | null
+      readonly retryable: boolean
     }
 
 function withTurn(state: ConversationState, turn: ConversationTurn): ConversationState {
@@ -714,6 +849,7 @@ export function reduceConversation(
         clearPending: false,
         incomplete: false,
         external: false,
+        noteContext: null,
       }
       return {
         state: { ...state, turn: next, history, sequence: state.sequence + 1 },
@@ -845,6 +981,17 @@ export function reduceConversation(
         ...nextTurn,
         identity: { ...nextTurn.identity, lastEventId: sseWatermark },
       }
+      // RDLens #1500 P10 C2：error 事件顶层的交接投影（宽松解析失败已由
+      // sse.parseResearchEvent 整组丢弃，这里不再重复校验主 DTO）。
+      if (event.event.note_context_ref !== undefined) {
+        const projected = parseNoteContextRef(event.event.note_context_ref)
+        if (projected !== null) {
+          nextTurn = {
+            ...nextTurn,
+            noteContext: applyNoteContextProjection(nextTurn.noteContext, projected),
+          }
+        }
+      }
       // usage 事件可能携带受理回执：匹配后进入 accepted（不等待 HTTP 层）。
       if (event.event.accepted && nextTurn.state !== 'accepted') {
         const receiptFromSse = acceptedReceiptFromEvent(event.event.accepted)
@@ -922,22 +1069,27 @@ export function reduceConversation(
       if (classification === 'stale') {
         return unchanged
       }
+      const projected = event.noteContext ?? null
+      const turnWithNote: ConversationTurn =
+        projected !== null
+          ? { ...turn, noteContext: applyNoteContextProjection(turn.noteContext, projected) }
+          : turn
       if (classification === 'not_accepted') {
         const next: ConversationTurn = {
-          ...turn,
+          ...turnWithNote,
           state: 'idle',
           errorCode: event.code ?? `http_${event.status}`,
           errorMessage: null,
         }
         return {
           state: withTurn(state, next),
-          effects: settleEffects(turn),
+          effects: settleEffects(turnWithNote),
         }
       }
       if (classification === 'terminal') {
-        return enterTerminal(state, turn, 'error', event.code ?? `http_${event.status}`)
+        return enterTerminal(state, turnWithNote, 'error', event.code ?? `http_${event.status}`)
       }
-      return enterLookup(state, turn, 'unknown')
+      return enterLookup(state, turnWithNote, 'unknown')
     }
 
     case 'network_failure':
@@ -1076,11 +1228,17 @@ export function reduceConversation(
           effects: settleEffects(turn),
         }
       }
+      // RDLens #1500 P10 C3：not_observed 不消费投影；其余三条路径附加。
+      const viewNote = view.noteContext ?? null
+      const withViewNote = (base: ConversationTurn): ConversationTurn =>
+        viewNote !== null
+          ? { ...base, noteContext: applyNoteContextProjection(base.noteContext, viewNote) }
+          : base
       if (view.acceptance === 'accepted') {
         const matchesIdentity = turn.external
           ? false
           : submissionViewMatches(state.sessionKey, turn.identity, view, false)
-        const next: ConversationTurn = {
+        const next: ConversationTurn = withViewNote({
           ...turn,
           state: 'accepted',
           clearPending: matchesIdentity && turn.operationId !== null && view.generationId !== null
@@ -1092,7 +1250,7 @@ export function reduceConversation(
             generationId: turn.identity.generationId ?? view.generationId,
             observedRevision: view.acceptedEditorRevision ?? turn.identity.observedRevision,
           },
-        }
+        })
         const effects: ConversationEffect[] = []
         if (matchesIdentity && turn.operationId !== null && view.generationId !== null) {
           effects.push({
@@ -1105,7 +1263,7 @@ export function reduceConversation(
       }
       if (view.acceptance === 'terminal') {
         const terminal: 'done' | 'error' = view.generationState === 'completed' ? 'done' : 'error'
-        const next: ConversationTurn = {
+        const next: ConversationTurn = withViewNote({
           ...turn,
           incomplete: true,
           // 恢复目标必须绑定到查回观测到的 generation，durable 才能验证目标消息。
@@ -1114,7 +1272,7 @@ export function reduceConversation(
             generationId: turn.identity.generationId ?? view.generationId,
           },
           lookup: { token: view.token, view, failures: 0, lastFailure: null },
-        }
+        })
         const reduction = enterTerminal(
           state,
           next,
@@ -1133,11 +1291,11 @@ export function reduceConversation(
         return reduction
       }
       // outcome_unknown：保留未知标记与草稿，settlement 只释放 hold。
-      const next: ConversationTurn = {
+      const next: ConversationTurn = withViewNote({
         ...turn,
         state: 'unknown',
         lookup: { token: view.token, view, failures: 0, lastFailure: null },
-      }
+      })
       return {
         state: withTurn(state, next),
         effects: settleEffects(turn),
@@ -1254,6 +1412,7 @@ export function reduceConversation(
         clearPending: false,
         incomplete: true,
         external: true,
+        noteContext: null,
       }
       const history = turn === null ? state.history : pushHistory(state, turn)
       return {
@@ -1272,7 +1431,120 @@ export function reduceConversation(
       }
       return { state: withTurn(state, next), effects: [] }
     }
+
+    case 'note_context_projected': {
+      if (turn === null || isTerminalState(turn) || turn.identity.turnId !== event.turnId) {
+        return unchanged
+      }
+      const next: ConversationTurn = {
+        ...turn,
+        noteContext: applyNoteContextProjection(turn.noteContext, event.projection),
+      }
+      return { state: withTurn(state, next), effects: [] }
+    }
+
+    case 'note_context_exchange_started': {
+      if (turn === null || turn.identity.turnId !== event.turnId) {
+        return unchanged
+      }
+      const handoff = turn.noteContext
+      if (handoff === null || handoff.phase === 'exchanging' || ABSORBING_PHASES.has(handoff.phase)) {
+        return unchanged
+      }
+      const next: ConversationTurn = {
+        ...turn,
+        noteContext: {
+          ...handoff,
+          phase: 'exchanging',
+          chosenScope: event.scope,
+          lastError: null,
+          attempts: handoff.attempts + 1,
+        },
+      }
+      return { state: withTurn(state, next), effects: [] }
+    }
+
+    case 'note_context_exchange_succeeded': {
+      if (turn === null || turn.identity.turnId !== event.turnId) {
+        return unchanged
+      }
+      const handoff = turn.noteContext
+      if (handoff === null) {
+        return unchanged
+      }
+      // 吸收态单调：迟到的兑换成功不得把 expired/unavailable 升级。
+      if (ABSORBING_PHASES.has(handoff.phase)) {
+        return unchanged
+      }
+      const next: ConversationTurn = {
+        ...turn,
+        noteContext: {
+          phase: 'redeemed',
+          projection: event.result.projection,
+          chosenScope: event.result.projection.redemption.synthesisScope ?? handoff.chosenScope,
+          generationId: event.result.generationId,
+          jobId: event.result.jobId,
+          lastError: null,
+          attempts: handoff.attempts,
+          protocolError: handoff.protocolError,
+        },
+      }
+      return { state: withTurn(state, next), effects: [] }
+    }
+
+    case 'note_context_exchange_failed': {
+      if (turn === null || turn.identity.turnId !== event.turnId) {
+        return unchanged
+      }
+      const handoff = turn.noteContext
+      if (handoff === null) {
+        return unchanged
+      }
+      // 吸收态单调：迟到的兑换失败不得把 redeemed 降级。
+      if (ABSORBING_PHASES.has(handoff.phase)) {
+        return unchanged
+      }
+      const next: ConversationTurn = {
+        ...turn,
+        noteContext: {
+          ...handoff,
+          phase: noteContextFailurePhase(event.status, event.code),
+          lastError: { status: event.status, code: event.code, retryable: event.retryable },
+        },
+      }
+      return { state: withTurn(state, next), effects: [] }
+    }
   }
+}
+
+/** 兑换失败 → 相位（服务端稳定码优先，状态码兜底）。 */
+function noteContextFailurePhase(
+  status: number | null,
+  code: string | null,
+): NoteContextExchangePhase {
+  if (status === 410 || code === 'note_context_expired') {
+    return 'expired'
+  }
+  if (
+    status === 426 ||
+    status === 404 ||
+    code === 'note_context_contract_unsupported' ||
+    code === 'note_context_unavailable' ||
+    code === 'project_deleted'
+  ) {
+    return 'unavailable'
+  }
+  if (
+    code === 'note_context_scope_conflict' ||
+    code === 'note_context_model_mismatch' ||
+    code === 'note_context_note_changed' ||
+    code === 'note_context_request_invalid' ||
+    code === 'epoch_mismatch' ||
+    status === 422
+  ) {
+    return 'conflict'
+  }
+  return 'failed'
 }
 
 /** SSE 回执（wire 已校验）→ 投影；形状非法返回 null。 */

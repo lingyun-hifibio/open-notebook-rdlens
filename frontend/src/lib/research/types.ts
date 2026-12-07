@@ -85,6 +85,42 @@ export interface ResearchCitationDisplayItem {
   doc_display_name?: string | null
 }
 
+/**
+ * RDLens #1500 P10：长笔记上下文交接 wire（服务端 `note_context.py`
+ * `note_context_ref` 形状；snake_case 8 键，校验/投影在 session-contract）。
+ */
+export interface ResearchNoteContextRefWire {
+  contract: string
+  ref: string
+  expires_at: string
+  execution_epoch: number
+  synthesis_scopes: string[]
+  model: {
+    model_id: string
+    provider_id: string | null
+    execution_revision: number | null
+    provider_execution_revision: number | null
+    context_level: string | null
+    work_purpose: { level: string | null; source: string | null } | null
+  }
+  frozen: {
+    notes: number
+    documents: number
+    note_chars: number
+    document_chars: number
+    frozen_input_tokens: number
+    model_input_cap: number
+    zero_send: boolean
+  }
+  redemption: {
+    state: string
+    synthesis_scope: string | null
+    generation_id: string | null
+    job_id: string | null
+    retryable: boolean
+  }
+}
+
 /** 单个 SSE 事件载荷（契约 §9.1；字段按 type 可选） */
 export interface ResearchSseEvent {
   event_id: number
@@ -116,6 +152,8 @@ export interface ResearchSseEvent {
    */
   work_purpose?: 'document_qa' | 'exploration' | 'writing' | null
   work_purpose_source?: 'explicit' | 'inferred' | 'default_legacy' | 'not_recorded'
+  /** RDLens #1500 P10：error 事件携带的交接投影（形状非法整组丢弃）。 */
+  note_context_ref?: ResearchNoteContextRefWire
 }
 
 export type ResearchJobStatus = 'queued' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed'
