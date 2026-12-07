@@ -48,4 +48,21 @@ describe('#445 导航文案契约', () => {
       expect(JSON.stringify(research), `locale ${code}`).not.toContain('Run Template')
     }
   })
+
+  it('#1500 P11：交接卡标题本地化；notObserved 改为「原会话未受理（草稿保留）」', () => {
+    const en = localizedResearch(enUS) as {
+      noteContext: { title: string }
+      submission: { notObserved: string }
+    }
+    const zh = localizedResearch(zhCN) as {
+      noteContext: { title: string }
+      submission: { notObserved: string }
+    }
+    expect(en.noteContext.title).toBe('Long-note context')
+    expect(zh.noteContext.title).toBe('长笔记上下文')
+    expect(en.submission.notObserved).toBe(
+      'Original submission was not accepted (draft kept)',
+    )
+    expect(zh.submission.notObserved).toBe('原会话未受理（草稿保留）')
+  })
 })

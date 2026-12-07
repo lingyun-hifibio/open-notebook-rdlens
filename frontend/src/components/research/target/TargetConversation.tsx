@@ -87,7 +87,7 @@ export function TargetConversation({
   onViewNote?: (noteId: string) => void
   /** 当前右栏面板（aria-expanded 与真实状态一致） */
   rightPane: TargetRightPaneKind | null
-  onOpenRightPane: (kind: 'conversations', trigger: HTMLElement) => void
+  onOpenRightPane: (kind: TargetRightPaneKind, trigger: HTMLElement | null) => void
   onOpenCompare: () => void
   /**
    * @deprecated #1429：默认工作台不再提供独立「证据搜索」入口（入口收敛到
@@ -396,6 +396,17 @@ export function TargetConversation({
             // #1234（R-14）：提交状态卡随消息滚动，避免固定卡在 1024+右栏时
             // 把消息区压成窄条（目标壳专用；旧壳默认仍为 pinned）。
             submissionStatusPlacement="scrolled"
+            // #1500 P11：长笔记上下文交接卡——冻结模型名/确认模型门禁，以及
+            // Job 入口（最小实现：打开右栏任务列表并显示 job id）。
+            noteContextModelLabel={conversation.noteContextModelLabel}
+            confirmedModelId={conversation.confirmedModelId}
+            onNoteContextResubmit={(turn) => {
+              const query = turn.submittedQuery ?? turn.content
+              if (query.trim() !== '') void conversation.send(query)
+            }}
+            onOpenNoteContextJob={(_jobId, trigger) => {
+              onOpenRightPane('tasks', trigger)
+            }}
           />
           </div>
         </div>

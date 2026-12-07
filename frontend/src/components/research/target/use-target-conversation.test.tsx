@@ -287,6 +287,10 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
       blockedReason: globalModelFixture.blockedReason,
       confirmedModelId: globalModelFixture.confirmedModelId,
       localModelUnavailableMessage: null,
+      models: [
+        { model_id: 'model_1', display_name: 'Model One' },
+        { model_id: 'model_2', display_name: null },
+      ],
       purposeInferenceAvailable: globalModelFixture.purposeInferenceAvailable,
     }),
   }
@@ -432,6 +436,16 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+})
+
+describe('useTargetConversation · P11 交接卡模型透出', () => {
+  it('透出 confirmedModelId，并把 model_id 解析为展示名（未知 id 原样回显）', () => {
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    expect(result.current.conversation.confirmedModelId).toBe('model_1')
+    expect(result.current.conversation.noteContextModelLabel('model_1')).toBe('Model One')
+    expect(result.current.conversation.noteContextModelLabel('model_2')).toBe('model_2')
+    expect(result.current.conversation.noteContextModelLabel('missing')).toBe('missing')
+  })
 })
 
 describe('useTargetConversation · F2 刷新恢复', () => {

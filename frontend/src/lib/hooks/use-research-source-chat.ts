@@ -27,6 +27,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
+  exchangeNoteContext,
   getChatSubmission,
   getSourceChatSession,
   listSourceChatSessions,
@@ -35,6 +36,7 @@ import {
   type ResearchSourceChatMessage,
   type ResearchSourceChatSessionSummary,
 } from '@/lib/research/api'
+import { noteContextExchangeInputFromBody } from '@/lib/research/note-context-handoff'
 import {
   applySseEvent,
   createSseState,
@@ -540,6 +542,12 @@ export function useResearchSourceChat({
         ref.sessionId,
         token,
       ),
+      // #1500 P11：与全局会话同构的兑换 transport（源码侧暂无 UI 入口）。
+      exchangeNoteContext: ({ sessionRef, body }) =>
+        exchangeNoteContext(
+          projectIdRef.current,
+          noteContextExchangeInputFromBody(sessionRef, body),
+        ),
       // RDLens #892：源会话 detail 与全局同构——支持尾部窗口（order=desc）与
       // 「更早一页」（后向游标）。此前的 `source_detail_pagination_unsupported`
       // 显式拒绝前提已不成立（后端 source 详情路由早已接受 cursor/limit）。
