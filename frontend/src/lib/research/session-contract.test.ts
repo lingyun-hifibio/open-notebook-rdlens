@@ -4,6 +4,9 @@ import {
   DETAIL_MESSAGE_MAX,
   MESSAGE_PROJECTION_D1C,
   MESSAGE_PROJECTION_D1E,
+  NOTE_CONTEXT_CONTRACT_VERSION,
+  NOTE_CONTEXT_HEADER,
+  NOTE_CONTEXT_REF_PATTERN,
   SELECTION_CONTEXT_KEYS,
   SELECTION_PROJECTION_KEYS,
   SESSION_AUTH_ERROR_CODES,
@@ -19,6 +22,8 @@ import {
   parseEditorState,
   parseListResponse,
   parseMessageSelection,
+  parseNoteContextExchangeResponse,
+  parseNoteContextRef,
   parseSaveResponse,
   parseSelectionContext,
   parseSelectionProjection,
@@ -823,6 +828,469 @@ describe('#1151 投影头观察：头缺失/不可读 → 未知（不得降级�
     expect(readMessageWorkPurpose(row, 'legacy')).toEqual({
       workPurpose: null,
       workPurposeSource: 'not_recorded',
+    })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// RDLens #1500 P10：长笔记上下文交接（C3/C4 投影与宽松/严格解析）
+// ---------------------------------------------------------------------------
+
+const NOTE_REF = `nch_${'c'.repeat(64)}`
+const NOTE_EXPIRES_AT = '2026-12-09T03:44:44.000Z'
+const NOTE_IDEMPOTENCY_KEY = `s1_${'b'.repeat(64)}`
+
+function noteRedemption(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    state: 'offered',
+    synthesis_scope: null,
+    generation_id: null,
+    job_id: null,
+    retryable: true,
+    ...overrides,
+  }
+}
+
+function noteContextWire(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    contract: NOTE_CONTEXT_CONTRACT_VERSION,
+    ref: NOTE_REF,
+    expires_at: NOTE_EXPIRES_AT,
+    execution_epoch: 12,
+    synthesis_scopes: ['relevant', 'all_selected'],
+    model: {
+      model_id: 'model-frozen',
+      provider_id: 'prov-1',
+      execution_revision: 4,
+      provider_execution_revision: 2,
+      context_level: 'long',
+      work_purpose: { level: 'final', source: 'explicit' },
+    },
+    frozen: {
+      notes: 3,
+      documents: 2,
+      note_chars: 1200,
+      document_chars: 4000,
+      frozen_input_tokens: 9000,
+      model_input_cap: 32000,
+      zero_send: false,
+    },
+    redemption: noteRedemption(),
+    ...overrides,
+  }
+}
+
+function redeemedNoteRedemption(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return noteRedemption({
+    state: 'redeemed',
+    synthesis_scope: 'relevant',
+    generation_id: 'gen_9',
+    job_id: 'job_9',
+    retryable: false,
+    ...overrides,
+  })
+}
+
+function noteSubmission(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    session_ref: globalRef,
+    draft_token: 'draft_initial',
+    idempotency_key: NOTE_IDEMPOTENCY_KEY,
+    acceptance_state: 'accepted',
+    generation_id: 'gen_1',
+    generation_state: 'job_queued',
+    accepted_editor_revision: 5,
+    editor_intent_hash: HASH,
+    submitted_draft_text: 'hello',
+    context_report: null,
+    ...overrides,
+  }
+}
+
+function noteExchangeBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    request_id: 'req_ex_1',
+    note_context_ref: noteContextWire({ redemption: redeemedNoteRedemption() }),
+    session_ref: globalRef,
+    generation_id: 'gen_9',
+    job_id: 'job_9',
+    status: 'queued',
+    ...overrides,
+  }
+}
+
+describe('#1500 P10 协商常量', () => {
+  it('头名/契约版本/ref 模式按服务端逐字冻结', () => {
+    expect(NOTE_CONTEXT_HEADER).toBe('X-Research-Note-Context')
+    expect(NOTE_CONTEXT_CONTRACT_VERSION).toBe('note-context-v1')
+    expect(NOTE_CONTEXT_REF_PATTERN.test(NOTE_REF)).toBe(true)
+    expect(NOTE_CONTEXT_REF_PATTERN.test(`nch_${'C'.repeat(64)}`)).toBe(false)
+  })
+})
+
+describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () => {
+  it('A1 旧 10 键响应：键序/键集/逐字节 JSON 与 P10 前一致，不出现 noteContext', () => {
+    const parsed = parseSubmissionResponse(noteSubmission())
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(Object.keys(parsed.value)).toEqual([
+      'ref',
+      'draftToken',
+      'idempotencyKey',
+      'acceptanceState',
+      'generationId',
+      'generationState',
+      'acceptedEditorRevision',
+      'editorIntentHash',
+      'submittedDraftText',
+      'contextReport',
+    ])
+    expect(JSON.stringify(parsed.value)).toBe(
+      JSON.stringify({
+        ref: {
+          domain: 'research',
+          kind: 'global',
+          projectId: 'proj_1',
+          sessionId: 'sess_a',
+          sourceId: null,
+        },
+        draftToken: 'draft_initial',
+        idempotencyKey: NOTE_IDEMPOTENCY_KEY,
+        acceptanceState: 'accepted',
+        generationId: 'gen_1',
+        generationState: 'job_queued',
+        acceptedEditorRevision: 5,
+        editorIntentHash: HASH,
+        submittedDraftText: 'hello',
+        contextReport: null,
+      }),
+    )
+    expect(parsed.value).not.toHaveProperty('noteContext')
+  })
+
+  it('A2 合法 ref：noteContext 完整投影，其余 10 字段不变', () => {
+    const parsed = parseSubmissionResponse(
+      noteSubmission({
+        note_context_ref: noteContextWire({ redemption: redeemedNoteRedemption() }),
+      }),
+    )
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value.noteContext).toEqual({
+      contract: 'note-context-v1',
+      ref: NOTE_REF,
+      expiresAt: NOTE_EXPIRES_AT,
+      expiresAtMs: Date.parse(NOTE_EXPIRES_AT),
+      executionEpoch: 12,
+      synthesisScopes: ['relevant', 'all_selected'],
+      model: {
+        modelId: 'model-frozen',
+        providerId: 'prov-1',
+        executionRevision: 4,
+        providerExecutionRevision: 2,
+        contextLevel: 'long',
+        workPurpose: { level: 'final', source: 'explicit' },
+      },
+      frozen: {
+        notes: 3,
+        documents: 2,
+        noteChars: 1200,
+        documentChars: 4000,
+        frozenInputTokens: 9000,
+        modelInputCap: 32000,
+        zeroSend: false,
+      },
+      redemption: {
+        state: 'redeemed',
+        synthesisScope: 'relevant',
+        generationId: 'gen_9',
+        jobId: 'job_9',
+        retryable: false,
+      },
+    })
+    expect(Object.keys(parsed.value)).toHaveLength(11)
+    expect(parsed.value.generationId).toBe('gen_1')
+    expect(parsed.value.draftToken).toBe('draft_initial')
+  })
+
+  it('A3 畸形 ref：整组丢弃但主 DTO 仍 ok，10 字段照常', () => {
+    const parsed = parseSubmissionResponse(
+      noteSubmission({ note_context_ref: { ref: 'nch_short' } }),
+    )
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value).not.toHaveProperty('noteContext')
+    expect(Object.keys(parsed.value)).toHaveLength(10)
+    expect(parsed.value.acceptanceState).toBe('accepted')
+  })
+
+  it('A4 未知第 12 键仍拒绝（错误文案与 field 逐字不变）', () => {
+    expect(
+      parseSubmissionResponse(
+        noteSubmission({ note_context_ref: noteContextWire(), note_context_extra: 1 }),
+      ),
+    ).toEqual({
+      ok: false,
+      error: {
+        code: 'invalid_response',
+        message: 'submission response has unexpected fields',
+        field: '',
+      },
+    })
+    expect(
+      parseSubmissionResponse(
+        noteSubmission({ note_context_ref_v2: noteContextWire() }),
+      ),
+    ).toMatchObject({ ok: false, error: { field: '' } })
+  })
+
+  it('not_observed 提前返回不消费 note_context_ref（两种投影都不交接）', () => {
+    const parsed = parseSubmissionResponse({
+      session_ref: globalRef,
+      draft_token: 'draft_initial',
+      idempotency_key: NOTE_IDEMPOTENCY_KEY,
+      acceptance_state: 'not_observed',
+      note_context_ref: noteContextWire(),
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value.generationId).toBeNull()
+    expect(parsed.value).not.toHaveProperty('noteContext')
+  })
+
+  it('redeemed 投影的三元组一致性通过校验', () => {
+    expect(
+      parseNoteContextRef(noteContextWire({ redemption: redeemedNoteRedemption() })),
+    ).toMatchObject({
+      ref: NOTE_REF,
+      redemption: {
+        state: 'redeemed',
+        synthesisScope: 'relevant',
+        generationId: 'gen_9',
+        jobId: 'job_9',
+      },
+    })
+  })
+
+  it('非 redeemed 带 scope/generation/job 一律整组丢弃', () => {
+    expect(
+      parseNoteContextRef(
+        noteContextWire({ redemption: noteRedemption({ generation_id: 'gen_1' }) }),
+      ),
+    ).toBeNull()
+    expect(
+      parseNoteContextRef(
+        noteContextWire({ redemption: noteRedemption({ synthesis_scope: 'relevant' }) }),
+      ),
+    ).toBeNull()
+    expect(
+      parseNoteContextRef(
+        noteContextWire({
+          redemption: noteRedemption({ generation_id: null, job_id: null }),
+        }),
+      ),
+    ).not.toBeNull()
+    expect(
+      parseNoteContextRef(
+        noteContextWire({ redemption: redeemedNoteRedemption({ job_id: null }) }),
+      ),
+    ).toBeNull()
+    expect(
+      parseNoteContextRef(
+        noteContextWire({
+          synthesis_scopes: ['relevant'],
+          redemption: redeemedNoteRedemption({ synthesis_scope: 'all_selected' }),
+        }),
+      ),
+    ).toBeNull()
+  })
+
+  it('synthesis_scopes 去重/未知/空 → 整组丢弃', () => {
+    expect(
+      parseNoteContextRef(noteContextWire({ synthesis_scopes: ['relevant', 'relevant'] })),
+    ).toBeNull()
+    expect(parseNoteContextRef(noteContextWire({ synthesis_scopes: [] }))).toBeNull()
+    expect(
+      parseNoteContextRef(noteContextWire({ synthesis_scopes: ['all'] })),
+    ).toBeNull()
+    expect(
+      parseNoteContextRef(noteContextWire({ synthesis_scopes: ['all_selected'] })),
+    ).not.toBeNull()
+  })
+
+  it('ref 大小写/长度/前缀不符 → 整组丢弃', () => {
+    for (const ref of [
+      'nch_short',
+      `NCH_${'c'.repeat(64)}`,
+      'c'.repeat(64),
+      `nch_${'C'.repeat(64)}`,
+      `nch_${'c'.repeat(63)}`,
+    ]) {
+      expect(parseNoteContextRef(noteContextWire({ ref }))).toBeNull()
+    }
+    expect(parseNoteContextRef(noteContextWire())).not.toBeNull()
+  })
+
+  it('contract 不符/expires_at 不可解析/epoch 越界 → 按设计处理', () => {
+    expect(
+      parseNoteContextRef(noteContextWire({ contract: 'note-context-v2' })),
+    ).toBeNull()
+    expect(parseNoteContextRef(noteContextWire({ expires_at: 123 }))).toBeNull()
+    const unparsable = parseNoteContextRef(
+      noteContextWire({ expires_at: 'not-a-date' }),
+    )
+    expect(unparsable?.expiresAtMs).toBeNull()
+    expect(unparsable?.expiresAt).toBe('not-a-date')
+    expect(parseNoteContextRef(noteContextWire({ execution_epoch: -1 }))).toBeNull()
+    expect(parseNoteContextRef(noteContextWire({ execution_epoch: 1.5 }))).toBeNull()
+    expect(
+      parseNoteContextRef(noteContextWire({ execution_epoch: 2147483647 })),
+    ).not.toBeNull()
+  })
+})
+
+describe('#1500 P10 parseSessionError：C1 投影与 7 个稳定码', () => {
+  it('A5 旧 4 键 detail：8 键投影逐键不变，不出现 noteContext', () => {
+    const parsed = parseSessionError(404, {
+      detail: {
+        code: 'session_not_found',
+        message: 'm',
+        retryable: false,
+        request_id: 'req_1',
+      },
+    })
+    expect(Object.keys(parsed)).toEqual([
+      'status',
+      'code',
+      'message',
+      'retryable',
+      'requestId',
+      'currentRevision',
+      'ref',
+      'recognized',
+    ])
+    expect(parsed).toEqual({
+      status: 404,
+      code: 'session_not_found',
+      message: 'm',
+      retryable: false,
+      requestId: 'req_1',
+      currentRevision: null,
+      ref: null,
+      recognized: true,
+    })
+  })
+
+  it('A6 detail.note_context_ref 合法 → noteContext 投影（含 expiresAtMs）', () => {
+    const parsed = parseSessionError(422, {
+      detail: {
+        code: 'context_limit_exceeded',
+        message: 'm',
+        retryable: false,
+        request_id: 'req_2',
+        note_context_ref: noteContextWire(),
+      },
+    })
+    expect(parsed.noteContext?.ref).toBe(NOTE_REF)
+    expect(parsed.noteContext?.expiresAtMs).toBe(Date.parse(NOTE_EXPIRES_AT))
+    expect(parsed.noteContext?.redemption).toEqual({
+      state: 'offered',
+      synthesisScope: null,
+      generationId: null,
+      jobId: null,
+      retryable: true,
+    })
+    expect(Object.keys(parsed)).toHaveLength(9)
+  })
+
+  it('畸形 detail.note_context_ref → 投影为空组，错误体其余字段不变', () => {
+    const parsed = parseSessionError(422, {
+      detail: {
+        code: 'context_limit_exceeded',
+        message: 'm',
+        retryable: false,
+        note_context_ref: { ref: 'nch_short' },
+      },
+    })
+    expect(parsed).not.toHaveProperty('noteContext')
+    expect(parsed.code).toBe('context_limit_exceeded')
+    expect(parsed.recognized).toBe(true)
+  })
+
+  it('7 个 note_context 稳定码进入服务端码集并 recognized', () => {
+    const codes = [
+      'note_context_contract_unsupported',
+      'note_context_unavailable',
+      'note_context_expired',
+      'note_context_model_mismatch',
+      'note_context_scope_conflict',
+      'note_context_note_changed',
+      'note_context_request_invalid',
+    ]
+    for (const code of codes) {
+      expect(SESSION_SERVER_ERROR_CODES).toContain(code)
+      expect(
+        parseSessionError(409, {
+          detail: { code, message: 'm', retryable: false, request_id: 'req' },
+        }).recognized,
+      ).toBe(true)
+    }
+    expect(
+      parseSessionError(409, {
+        detail: { code: 'note_context_unknown', message: '', retryable: false },
+      }).recognized,
+    ).toBe(false)
+  })
+})
+
+describe('#1500 P10 C4：exchange 响应严格解析', () => {
+  it('6 键合法响应 → 投影/请求号/生成三元组', () => {
+    const parsed = parseNoteContextExchangeResponse(noteExchangeBody())
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value).toMatchObject({
+      requestId: 'req_ex_1',
+      projection: {
+        ref: NOTE_REF,
+        contract: 'note-context-v1',
+        redemption: {
+          state: 'redeemed',
+          synthesisScope: 'relevant',
+          generationId: 'gen_9',
+          jobId: 'job_9',
+        },
+      },
+      generationId: 'gen_9',
+      jobId: 'job_9',
+      status: 'queued',
+    })
+  })
+
+  it('缺 job_id / status 非 queued / 投影畸形 → invalid（wire 字段名）', () => {
+    expect(parseNoteContextExchangeResponse(noteExchangeBody({ job_id: '' }))).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_response', field: 'job_id' },
+    })
+    expect(parseNoteContextExchangeResponse(noteExchangeBody({ job_id: undefined }))).toMatchObject({
+      ok: false,
+      error: { field: 'job_id' },
+    })
+    expect(
+      parseNoteContextExchangeResponse(noteExchangeBody({ status: 'started' })),
+    ).toMatchObject({ ok: false, error: { field: 'status' } })
+    expect(
+      parseNoteContextExchangeResponse(
+        noteExchangeBody({ note_context_ref: { ref: 'nch_short' } }),
+      ),
+    ).toMatchObject({ ok: false, error: { field: 'note_context_ref' } })
+  })
+
+  it('未知第 7 键拒绝且文案稳定', () => {
+    expect(
+      parseNoteContextExchangeResponse(noteExchangeBody({ extra: true })),
+    ).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_response', field: '' },
     })
   })
 })

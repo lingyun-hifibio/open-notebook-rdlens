@@ -31,7 +31,13 @@ import {
 } from './conversation-machine'
 import { createConversationController, createSessionRuntime } from './session-runtime'
 import type { ConversationStreamInput, ConversationTransport } from './session-runtime'
-import { sessionKey, type ResearchSessionRef } from './session-contract'
+import {
+  parseNoteContextRef,
+  sessionKey,
+  type NoteContextExchangeResult,
+  type ResearchNoteContextProjection,
+  type ResearchSessionRef,
+} from './session-contract'
 import type { ResearchAcceptedReceipt } from './sse'
 import type { ResearchAcceptedReceiptWire, ResearchSseEvent } from './types'
 
@@ -1866,5 +1872,353 @@ describe('review-2：认证代次切换使 controller 失效（B1）', () => {
       operationId: 'op-1',
     }
     expect((await first.send(input)).status).toBe('ok')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// RDLens #1500 P10：note context 交接投影与状态机（C1/C2/C3 + exchange 事件）
+// ---------------------------------------------------------------------------
+
+const NOTE_REF = `nch_${'d'.repeat(64)}`
+const NOTE_EXPIRES_AT = '2026-12-09T03:44:44.000Z'
+
+function noteRedemption(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    state: 'offered',
+    synthesis_scope: null,
+    generation_id: null,
+    job_id: null,
+    retryable: true,
+    ...overrides,
+  }
+}
+
+function redeemedRedemption(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return noteRedemption({
+    state: 'redeemed',
+    synthesis_scope: 'relevant',
+    generation_id: 'gen_9',
+    job_id: 'job_9',
+    retryable: false,
+    ...overrides,
+  })
+}
+
+function noteContextWire(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    contract: 'note-context-v1',
+    ref: NOTE_REF,
+    expires_at: NOTE_EXPIRES_AT,
+    execution_epoch: 12,
+    synthesis_scopes: ['relevant', 'all_selected'],
+    model: {
+      model_id: 'model-frozen',
+      provider_id: 'prov-1',
+      execution_revision: 4,
+      provider_execution_revision: 2,
+      context_level: 'long',
+      work_purpose: { level: 'final', source: 'explicit' },
+    },
+    frozen: {
+      notes: 3,
+      documents: 2,
+      note_chars: 1200,
+      document_chars: 4000,
+      frozen_input_tokens: 9000,
+      model_input_cap: 32000,
+      zero_send: false,
+    },
+    redemption: noteRedemption(),
+    ...overrides,
+  }
+}
+
+function projection(
+  overrides: Record<string, unknown> = {},
+): ResearchNoteContextProjection {
+  const parsed = parseNoteContextRef(noteContextWire(overrides))
+  if (parsed === null) throw new Error('invalid note context fixture')
+  return parsed
+}
+
+function exchangeResult(
+  overrides: Partial<NoteContextExchangeResult> = {},
+): NoteContextExchangeResult {
+  return {
+    requestId: 'req_ex_1',
+    projection: projection({ redemption: redeemedRedemption() }),
+    generationId: 'gen_9',
+    jobId: 'job_9',
+    status: 'queued',
+    ...overrides,
+  }
+}
+
+function projectedState(): ConversationState {
+  return reduceConversation(submitting(), {
+    type: 'note_context_projected',
+    turnId: TURN,
+    projection: projection(),
+  }).state
+}
+
+function exchangingState(): ConversationState {
+  return reduceConversation(projectedState(), {
+    type: 'note_context_exchange_started',
+    turnId: TURN,
+    scope: 'relevant',
+  }).state
+}
+
+describe('#1500 P10 交接投影旁挂（不新增 turn 状态）', () => {
+  it('C1 http_failure 旁挂投影：turn 仍 idle，noteContext=projected，错误码/草稿不变', () => {
+    const state = reduceConversation(submitting(), {
+      type: 'http_failure',
+      turnId: TURN,
+      attempt: 1,
+      status: 422,
+      code: 'context_limit_exceeded',
+      acceptance: 'not_accepted',
+      noteContext: projection(),
+    }).state
+    const turn = turnOf(state)
+    expect(turn.state).toBe('idle')
+    expect(turn.noteContext).toMatchObject({
+      phase: 'projected',
+      chosenScope: 'relevant',
+      generationId: null,
+      jobId: null,
+    })
+    expect(turn.noteContext?.projection.ref).toBe(NOTE_REF)
+    expect(turn.identity.draftToken).toBe(TOKEN)
+    expect(turn.errorCode).toBe('context_limit_exceeded')
+  })
+
+  it('旧 http_failure 无投影：noteContext 保持 null（旧行为零变化）', () => {
+    const state = reduceConversation(submitting(), {
+      type: 'http_failure',
+      turnId: TURN,
+      attempt: 1,
+      status: 422,
+      code: 'context_limit_exceeded',
+      acceptance: 'not_accepted',
+    }).state
+    expect(turnOf(state).noteContext).toBeNull()
+    expect(turnOf(state).state).toBe('idle')
+  })
+
+  it('C2 SSE error 顶层投影：sse.errorCode 照常，turn.noteContext=projected', () => {
+    const state = reduceConversation(submitting(), {
+      type: 'sse',
+      turnId: TURN,
+      attempt: 1,
+      event: sse(1, 'error', {
+        code: 'context_limit_exceeded',
+        message: 'm',
+        note_context_ref: noteContextWire(),
+      }),
+    }).state
+    const turn = turnOf(state)
+    expect(turn.sse.errorCode).toBe('context_limit_exceeded')
+    expect(turn.noteContext?.phase).toBe('projected')
+    expect(turn.noteContext?.projection.executionEpoch).toBe(12)
+  })
+
+  it('C3 not_observed 查回：noteContext 保持 null（不是交接）', () => {
+    const disconnected = reduceConversation(submitting(), {
+      type: 'network_failure',
+      turnId: TURN,
+      attempt: 1,
+      hadTerminal: false,
+    }).state
+    const settled = reduceConversation(disconnected, {
+      type: 'lookup_result',
+      turnId: TURN,
+      view: view(),
+    }).state
+    expect(turnOf(settled).state).toBe('not_observed')
+    expect(turnOf(settled).noteContext).toBeNull()
+  })
+
+  it('C3 accepted 查回带投影：phase=redeemed 并绑定 generation/job', () => {
+    const disconnected = reduceConversation(submitting(), {
+      type: 'network_failure',
+      turnId: TURN,
+      attempt: 1,
+      hadTerminal: false,
+    }).state
+    const settled = reduceConversation(disconnected, {
+      type: 'lookup_result',
+      turnId: TURN,
+      view: view({
+        acceptance: 'accepted',
+        generationId: 'gen_9',
+        generationState: 'running',
+        acceptedEditorRevision: 3,
+        editorIntentHash: HASH,
+        submittedDraftText: 'q1',
+        noteContext: projection({ redemption: redeemedRedemption() }),
+      }),
+    }).state
+    expect(turnOf(settled).state).toBe('accepted')
+    expect(turnOf(settled).noteContext).toMatchObject({
+      phase: 'redeemed',
+      chosenScope: 'relevant',
+      generationId: 'gen_9',
+      jobId: 'job_9',
+    })
+  })
+
+  it('redeemed 是吸收态：后续 offered 投影不得降级', () => {
+    const redeemed = reduceConversation(submitting(), {
+      type: 'note_context_projected',
+      turnId: TURN,
+      projection: projection({ redemption: redeemedRedemption() }),
+    }).state
+    const after = reduceConversation(redeemed, {
+      type: 'note_context_projected',
+      turnId: TURN,
+      projection: projection(),
+    }).state
+    expect(turnOf(after).noteContext?.phase).toBe('redeemed')
+    expect(turnOf(after).noteContext?.projection.redemption.generationId).toBe('gen_9')
+  })
+
+  it('同 ref 幂等：重复投影不产生协议冲突；异 ref 不覆盖并记录协议冲突', () => {
+    const first = projectedState()
+    const same = reduceConversation(first, {
+      type: 'note_context_projected',
+      turnId: TURN,
+      projection: projection(),
+    }).state
+    expect(turnOf(same).noteContext?.projection.ref).toBe(NOTE_REF)
+    expect(turnOf(same).noteContext?.protocolError).toBeNull()
+
+    const other = projection({ ref: `nch_${'e'.repeat(64)}` })
+    const conflict = reduceConversation(same, {
+      type: 'note_context_projected',
+      turnId: TURN,
+      projection: other,
+    }).state
+    expect(turnOf(conflict).noteContext?.projection.ref).toBe(NOTE_REF)
+    expect(turnOf(conflict).noteContext?.protocolError).toBe(
+      'same handoff identity must derive the same ref',
+    )
+  })
+
+  it('exchange_started：phase=exchanging、chosenScope 记录、attempts+1', () => {
+    const turn = turnOf(exchangingState())
+    expect(turn.noteContext).toMatchObject({
+      phase: 'exchanging',
+      chosenScope: 'relevant',
+      attempts: 1,
+    })
+  })
+
+  it('exchange_succeeded：phase=redeemed，generation/job/scope 取响应投影', () => {
+    const state = reduceConversation(exchangingState(), {
+      type: 'note_context_exchange_succeeded',
+      turnId: TURN,
+      result: exchangeResult({
+        projection: projection({
+          redemption: redeemedRedemption({ synthesis_scope: 'all_selected' }),
+        }),
+      }),
+    }).state
+    expect(turnOf(state).noteContext).toMatchObject({
+      phase: 'redeemed',
+      chosenScope: 'all_selected',
+      generationId: 'gen_9',
+      jobId: 'job_9',
+      lastError: null,
+    })
+  })
+
+  it('409 scope_conflict → conflict', () => {
+    const state = reduceConversation(exchangingState(), {
+      type: 'note_context_exchange_failed',
+      turnId: TURN,
+      status: 409,
+      code: 'note_context_scope_conflict',
+      retryable: false,
+    }).state
+    expect(turnOf(state).noteContext?.phase).toBe('conflict')
+    expect(turnOf(state).noteContext?.lastError).toEqual({
+      status: 409,
+      code: 'note_context_scope_conflict',
+      retryable: false,
+    })
+  })
+
+  it('409 model_mismatch / epoch_mismatch / note_changed → conflict', () => {
+    for (const code of [
+      'note_context_model_mismatch',
+      'epoch_mismatch',
+      'note_context_note_changed',
+    ]) {
+      const state = reduceConversation(exchangingState(), {
+        type: 'note_context_exchange_failed',
+        turnId: TURN,
+        status: 409,
+        code,
+        retryable: false,
+      }).state
+      expect(turnOf(state).noteContext?.phase).toBe('conflict')
+    }
+  })
+
+  it('410 note_context_expired → expired', () => {
+    const state = reduceConversation(exchangingState(), {
+      type: 'note_context_exchange_failed',
+      turnId: TURN,
+      status: 410,
+      code: 'note_context_expired',
+      retryable: false,
+    }).state
+    expect(turnOf(state).noteContext?.phase).toBe('expired')
+  })
+
+  it('409 note_context_unavailable / 404 project_deleted → unavailable', () => {
+    for (const [status, code] of [
+      [409, 'note_context_unavailable'],
+      [404, 'project_deleted'],
+      [426, 'note_context_contract_unsupported'],
+    ] as const) {
+      const state = reduceConversation(exchangingState(), {
+        type: 'note_context_exchange_failed',
+        turnId: TURN,
+        status,
+        code,
+        retryable: false,
+      }).state
+      expect(turnOf(state).noteContext?.phase).toBe('unavailable')
+    }
+  })
+
+  it('503 quota_unavailable → failed 且 retryable，投影/候选仍在（offer 未消耗）', () => {
+    const state = reduceConversation(exchangingState(), {
+      type: 'note_context_exchange_failed',
+      turnId: TURN,
+      status: 503,
+      code: 'quota_unavailable',
+      retryable: true,
+    }).state
+    const handoff = turnOf(state).noteContext
+    expect(handoff).toMatchObject({
+      phase: 'failed',
+      chosenScope: 'relevant',
+      lastError: { status: 503, code: 'quota_unavailable', retryable: true },
+    })
+    expect(handoff?.projection.ref).toBe(NOTE_REF)
+    expect(handoff?.projection.redemption.state).toBe('offered')
+  })
+
+  it('turnId 不匹配的交接事件一律丢弃（迟到隔离）', () => {
+    const state = reduceConversation(submitting(), {
+      type: 'note_context_exchange_started',
+      turnId: 'turn-other',
+      scope: 'relevant',
+    }).state
+    expect(turnOf(state).noteContext).toBeNull()
   })
 })

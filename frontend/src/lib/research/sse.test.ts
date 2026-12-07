@@ -257,3 +257,131 @@ describe('parseSseFrame', () => {
     expect(event?.resolved_mode).toBe('direct_context')
   })
 })
+
+// ---------------------------------------------------------------------------
+// RDLens #1500 P10 C2：error 事件顶层 note_context_ref（宽松解析，畸形整组丢弃）
+// ---------------------------------------------------------------------------
+
+const NOTE_REF = `nch_${'c'.repeat(64)}`
+
+function noteContextWire(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    contract: 'note-context-v1',
+    ref: NOTE_REF,
+    expires_at: '2026-12-09T03:44:44.000Z',
+    execution_epoch: 12,
+    synthesis_scopes: ['relevant', 'all_selected'],
+    model: {
+      model_id: 'model-frozen',
+      provider_id: 'prov-1',
+      execution_revision: 4,
+      provider_execution_revision: 2,
+      context_level: 'long',
+      work_purpose: { level: 'final', source: 'explicit' },
+    },
+    frozen: {
+      notes: 3,
+      documents: 2,
+      note_chars: 1200,
+      document_chars: 4000,
+      frozen_input_tokens: 9000,
+      model_input_cap: 32000,
+      zero_send: false,
+    },
+    redemption: {
+      state: 'offered',
+      synthesis_scope: null,
+      generation_id: null,
+      job_id: null,
+      retryable: true,
+    },
+    ...overrides,
+  }
+}
+
+describe('parseResearchEvent note_context_ref（P10 C2）', () => {
+  it('error 事件携带合法 note_context_ref → 顶层投影落地，错误码照常', () => {
+    const parsed = parseResearchEvent({
+      event_id: 7,
+      type: 'error',
+      code: 'context_limit_exceeded',
+      message: 'm',
+      note_context_ref: noteContextWire(),
+    })
+    expect(parsed?.note_context_ref).toMatchObject({
+      contract: 'note-context-v1',
+      ref: NOTE_REF,
+      execution_epoch: 12,
+      synthesis_scopes: ['relevant', 'all_selected'],
+    })
+    expect(parsed?.note_context_ref?.redemption.state).toBe('offered')
+    expect(parsed).toMatchObject({
+      event_id: 7,
+      type: 'error',
+      code: 'context_limit_exceeded',
+      message: 'm',
+    })
+  })
+
+  it('畸形 note_context_ref 整组丢弃，同事件其余字段仍生效', () => {
+    const parsed = parseResearchEvent({
+      event_id: 8,
+      type: 'error',
+      code: 'context_limit_exceeded',
+      message: 'm',
+      note_context_ref: { ref: 'nch_short' },
+    })
+    expect(parsed).toEqual({
+      event_id: 8,
+      type: 'error',
+      code: 'context_limit_exceeded',
+      message: 'm',
+    })
+  })
+
+  it('A7 不含 note_context_ref 的帧：解析结果无新增键（逐字段相等）', () => {
+    const frame = 'event: error\ndata: {"event_id": 9, "type": "error", "code": "context_limit_exceeded", "message": "m"}\n\n'
+    expect(parseSseFrame(frame)).toEqual({
+      event_id: 9,
+      type: 'error',
+      code: 'context_limit_exceeded',
+      message: 'm',
+    })
+    expect(parseSseFrame(frame)).not.toHaveProperty('note_context_ref')
+  })
+
+  it('A8 旧事件序列产出的 ResearchSseState 键集不变', () => {
+    const keys = [
+      'accepted',
+      'answer',
+      'citations',
+      'completionStatus',
+      'contextCoverage',
+      'contextReport',
+      'degradationReasons',
+      'errorCode',
+      'errorMessage',
+      'jobId',
+      'lastEventId',
+      'pending',
+      'requestId',
+      'resolvedMode',
+      'sessionId',
+      'sourceRef',
+      'terminal',
+      'thinking',
+      'usage',
+      'workPurpose',
+      'workPurposeSource',
+    ]
+    expect(Object.keys(createSseState()).sort()).toEqual(keys)
+    const state = stateAfter([
+      ev(1, 'thinking', { delta: 'a' }),
+      ev(2, 'answer', { delta: 'b' }),
+      ev(3, 'usage', { usage: { input_tokens: 1, output_tokens: 2 } }),
+      ev(4, 'done', { completion_status: 'completed' }),
+    ])
+    expect(Object.keys(state).sort()).toEqual(keys)
+    expect(state).not.toHaveProperty('noteContext')
+  })
+})

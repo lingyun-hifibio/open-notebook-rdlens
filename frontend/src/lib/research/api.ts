@@ -80,15 +80,30 @@ import type {
 } from '@/lib/types/research'
 import { saveIdempotencyKey } from './save-idempotency'
 import {
+  NOTE_CONTEXT_CONTRACT_VERSION,
+  NOTE_CONTEXT_HEADER,
   SESSION_CONTRACT_HEADER,
   SESSION_CONTRACT_VERSION,
   parseSessionRef,
+  type NoteContextSynthesisScope,
   type ResearchSessionRef,
 } from './session-contract'
 import type { WritingSubmissionRequest } from './notes/writing-types'
 
 const researchPath = (projectId: string, ...segments: string[]): string =>
   `/v1/research/projects/${projectId}${segments.length > 0 ? `/${segments.join('/')}` : ''}`
+
+/**
+ * #1500 P10：长笔记上下文协商总开关（构建期默认开）。
+ * P11 负责部署门控与 UI 入口；关闭时提交/查回/兑换都不携带协商头，
+ * 服务端行为退回 P4 之前的「不感知」状态。
+ */
+let noteContextNegotiationEnabled = true
+
+/** 仅测试用：切换协商头开关（生产构建经 P11 的部署门控决定）。 */
+export function __setNoteContextNegotiationEnabledForTest(next: boolean): void {
+  noteContextNegotiationEnabled = next
+}
 
 // ── Sources（契约 §6；只读；status: pending/ready/stale/failed） ──
 
@@ -1850,6 +1865,10 @@ function openResearchStreamImpl(
     // `session_contract_unsupported`）。
     headers[SESSION_CONTRACT_HEADER] = SESSION_CONTRACT_VERSION
   }
+  if (sessionOptions !== null && noteContextNegotiationEnabled) {
+    // #1500 P10（D1=A）：协商头只挂在会话提交 POST；legacy/写作变体不挂。
+    headers[NOTE_CONTEXT_HEADER] = NOTE_CONTEXT_CONTRACT_VERSION
+  }
   if (token) {
     headers.Authorization = `Bearer ${token}`
   }
@@ -2412,7 +2431,68 @@ export async function getChatSubmission(
 ): Promise<unknown> {
   const response = await apiClient.get<unknown>(
     chatSubmissionPath(projectId, target, sessionId, draftToken),
-    { headers: sessionContractHeaders },
+    {
+      headers: {
+        ...sessionContractHeaders,
+        ...(noteContextNegotiationEnabled
+          ? { [NOTE_CONTEXT_HEADER]: NOTE_CONTEXT_CONTRACT_VERSION }
+          : {}),
+      },
+    },
+  )
+  return response.data
+}
+
+/** #1500 P10：长笔记上下文兑换请求（camel 入参，wire 为 snake_case）。 */
+export interface NoteContextExchangeInput {
+  readonly noteContextRef: string
+  readonly synthesisScope: NoteContextSynthesisScope
+  readonly sessionId: string
+  readonly draftToken: string
+  readonly executionEpoch: number
+  /**
+   * 服务端冻结的执行模型（来自交接投影的 `model.model_id`）。
+   * 不得用编辑器当前选择的模型覆盖（P10 D2：冻结语义）。
+   */
+  readonly modelId: string
+  readonly kind: 'global' | 'source'
+  readonly sourceId?: string | null
+}
+
+/**
+ * `POST .../note-context/exchange`（C4 兑换）。
+ *
+ * 返回**原始 JSON**：严格校验由调用方经
+ * `session-contract.parseNoteContextExchangeResponse` 完成。
+ * global 会话不发送 `source_id`（后端 schema 拒绝多余键）。
+ */
+export async function exchangeNoteContext(
+  projectId: string,
+  input: NoteContextExchangeInput,
+): Promise<unknown> {
+  const body: Record<string, unknown> = {
+    note_context_ref: input.noteContextRef,
+    synthesis_scope: input.synthesisScope,
+    session_id: input.sessionId,
+    draft_token: input.draftToken,
+    execution_epoch: input.executionEpoch,
+    model_id: input.modelId,
+    kind: input.kind,
+  }
+  if (input.kind === 'source' && input.sourceId !== undefined && input.sourceId !== null) {
+    body.source_id = input.sourceId
+  }
+  const response = await apiClient.post<unknown>(
+    researchPath(projectId, 'note-context', 'exchange'),
+    body,
+    {
+      headers: {
+        ...sessionContractHeaders,
+        ...(noteContextNegotiationEnabled
+          ? { [NOTE_CONTEXT_HEADER]: NOTE_CONTEXT_CONTRACT_VERSION }
+          : {}),
+      },
+    },
   )
   return response.data
 }

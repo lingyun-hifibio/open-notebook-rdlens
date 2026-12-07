@@ -20,8 +20,12 @@
 
 import {
   degradedCapabilities,
+  parseNoteContextExchangeResponse,
+  parseNoteContextRef,
   parseSubmissionResponse,
   sessionKey,
+  type NoteContextSynthesisScope,
+  type ResearchNoteContextProjection,
   type ResearchSessionCapabilities,
   type ResearchSessionKind,
   type ResearchSessionRef,
@@ -1201,6 +1205,14 @@ export interface ConversationTransport {
     receipt: ResearchAcceptedReceipt,
     operationId: string,
   ) => void
+  /**
+   * RDLens #1500 P10：长笔记上下文兑换（C4）。返回**原始 JSON**，
+   * controller 用 session-contract 严格校验；缺省时兑换入口返回 blocked。
+   */
+  readonly exchangeNoteContext?: (input: {
+    readonly sessionRef: ResearchSessionRef
+    readonly body: Record<string, unknown>
+  }) => Promise<unknown> | unknown
 }
 
 export interface SessionConversationOptions {
@@ -1288,6 +1300,10 @@ export interface ConversationController {
   readonly hasActiveTurn: () => boolean
   /** 运行时注销/身份失效：停止本地读取并使后续调用 stale。 */
   readonly invalidate: () => void
+  /** RDLens #1500 P10：兑换当前 turn 的交接 offer（C4）。 */
+  readonly exchangeNoteContext: (input: {
+    readonly scope: NoteContextSynthesisScope
+  }) => Promise<ConversationHandleResult<{ readonly generationId: string; readonly jobId: string }>>
   readonly dispose: () => void
 }
 
@@ -1344,6 +1360,7 @@ function sameSubmissionIntent(
 function extractHttpFields(body: unknown): {
   code: string | null
   acceptance: 'accepted' | 'not_accepted' | 'unknown' | null
+  noteContext: ResearchNoteContextProjection | null
 } {
   const detail = (body as { detail?: unknown } | null)?.detail
   const detailObject = detail !== null && typeof detail === 'object'
@@ -1360,6 +1377,8 @@ function extractHttpFields(body: unknown): {
       rawAcceptance === 'accepted' || rawAcceptance === 'not_accepted' || rawAcceptance === 'unknown'
         ? rawAcceptance
         : null,
+    // C1：宽松解析 detail.note_context_ref；畸形整组丢弃，不影响主错误语义。
+    noteContext: parseNoteContextRef(detailObject?.note_context_ref),
   }
 }
 
@@ -1636,6 +1655,7 @@ export function createConversationController(input: {
           status,
           code: fields.code,
           acceptance: fields.acceptance,
+          noteContext: fields.noteContext,
         })
       },
       onNetworkError: () => dispatch({
@@ -1804,6 +1824,7 @@ export function createConversationController(input: {
       acceptedEditorRevision: value.acceptedEditorRevision,
       editorIntentHash: value.editorIntentHash,
       submittedDraftText: value.submittedDraftText,
+      noteContext: value.noteContext ?? null,
     }
   }
 
@@ -2229,6 +2250,149 @@ export function createConversationController(input: {
     dispatch({ type: 'detach' })
   }
 
+  /** 兑换失败的稳定字段（axios 形状：response.data.detail；网络错误无 response）。 */
+  function exchangeFailureFields(error: unknown): {
+    status: number | null
+    code: string | null
+    retryable: boolean
+  } {
+    if (error === null || typeof error !== 'object') {
+      return { status: null, code: null, retryable: false }
+    }
+    const record = error as Record<string, unknown>
+    const response =
+      record.response !== null && typeof record.response === 'object'
+        ? (record.response as Record<string, unknown>)
+        : null
+    const data =
+      response?.data !== null && typeof response?.data === 'object'
+        ? (response.data as Record<string, unknown>)
+        : null
+    const rawDetail = data?.detail ?? record.detail
+    const detail =
+      rawDetail !== null && typeof rawDetail === 'object'
+        ? (rawDetail as Record<string, unknown>)
+        : null
+    const status =
+      typeof record.status === 'number'
+        ? record.status
+        : typeof response?.status === 'number'
+          ? response.status
+          : null
+    const code =
+      typeof detail?.code === 'string'
+        ? detail.code
+        : typeof record.code === 'string'
+          ? record.code
+          : null
+    const retryable =
+      typeof detail?.retryable === 'boolean' ? detail.retryable : status !== null && status >= 500
+    return { status, code, retryable }
+  }
+
+  /**
+   * RDLens #1500 P10：兑换当前 turn 的接手 offer（C4）。
+   * 门禁失败返回 blocked（不派发）；HTTP 失败映射为交接相位后仍返回 ok，
+   * 由快照里的 `turn.noteContext.phase` 驱动 UI（P11）。
+   */
+  async function exchangeNoteContext(input: {
+    readonly scope: NoteContextSynthesisScope
+  }): Promise<ConversationHandleResult<{ readonly generationId: string; readonly jobId: string }>> {
+    if (isDisposed()) return { status: 'stale' }
+    const exchanger = transport.exchangeNoteContext
+    if (typeof exchanger !== 'function') {
+      return {
+        status: 'blocked',
+        error: { code: 'transport_unavailable', message: 'Transport does not provide note context exchange' },
+      }
+    }
+    const turn = currentTurn()
+    const handoff = turn?.noteContext ?? null
+    if (turn === null || handoff === null) {
+      return {
+        status: 'blocked',
+        error: { code: 'no_handoff', message: 'No note context handoff on the current turn' },
+      }
+    }
+    const phase = handoff.phase
+    if (
+      handoff.projection.redemption.state !== 'offered' ||
+      phase === 'exchanging' ||
+      phase === 'redeemed' ||
+      phase === 'expired' ||
+      phase === 'conflict' ||
+      phase === 'unavailable'
+    ) {
+      return {
+        status: 'blocked',
+        error: { code: 'handoff_not_offered', message: 'Note context handoff is not redeemable' },
+      }
+    }
+    if (!handoff.projection.synthesisScopes.includes(input.scope)) {
+      return {
+        status: 'blocked',
+        error: { code: 'scope_not_allowed', message: 'Synthesis scope is not offered by the handoff' },
+      }
+    }
+    if (turn.identity.draftToken.length === 0) {
+      return {
+        status: 'blocked',
+        error: { code: 'draft_unavailable', message: 'Handoff exchange requires a draft token' },
+      }
+    }
+    if (handoff.attempts >= 3) {
+      return {
+        status: 'blocked',
+        error: { code: 'attempts_exhausted', message: 'Note context exchange attempts exhausted' },
+      }
+    }
+    const body: Record<string, unknown> = {
+      note_context_ref: handoff.projection.ref,
+      synthesis_scope: input.scope,
+      session_id: turn.identity.sessionId ?? ref.sessionId,
+      draft_token: turn.identity.draftToken,
+      execution_epoch: handoff.projection.executionEpoch,
+      model_id: handoff.projection.model.modelId,
+      kind: ref.kind,
+    }
+    // source 会话必须带 source_id；global 不带（服务端 schema 拒绝多余键）。
+    if (ref.kind === 'source' && ref.sourceId !== null) {
+      body.source_id = ref.sourceId
+    }
+    dispatch({ type: 'note_context_exchange_started', turnId: turn.identity.turnId, scope: input.scope })
+    const turnId = turn.identity.turnId
+    let raw: unknown
+    try {
+      raw = await exchanger({ sessionRef: ref, body })
+    } catch (error) {
+      const failure = exchangeFailureFields(error)
+      dispatch({
+        type: 'note_context_exchange_failed',
+        turnId,
+        status: failure.status,
+        code: failure.code,
+        retryable: failure.retryable,
+      })
+      return { status: 'ok' }
+    }
+    const parsed = parseNoteContextExchangeResponse(raw)
+    if (!parsed.ok) {
+      dispatch({
+        type: 'note_context_exchange_failed',
+        turnId,
+        status: null,
+        code: 'protocol_error',
+        retryable: false,
+      })
+      return { status: 'ok' }
+    }
+    dispatch({ type: 'note_context_exchange_succeeded', turnId, result: parsed.value })
+    return {
+      status: 'ok',
+      value: { generationId: parsed.value.generationId, jobId: parsed.value.jobId },
+    }
+  }
+
   /**
    * 同 viewer 认证刷新：未终结 turn 连同 submit hold/查回责任移交新代次
    * （review-3 #2）。旧代次流回调立即撤销，随后由查回继续结算。
@@ -2437,6 +2601,7 @@ export function createConversationController(input: {
     retrySubmission,
     detach,
     reattach,
+    exchangeNoteContext,
     notifyClearSettled,
     rebaseAuth,
     hasActiveTurn,

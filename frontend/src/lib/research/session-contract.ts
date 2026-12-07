@@ -18,12 +18,23 @@ import {
   parseWorkPurposePair,
   type WorkPurposeReadProjection,
 } from './types'
+import type { ResearchNoteContextRefWire } from './types'
 
 /** 新协议请求头（02 §2）。 */
 export const SESSION_CONTRACT_HEADER = 'X-Research-Session-Contract' as const
 
 /** 新协议版本常量（02 §2；`capabilities.sessions.contract` 必须等于该值）。 */
 export const SESSION_CONTRACT_VERSION = 'research-session-v1' as const
+
+// RDLens #1500 P10：长笔记上下文交接（协商头 + 投影契约）。
+/** 协商头名（服务端 `note_context.py` NOTE_CONTEXT_HEADER 逐字冻结）。 */
+export const NOTE_CONTEXT_HEADER = 'X-Research-Note-Context' as const
+
+/** 协商头值 / 投影内契约标识（同一字面量 `note-context-v1`）。 */
+export const NOTE_CONTEXT_CONTRACT_VERSION = 'note-context-v1' as const
+
+/** handoff ref 形状：`nch_` + 64 位小写十六进制。 */
+export const NOTE_CONTEXT_REF_PATTERN = /^nch_[0-9a-f]{64}$/
 
 /** 会话身份域（第一批 `session_ref.domain`）。 */
 export const SESSION_DOMAIN = 'research' as const
@@ -71,6 +82,60 @@ export interface ResearchSessionCapabilities {
   }
   readonly degraded: boolean
   readonly reason: 'missing' | 'contract_unsupported' | 'invalid_shape' | null
+}
+
+// ---------------------------------------------------------------------------
+// RDLens #1500 P10：note context 投影（wire → camelCase，纯只读）
+// ---------------------------------------------------------------------------
+
+/** 用户可选的综合范围（服务端只接受这两个值）。 */
+export type NoteContextSynthesisScope = 'relevant' | 'all_selected'
+
+/** 交接兑换状态（服务端唯一真源）。 */
+export type NoteContextRedemptionState = 'offered' | 'redeemed' | 'expired' | 'unavailable'
+
+/** 冻结模型身份（兑换时 `model_id` 必须逐字复用该值）。 */
+export interface NoteContextModelProjection {
+  readonly modelId: string
+  readonly providerId: string | null
+  readonly executionRevision: number | null
+  readonly providerExecutionRevision: number | null
+  readonly contextLevel: string | null
+  readonly workPurpose: { readonly level: string | null; readonly source: string | null } | null
+}
+
+/** 冻结输入统计（服务端在交接时点冻结）。 */
+export interface NoteContextFrozenProjection {
+  readonly notes: number
+  readonly documents: number
+  readonly noteChars: number
+  readonly documentChars: number
+  readonly frozenInputTokens: number
+  readonly modelInputCap: number
+  readonly zeroSend: boolean
+}
+
+/** 兑换状态投影。 */
+export interface NoteContextRedemptionProjection {
+  readonly state: NoteContextRedemptionState
+  readonly synthesisScope: NoteContextSynthesisScope | null
+  readonly generationId: string | null
+  readonly jobId: string | null
+  readonly retryable: boolean
+}
+
+/** 完整交接投影（C1–C4 收敛后的唯一形状）。 */
+export interface ResearchNoteContextProjection {
+  readonly contract: typeof NOTE_CONTEXT_CONTRACT_VERSION
+  readonly ref: string
+  readonly expiresAt: string
+  /** 派生：Date.parse 成功则毫秒时间戳，否则 null（仅用于倒计时，不参与校验）。 */
+  readonly expiresAtMs: number | null
+  readonly executionEpoch: number
+  readonly synthesisScopes: readonly NoteContextSynthesisScope[]
+  readonly model: NoteContextModelProjection
+  readonly frozen: NoteContextFrozenProjection
+  readonly redemption: NoteContextRedemptionProjection
 }
 
 /** 客户端稳定错误码（02 §7 中属于客户端侧的两个）。 */
@@ -874,6 +939,8 @@ export interface ResearchSubmissionResponseProjection {
   readonly editorIntentHash: string | null
   readonly submittedDraftText: string | null
   readonly contextReport: ResearchContextReportProjection | null
+  /** 仅当 `note_context_ref` 合法时存在；缺省 = 不出现，不是 null。 */
+  readonly noteContext?: ResearchNoteContextProjection
 }
 
 /** 解析 `GET .../submissions/{draft_token}`（submission_response）。 */
@@ -890,6 +957,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     'editor_intent_hash',
     'submitted_draft_text',
     'context_report',
+    'note_context_ref',
   ] as const
   if (!hasOnlyKeys(value, keys)) return invalid('', 'submission response has unexpected fields')
   const ref = parseSessionRef(value.session_ref)
@@ -911,7 +979,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     terminal: ['completed', 'failed'],
     outcome_unknown: ['outcome_unknown'],
   }
-  if (!allowedStates[acceptance].includes(rawGenerationState as string | null)) {
+  const normalizedGenerationState = rawGenerationState === undefined ? null : (rawGenerationState as string | null)
+  if (!allowedStates[acceptance].includes(normalizedGenerationState)) {
     return invalid('generation_state', `generation_state is not consistent with acceptance_state=${acceptance}`)
   }
   if (acceptance === 'not_observed') {
@@ -923,7 +992,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
       value.submitted_draft_text,
       value.context_report,
     ]
-    if (nullish.some((entry) => entry !== null)) {
+    if (nullish.some((entry) => entry !== null && entry !== undefined)) {
       return invalid('acceptance_state', 'not_observed requires all derived fields to be null')
     }
     return ok({
@@ -957,6 +1026,9 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     if (!parsed.ok) return parsed
     contextReport = parsed.value
   }
+  // C3：仅在主 DTO 通过全部既有校验后宽松附加投影；畸形 ref 整组丢弃，
+  // 绝不让新扩展字段反噬旧响应语义（R10）。
+  const noteContext = parseNoteContextRef(value.note_context_ref)
   return ok({
     ref: ref.value,
     draftToken: value.draft_token,
@@ -968,6 +1040,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     editorIntentHash: value.editor_intent_hash,
     submittedDraftText: value.submitted_draft_text,
     contextReport,
+    ...(noteContext !== null ? { noteContext } : {}),
   })
 }
 
@@ -1011,6 +1084,14 @@ export const SESSION_SERVER_ERROR_CODES = [
   'project_deleted',
   'epoch_mismatch',
   'job_cancelled',
+  // RDLens #1500 P10：长笔记上下文交接（服务端 note_context.py 稳定码）。
+  'note_context_contract_unsupported',
+  'note_context_unavailable',
+  'note_context_expired',
+  'note_context_model_mismatch',
+  'note_context_scope_conflict',
+  'note_context_note_changed',
+  'note_context_request_invalid',
 ] as const
 
 export type SessionServerErrorCode = (typeof SESSION_SERVER_ERROR_CODES)[number]
@@ -1034,6 +1115,8 @@ export interface ResearchSessionErrorProjection {
   readonly currentRevision: number | null
   readonly ref: ResearchSessionRef | null
   readonly recognized: boolean
+  /** 仅当 `detail.note_context_ref` 合法时存在；缺省 = 不出现，不是 null。 */
+  readonly noteContext?: ResearchNoteContextProjection
 }
 
 /** 解析错误响应体（02 §8 `parseSessionError`），只做稳定码投影，不渲染文案。 */
@@ -1070,6 +1153,7 @@ export function parseSessionError(status: number, body: unknown): ResearchSessio
     const parsed = parseSessionRef(detail.session_ref, 'detail.session_ref')
     if (parsed.ok) ref = parsed.value
   }
+  const noteContext = parseNoteContextRef(detail.note_context_ref)
   return {
     status,
     code,
@@ -1079,7 +1163,210 @@ export function parseSessionError(status: number, body: unknown): ResearchSessio
     currentRevision,
     ref,
     recognized: SERVER_ERROR_CODE_SET.has(code),
+    ...(noteContext !== null ? { noteContext } : {}),
   }
+}
+
+// ---------------------------------------------------------------------------
+// RDLens #1500 P10：note context 交接解析
+// 宽松（C1/C2/C3：宿主响应已合法，扩展字段畸形只丢整组）+ 严格（C4）。
+// ---------------------------------------------------------------------------
+
+function isNoteContextScope(value: unknown): value is NoteContextSynthesisScope {
+  return value === 'relevant' || value === 'all_selected'
+}
+
+function isNoteContextRedemptionState(value: unknown): value is NoteContextRedemptionState {
+  return value === 'offered' || value === 'redeemed' || value === 'expired' || value === 'unavailable'
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function isNullableNonNegativeInteger(value: unknown): value is number | null {
+  return value === null || isNonNegativeInteger(value)
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
+
+function isNullableNonEmptyString(value: unknown): value is string | null {
+  return value === null || isNonEmptyString(value)
+}
+
+/**
+ * 校验 note context wire 形状（含 redeemed 三元组一致性）。
+ * 返回 null 表示整组不可用；调用方一律丢弃，不让扩展字段反噬主 DTO。
+ */
+export function parseNoteContextRefWire(value: unknown): ResearchNoteContextRefWire | null {
+  if (!isRecord(value)) return null
+  if (value.contract !== NOTE_CONTEXT_CONTRACT_VERSION) return null
+  if (typeof value.ref !== 'string' || !NOTE_CONTEXT_REF_PATTERN.test(value.ref)) return null
+  if (typeof value.expires_at !== 'string') return null
+  const executionEpoch = value.execution_epoch
+  if (
+    typeof executionEpoch !== 'number' ||
+    !Number.isInteger(executionEpoch) ||
+    executionEpoch < 0 ||
+    executionEpoch > 2147483647
+  ) {
+    return null
+  }
+  if (!Array.isArray(value.synthesis_scopes) || value.synthesis_scopes.length === 0) return null
+  const scopes: NoteContextSynthesisScope[] = []
+  for (const entry of value.synthesis_scopes) {
+    if (!isNoteContextScope(entry)) return null
+    scopes.push(entry)
+  }
+  if (new Set(scopes).size !== scopes.length) return null
+  if (!isRecord(value.model)) return null
+  const model = value.model
+  if (!isNonEmptyString(model.model_id)) return null
+  if (!isNullableString(model.provider_id)) return null
+  if (model.execution_revision !== null && !isNonNegativeInteger(model.execution_revision)) return null
+  if (
+    model.provider_execution_revision !== null &&
+    !isNonNegativeInteger(model.provider_execution_revision)
+  ) {
+    return null
+  }
+  if (!isNullableString(model.context_level)) return null
+  if (model.work_purpose !== null) {
+    if (!isRecord(model.work_purpose)) return null
+    if (!isNullableString(model.work_purpose.level)) return null
+    if (!isNullableString(model.work_purpose.source)) return null
+  }
+  if (!isRecord(value.frozen)) return null
+  const frozen = value.frozen
+  for (const key of [
+    'notes',
+    'documents',
+    'note_chars',
+    'document_chars',
+    'frozen_input_tokens',
+    'model_input_cap',
+  ] as const) {
+    if (!isNonNegativeInteger(frozen[key])) return null
+  }
+  if (typeof frozen.zero_send !== 'boolean') return null
+  if (!isRecord(value.redemption)) return null
+  const redemption = value.redemption
+  if (!isNoteContextRedemptionState(redemption.state)) return null
+  if (redemption.synthesis_scope !== null && !isNoteContextScope(redemption.synthesis_scope)) return null
+  if (!isNullableNonEmptyString(redemption.generation_id)) return null
+  if (!isNullableNonEmptyString(redemption.job_id)) return null
+  if (typeof redemption.retryable !== 'boolean') return null
+  if (redemption.state === 'redeemed') {
+    if (
+      redemption.synthesis_scope === null ||
+      redemption.generation_id === null ||
+      redemption.job_id === null ||
+      !scopes.includes(redemption.synthesis_scope)
+    ) {
+      return null
+    }
+  } else if (
+    redemption.synthesis_scope !== null ||
+    redemption.generation_id !== null ||
+    redemption.job_id !== null
+  ) {
+    return null
+  }
+  return value as unknown as ResearchNoteContextRefWire
+}
+
+/** wire → camelCase（纯映射；输入必须先通过 `parseNoteContextRefWire`）。 */
+export function projectNoteContextRef(wire: ResearchNoteContextRefWire): ResearchNoteContextProjection {
+  const expiresAtMs = Date.parse(wire.expires_at)
+  const workPurpose =
+    wire.model.work_purpose === null
+      ? null
+      : { level: wire.model.work_purpose.level, source: wire.model.work_purpose.source }
+  return {
+    contract: NOTE_CONTEXT_CONTRACT_VERSION,
+    ref: wire.ref,
+    expiresAt: wire.expires_at,
+    expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : null,
+    executionEpoch: wire.execution_epoch,
+    // 已由 parseNoteContextRefWire 收窄；wire 类型保持宽 string 以隔离外部数据。
+    synthesisScopes: wire.synthesis_scopes as readonly NoteContextSynthesisScope[],
+    model: {
+      modelId: wire.model.model_id,
+      providerId: wire.model.provider_id,
+      executionRevision: wire.model.execution_revision,
+      providerExecutionRevision: wire.model.provider_execution_revision,
+      contextLevel: wire.model.context_level,
+      workPurpose,
+    },
+    frozen: {
+      notes: wire.frozen.notes,
+      documents: wire.frozen.documents,
+      noteChars: wire.frozen.note_chars,
+      documentChars: wire.frozen.document_chars,
+      frozenInputTokens: wire.frozen.frozen_input_tokens,
+      modelInputCap: wire.frozen.model_input_cap,
+      zeroSend: wire.frozen.zero_send,
+    },
+    redemption: {
+      state: wire.redemption.state as NoteContextRedemptionState,
+      synthesisScope: wire.redemption.synthesis_scope as NoteContextSynthesisScope | null,
+      generationId: wire.redemption.generation_id,
+      jobId: wire.redemption.job_id,
+      retryable: wire.redemption.retryable,
+    },
+  }
+}
+
+/** 宽松入口：畸形 → null（整组丢弃），绝不抛错。 */
+export function parseNoteContextRef(value: unknown): ResearchNoteContextProjection | null {
+  const wire = parseNoteContextRefWire(value)
+  return wire === null ? null : projectNoteContextRef(wire)
+}
+
+/** C4 兑换结果（严格）。 */
+export interface NoteContextExchangeResult {
+  readonly requestId: string | null
+  readonly projection: ResearchNoteContextProjection
+  readonly generationId: string
+  readonly jobId: string
+  readonly status: 'queued'
+}
+
+/** 严格解析 `POST .../note-context/exchange`（C4）。 */
+export function parseNoteContextExchangeResponse(
+  value: unknown,
+): ParseResult<NoteContextExchangeResult> {
+  if (!isRecord(value)) return invalid('', 'note context exchange response must be an object')
+  const keys = ['request_id', 'note_context_ref', 'session_ref', 'generation_id', 'job_id', 'status'] as const
+  if (!hasOnlyKeys(value, keys)) {
+    return invalid('', 'note context exchange response has unexpected fields')
+  }
+  const sessionRef = parseSessionRef(value.session_ref, 'session_ref')
+  if (!sessionRef.ok) return sessionRef
+  if (!isNonEmptyString(value.generation_id)) {
+    return invalid('generation_id', 'generation_id must be 1..256 characters')
+  }
+  if (!isNonEmptyString(value.job_id)) {
+    return invalid('job_id', 'job_id must be 1..256 characters')
+  }
+  if (value.status !== 'queued') return invalid('status', "status must be 'queued'")
+  const requestId = value.request_id === null || value.request_id === undefined ? null : value.request_id
+  if (requestId !== null && !isNonEmptyString(requestId)) {
+    return invalid('request_id', 'request_id must be 1..256 characters')
+  }
+  const projection = parseNoteContextRef(value.note_context_ref)
+  if (projection === null) {
+    return invalid('note_context_ref', 'note_context_ref is invalid')
+  }
+  return ok({
+    requestId,
+    projection,
+    generationId: value.generation_id,
+    jobId: value.job_id,
+    status: 'queued',
+  })
 }
 
 // ---------------------------------------------------------------------------

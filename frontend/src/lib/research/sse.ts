@@ -25,6 +25,7 @@ import type {
   ResearchTokenUsage,
 } from './types'
 import {
+  parseNoteContextRefWire,
   parseSessionRef,
   type ResearchContextReportProjection,
   type ResearchSessionRef,
@@ -434,6 +435,9 @@ export function parseResearchEvent(payload: unknown): ResearchSseEvent | null {
   if (contextReport !== null) event.context_report = contextReport
   const contextCoverage = parseContextCoverageWire(payload.context_coverage)
   if (contextCoverage !== null) event.context_coverage = contextCoverage
+  // RDLens #1500 P10 C2：error 事件顶层 note_context_ref（宽松解析，畸形整组丢弃）。
+  const noteContextRef = parseNoteContextRefWire(payload.note_context_ref)
+  if (noteContextRef !== null) event.note_context_ref = noteContextRef
   // #1106（W1 PR-B）：usage 事件的持久化工作目的两键（与消息详情/completed
   // 重放同一事实源）。只在 usage 事件消费；两键必须自洽成对，否则整组丢弃
   // （不猜值、不跨事件拼接）。
