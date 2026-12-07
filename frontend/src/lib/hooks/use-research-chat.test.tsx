@@ -3,6 +3,7 @@ import { renderHook, act } from '@testing-library/react'
 import { messageRowToTurn, useResearchChat, deriveScopeSnapshot, MAX_STREAM_ATTEMPTS, CONVERGENCE_INTERVAL_MS, CONVERGENCE_MAX_ATTEMPTS, CONVERGENCE_SLOW_INTERVAL_MS, CONVERGENCE_SLOW_MAX_ATTEMPTS } from './use-research-chat'
 import type { CoverageSubmitAccepted, CoverageSubmitOutcome } from './use-research-chat'
 import {
+  exchangeNoteContext,
   getChatSubmission,
   getResearchChatSession,
   newIdempotencyKey,
@@ -56,6 +57,7 @@ vi.mock('@/lib/research/api', async (importOriginal) => {
     // PR-5b（D2）：详情/查回响应由测试直接驱动 transport。
     getResearchChatSession: vi.fn(),
     getChatSubmission: vi.fn(),
+    exchangeNoteContext: vi.fn(),
   }
 })
 
@@ -1338,6 +1340,10 @@ describe('PR-5b（D2/D3）：会话元数据、submission marker 与未结算查
       openStream: (input: Record<string, unknown>) => { abort: (reason?: string) => void }
       loadDetail: (input: { cursor: string | null }) => Promise<unknown>
       getSubmission: (input: { token: string }) => Promise<unknown>
+      exchangeNoteContext: (input: {
+        sessionRef: ResearchSessionRef
+        body: Record<string, unknown>
+      }) => Promise<unknown>
     }
     lookups: string[]
     maxInFlight: { value: number }
@@ -1519,6 +1525,42 @@ describe('PR-5b（D2/D3）：会话元数据、submission marker 与未结算查
     })
     expect(vi.mocked(openResearchChatStream)).toHaveBeenCalledTimes(1)
     expect(result.current.markerWriteFailed).toBe(true)
+  })
+
+  it('P11：transport.exchangeNoteContext 把 wire body 映射为 api 入参', async () => {
+    vi.mocked(exchangeNoteContext).mockResolvedValue({
+      request_id: 'req_1',
+      status: 'queued',
+      generation_id: 'gen_1',
+      job_id: 'job_1',
+      note_context_ref: {},
+    } as unknown as Awaited<ReturnType<typeof exchangeNoteContext>>)
+    const h = harness()
+    renderHook(() => useResearchChat({ projectId: 'proj_1', session: { runtime: h.runtime, ref } }))
+
+    await act(async () => {
+      await h.transport.exchangeNoteContext({
+        sessionRef: ref,
+        body: {
+          note_context_ref: 'nctx_1',
+          synthesis_scope: 'relevant',
+          session_id: 'sess_1',
+          draft_token: 'draft_1',
+          execution_epoch: 1,
+          model_id: 'm-local',
+        },
+      })
+    })
+
+    expect(vi.mocked(exchangeNoteContext)).toHaveBeenCalledWith('proj_1', {
+      noteContextRef: 'nctx_1',
+      synthesisScope: 'relevant',
+      sessionId: 'sess_1',
+      draftToken: 'draft_1',
+      executionEpoch: 1,
+      modelId: 'm-local',
+      kind: 'global',
+    })
   })
 
   it('D3：冷启动查回顺序 active→其余 marker，逐条串行（并发 ≤ 1）', async () => {

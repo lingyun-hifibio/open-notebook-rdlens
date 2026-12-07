@@ -6,6 +6,7 @@ import {
   useResearchSourceChat,
 } from './use-research-source-chat'
 import {
+  exchangeNoteContext,
   getSourceChatSession,
   listSourceChatSessions,
   openResearchChatStream,
@@ -34,6 +35,7 @@ vi.mock('@/lib/research/api', () => ({
   listSourceChatSessions: vi.fn(),
   getSourceChatSession: vi.fn(),
   newIdempotencyKey: vi.fn(() => 'ik-src'),
+  exchangeNoteContext: vi.fn(),
 }))
 
 type LegacyStreamOptions = Extract<
@@ -1538,6 +1540,38 @@ describe('Issue #1013 F05：source headed body 携带 selection_context', () => 
     )
     return { hooks, transport: () => captured, ref }
   }
+
+  it('P11：source transport 提供 exchangeNoteContext，并透传 source_id', async () => {
+    vi.mocked(exchangeNoteContext).mockResolvedValue({} as never)
+    const h = renderSourceTransport()
+    const transport = h.transport()
+    expect(transport?.exchangeNoteContext).toBeTypeOf('function')
+
+    await act(async () => {
+      await transport?.exchangeNoteContext?.({
+        sessionRef: h.ref,
+        body: {
+          note_context_ref: 'nctx_s',
+          synthesis_scope: 'all_selected',
+          session_id: 'sess_s',
+          draft_token: 'draft_s',
+          execution_epoch: 2,
+          model_id: MODEL,
+        },
+      })
+    })
+
+    expect(vi.mocked(exchangeNoteContext)).toHaveBeenCalledWith('proj_1', {
+      noteContextRef: 'nctx_s',
+      synthesisScope: 'all_selected',
+      sessionId: 'sess_s',
+      draftToken: 'draft_s',
+      executionEpoch: 2,
+      modelId: MODEL,
+      kind: 'source',
+      sourceId: 'src_1',
+    })
+  })
 
   function openStreamOn(transport: ConversationTransport, ref: ResearchSessionRef) {
     const streams = openCapture()

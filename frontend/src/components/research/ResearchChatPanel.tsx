@@ -12,6 +12,7 @@ import type { WireSelectionProjection } from '@/lib/research/session-contract'
 import { ResultActions } from './ResultActions'
 import { COVERAGE_SOURCE_HARD_MAX, CoverageScopeSelector } from './CoverageScopeSelector'
 import { CoverageJobDetails } from './CoverageJobDetails'
+import { NoteContextHandoffCard } from './NoteContextHandoffCard'
 import { RETRYABLE_SSE_ERROR_CODES } from '@/lib/research/sse'
 import { allowsRetryAction } from '@/lib/research/c05-error-actions'
 import { userErrorMessageKey } from '@/lib/research/errors'
@@ -249,6 +250,8 @@ function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTurn[] {
     contextCoverage: turn.sse.contextCoverage,
     recordVisibility: null,
     submittedQuery: turn.query,
+    // #1500 P11：交接状态旁挂在同一 turn 上，历史/live 投影都保留。
+    noteContext: turn.noteContext,
   }
   return [userTurn, assistantTurn]
 }
@@ -405,6 +408,11 @@ export function ResearchChatPanel({
   showSessionScopeBar = true,
   showSessionHeader = true,
   submissionStatusPlacement = 'pinned',
+  noteContextModelLabel,
+  confirmedModelId = null,
+  noteContextEnabled,
+  onNoteContextResubmit,
+  onOpenNoteContextJob,
 }: {
   turns: ResearchChatTurn[]
   isStreaming: boolean
@@ -591,8 +599,18 @@ export function ResearchChatPanel({
    *   选择随消息滚动，保证消息区拿到完整高度且状态卡仍可滚动查看。
    */
   submissionStatusPlacement?: 'pinned' | 'scrolled'
+  /**
+   * #1500 P11：长笔记上下文交接卡。`noteContextModelLabel` 把冻结 model_id
+   * 映射为展示名；`confirmedModelId` 用于模型不一致门禁。
+   */
+  noteContextModelLabel?: (modelId: string) => string
+  confirmedModelId?: string | null
+  /** 测试 seam；缺省读 `NEXT_PUBLIC_RD_NOTE_CONTEXT_HANDOFF`。 */
+  noteContextEnabled?: boolean
+  onNoteContextResubmit?: (turn: ResearchChatTurn) => void
+  onOpenNoteContextJob?: (jobId: string, trigger: HTMLElement | null) => void
 }) {
-  const { t } = useTranslation()
+  const { t, language } = useTranslation()
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<ResearchSynthesisScope>('relevant')
   // PR-4：editor 接线标记——undefined 表示宿主未装配 runtime（过渡回退）。
@@ -2265,6 +2283,29 @@ export function ResearchChatPanel({
                     )}
                 </div>
               )}
+              <NoteContextHandoffCard
+                handoff={turn.noteContext ?? null}
+                turnStatus={turn.status}
+                errorCode={turn.errorCode}
+                isCurrentTurn={
+                  liveTurn !== null && liveTurn.identity.turnId === turn.id
+                }
+                editor={editorSnapshot ?? null}
+                currentModelId={confirmedModelId}
+                modelLabel={noteContextModelLabel}
+                enabled={noteContextEnabled}
+                transportAvailable={sessionConversation !== null}
+                language={language}
+                onChooseScope={(scope) => {
+                  void sessionConversation?.exchangeNoteContext({ scope })
+                }}
+                onOpenJob={(jobId, trigger) => {
+                  onOpenNoteContextJob?.(jobId, trigger)
+                }}
+                onResubmit={() => {
+                  onNoteContextResubmit?.(turn)
+                }}
+              />
             </div>
           ),
         )}

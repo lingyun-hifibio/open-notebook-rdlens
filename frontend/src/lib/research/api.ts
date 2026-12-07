@@ -89,6 +89,7 @@ import {
   type ResearchSessionRef,
 } from './session-contract'
 import type { WritingSubmissionRequest } from './notes/writing-types'
+import { isNoteContextHandoffEnabled } from './note-context-handoff'
 
 const researchPath = (projectId: string, ...segments: string[]): string =>
   `/v1/research/projects/${projectId}${segments.length > 0 ? `/${segments.join('/')}` : ''}`
@@ -98,7 +99,7 @@ const researchPath = (projectId: string, ...segments: string[]): string =>
  * P11 负责部署门控与 UI 入口；关闭时提交/查回/兑换都不携带协商头，
  * 服务端行为退回 P4 之前的「不感知」状态。
  */
-let noteContextNegotiationEnabled = true
+let noteContextNegotiationEnabled = isNoteContextHandoffEnabled()
 
 /** 仅测试用：切换协商头开关（生产构建经 P11 的部署门控决定）。 */
 export function __setNoteContextNegotiationEnabledForTest(next: boolean): void {

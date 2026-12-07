@@ -18,6 +18,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  exchangeNoteContext,
   getChatSubmission,
   getResearchChatSession,
   newIdempotencyKey,
@@ -26,6 +27,7 @@ import {
   type ResearchGlobalChatCard,
   type ResearchGlobalChatMessage,
 } from '@/lib/research/api'
+import { noteContextExchangeInputFromBody } from '@/lib/research/note-context-handoff'
 import {
   applySseEvent,
   createSseState,
@@ -71,7 +73,10 @@ import type {
   ConversationTransport,
   SessionRuntime,
 } from '@/lib/research/session-runtime'
-import type { ConversationTurnState } from '@/lib/research/conversation-machine'
+import type {
+  ConversationTurnState,
+  NoteContextHandoffState,
+} from '@/lib/research/conversation-machine'
 import { buildSourceScope } from '@/lib/research/c05-request'
 import type {
   ResearchChatRequest,
@@ -476,6 +481,11 @@ export interface ResearchChatTurn {
    */
   workPurpose?: ResearchWorkPurpose | null
   workPurposeSource?: ResearchWorkPurposeSource | null
+  /**
+   * #1500 P10/P11：本轮的交接状态（投影已冻结/已兑换等）。仅 live 轮由
+   * controller 上行携带；durable 旧行缺失或显式 null → 卡片零 DOM。
+   */
+  noteContext?: NoteContextHandoffState | null
 }
 
 /** 持久化消息行 + PR-5a 扩展（服务端可选下发；缺失按 null 处理）。 */
@@ -853,6 +863,13 @@ function transportProxyFor(bridge: TransportBridge): ConversationTransport {
       const target = bridge.target
       if (target === null) return Promise.reject(new Error('transport_unbound'))
       return target.getSubmission(input)
+    },
+    exchangeNoteContext: (input) => {
+      const target = bridge.target
+      if (target === null || target.exchangeNoteContext === undefined) {
+        return Promise.reject(new Error('transport_unbound'))
+      }
+      return target.exchangeNoteContext(input)
     },
     loadDetail: (input) => {
       const target = bridge.target
@@ -1633,6 +1650,12 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
         captureSubmission(token, raw)
         return raw
       }),
+      // #1500 P11：P10 controller 的兑换 transport；wire body → api 入参。
+      exchangeNoteContext: ({ sessionRef, body }) =>
+        exchangeNoteContext(
+          projectIdRef.current,
+          noteContextExchangeInputFromBody(sessionRef, body),
+        ),
       loadDetail: ({ cursor, order, limit }) => {
         // Issue #881（F1）：每次详情请求取单调序号，响应只允许「最新」写入
         // turns/cards/meta；更旧的响应（并发 load()/durable_restore/查回导致）

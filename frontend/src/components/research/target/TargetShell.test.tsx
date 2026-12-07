@@ -506,6 +506,7 @@ vi.mock('@/components/research/ResearchChatPanel', () => ({
   ResearchChatPanel: (props: {
     onCitationReturn?: (citation: Record<string, unknown>, messageId: string | null) => void
     onSelectionJump?: (selection: Record<string, unknown>) => void
+    onOpenNoteContextJob?: (jobId: string, trigger: HTMLElement | null) => void
     scrollToMessage?: Record<string, unknown> | null
     hideComposer?: boolean
     showSessionScopeBar?: boolean
@@ -538,6 +539,15 @@ vi.mock('@/components/research/ResearchChatPanel', () => ({
             )
           }
         />
+        {props.onOpenNoteContextJob !== undefined && (
+          <button
+            type="button"
+            data-testid="simulate-note-context-open-job"
+            onClick={(event) =>
+              props.onOpenNoteContextJob?.('job_42', event.currentTarget)
+            }
+          />
+        )}
         <button
           type="button"
           data-testid="simulate-citation-unresolved"
@@ -622,6 +632,8 @@ vi.mock('./use-target-conversation', async () => {
         runtimeAvailable: sessions !== null,
         sessions,
         activeRef: conversationFixture.flags.activeRef,
+        confirmedModelId: null,
+        noteContextModelLabel: (modelId: string) => modelId,
         turns: conversationFixture.flags.turns as TargetConversationState['turns'],
         isStreaming: false,
         backgroundNotice: null,
@@ -1123,6 +1135,19 @@ describe('UI-02 顶栏（§5.2 / D-UI-01）', () => {
     expect(screen.getByTestId('note-catalog-row-note_w3')).toBeInTheDocument()
     expect(screen.queryByTestId('rdlens-target-outcome-item')).toBeNull()
     expect(screen.queryByText('research.target.rightPane.outcomesReadOnly')).toBeNull()
+  })
+
+  it('P11 交接卡：已兑换 Job 的入口把任务右栏打开（job 仍由卡内展示）', async () => {
+    // TargetShell.test 用面板替身（面板/卡片行为见 noteContext 专项测试）；
+    // 本用例只锚定 TargetConversation → shell 的 Job 入口接线。
+    renderShell()
+    fireEvent.click(screen.getByTestId('simulate-note-context-open-job'))
+    await waitFor(() =>
+      expect(screen.getByTestId('rdlens-target-right-pane')).toHaveAttribute(
+        'data-pane-kind',
+        'tasks',
+      ),
+    )
   })
 })
 

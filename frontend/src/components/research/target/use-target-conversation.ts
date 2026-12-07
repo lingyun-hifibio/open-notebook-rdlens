@@ -163,6 +163,10 @@ export interface TargetConversationState {
   /** 会话列表能力（UI-16）；null = 无运行时 */
   sessions: UseResearchSessionsResult | null
   activeRef: ResearchSessionRef | null
+  /** #1500 P11：服务端确认的全局模型（交接卡的冻结模型门禁）。 */
+  confirmedModelId: string | null
+  /** #1500 P11：model_id → 展示名（交给交接卡冻结模型行）。 */
+  noteContextModelLabel: (modelId: string) => string
 
   // —— ResearchChatPanel（消息面）绑定 ——
   turns: ReturnType<typeof useResearchChat>['turns']
@@ -443,8 +447,15 @@ export function useTargetConversation(options: {
     blockedReason,
     confirmedModelId,
     localModelUnavailableMessage,
+    models,
   } = useResearchGlobalModel()
   const blockedHint = researchModelBlockedHint(blockedReason, t, localModelUnavailableMessage)
+  // #1500 P11：交接卡只展示冻结模型的可读名；未知 id 原样回显。
+  const noteContextModelLabel = useCallback(
+    (modelId: string) =>
+      models.find((model) => model.model_id === modelId)?.display_name ?? modelId,
+    [models],
+  )
 
   // —— 范围有效性（BEH-03：空 selected 阻断资料查询，不静默扩大范围） ——
   // #1106/D5：headed global Chat 上空 selected 的放行条件——
@@ -760,6 +771,8 @@ export function useTargetConversation(options: {
     noActiveSession,
     sessions: sessionRuntime === null ? null : sessions,
     activeRef,
+    confirmedModelId,
+    noteContextModelLabel,
     turns,
     isStreaming,
     backgroundNotice,
