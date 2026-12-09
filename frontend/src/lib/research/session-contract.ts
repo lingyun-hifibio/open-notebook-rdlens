@@ -19,6 +19,7 @@ import {
   type WorkPurposeReadProjection,
 } from './types'
 import type { ResearchNoteContextRefWire } from './types'
+import { parseContextExecution, type ContextExecution } from './execution-state'
 
 /** 新协议请求头（02 §2）。 */
 export const SESSION_CONTRACT_HEADER = 'X-Research-Session-Contract' as const
@@ -941,6 +942,11 @@ export interface ResearchSubmissionResponseProjection {
   readonly contextReport: ResearchContextReportProjection | null
   /** 仅当 `note_context_ref` 合法时存在；缺省 = 不出现，不是 null。 */
   readonly noteContext?: ResearchNoteContextProjection
+  /**
+   * #1502 P6：执行事实（`context-execution-v1`）。缺失/畸形为 null（渲染层
+   * 显示「未知（未记录）」）；形状非法不反噬既有的 submission_response 语义。
+   */
+  readonly contextExecution: ContextExecution | null
 }
 
 /** 解析 `GET .../submissions/{draft_token}`（submission_response）。 */
@@ -958,6 +964,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     'submitted_draft_text',
     'context_report',
     'note_context_ref',
+    'context_execution',
   ] as const
   if (!hasOnlyKeys(value, keys)) return invalid('', 'submission response has unexpected fields')
   const ref = parseSessionRef(value.session_ref)
@@ -990,6 +997,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
       value.editor_intent_hash,
       value.submitted_draft_text,
       value.context_report,
+      // #1502 P6：旧响应可能整键缺失 → 视为未记录（null），不算协议冲突。
+      value.context_execution ?? null,
     ]
     if (nullish.some((entry) => entry !== null)) {
       return invalid('acceptance_state', 'not_observed requires all derived fields to be null')
@@ -1005,6 +1014,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
       editorIntentHash: null,
       submittedDraftText: null,
       contextReport: null,
+      contextExecution: null,
     })
   }
   if (!isNonEmptyString(value.generation_id, 256)) {
@@ -1028,6 +1038,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
   // C3：仅在主 DTO 通过全部既有校验后宽松附加投影；畸形 ref 整组丢弃，
   // 绝不让新扩展字段反噬旧响应语义（R10）。
   const noteContext = parseNoteContextRef(value.note_context_ref)
+  // #1502 P6：执行事实宽松投影；非法形状整块丢弃（null），不阻断响应。
+  const contextExecution = parseContextExecution(value.context_execution)
   return ok({
     ref: ref.value,
     draftToken: value.draft_token,
@@ -1039,6 +1051,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     editorIntentHash: value.editor_intent_hash,
     submittedDraftText: value.submitted_draft_text,
     contextReport,
+    contextExecution,
     ...(noteContext !== null ? { noteContext } : {}),
   })
 }

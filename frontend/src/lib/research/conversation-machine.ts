@@ -26,6 +26,7 @@
 
 import { applySseEvent, createSseState } from './sse'
 import type { ResearchAcceptedReceipt, ResearchSseState } from './sse'
+import type { ContextExecution } from './execution-state'
 import { parseNoteContextRef, sessionKey } from './session-contract'
 import type {
   NoteContextExchangeResult,
@@ -105,6 +106,8 @@ export interface ConversationSubmissionView {
   readonly submittedDraftText: string | null
   /** RDLens #1500 P10：C3 查回携带的交接投影（缺省 = 无交接）。 */
   readonly noteContext?: ResearchNoteContextProjection | null
+  /** #1502 P6：查回可携带的执行事实（缺省 = 未记录）。 */
+  readonly contextExecution?: ContextExecution | null
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +242,11 @@ export interface ConversationTurn {
   readonly external: boolean
   /** RDLens #1500 P10：交接旁挂事实；无交接时为 null。 */
   readonly noteContext: NoteContextHandoffState | null
+  /**
+   * #1502 P6：执行事实（`context-execution-v1`）。只增不减：先由 SSE 事件
+   * 写入，查回/恢复携带时补齐；任何失败/中止路径都保留原值，不清零。
+   */
+  readonly contextExecution: ContextExecution | null
 }
 
 /** 对话状态（每 session 一份）。 */
@@ -850,6 +858,7 @@ export function reduceConversation(
         incomplete: false,
         external: false,
         noteContext: null,
+        contextExecution: null,
       }
       return {
         state: { ...state, turn: next, history, sequence: state.sequence + 1 },
@@ -971,10 +980,13 @@ export function reduceConversation(
       ) {
         return unchanged
       }
+      const sseState = applySseEvent(turn.sse, event.event)
       let nextTurn: ConversationTurn = {
         ...turn,
-        sse: applySseEvent(turn.sse, event.event),
+        sse: sseState,
         state: turn.state === 'submitting' || turn.state === 'streaming' ? 'streaming' : turn.state,
+        // #1502 P6：执行事实随 SSE 事件写入并透传（后续不带该键的事件不清空）。
+        contextExecution: sseState.contextExecution ?? turn.contextExecution,
       }
       const sseWatermark = Math.max(nextTurn.identity.lastEventId, nextTurn.sse.lastEventId)
       nextTurn = {
@@ -1221,6 +1233,9 @@ export function reduceConversation(
         const next: ConversationTurn = {
           ...turn,
           state: 'not_observed',
+          // #1502 P6：not_observed 的查回仍可携带执行事实（被受理前阻止时的
+          // 唯一持久痕迹）；缺失保持原值，不伪造。
+          contextExecution: view.contextExecution ?? turn.contextExecution,
           lookup: { token: view.token, view, failures: 0, lastFailure: null },
         }
         return {
@@ -1234,11 +1249,15 @@ export function reduceConversation(
         viewNote !== null
           ? { ...base, noteContext: applyNoteContextProjection(base.noteContext, viewNote) }
           : base
+      // #1502 P6：查回携带的执行事实只增不减（缺失保持 turn 原值，不伪造）。
+      const viewExecution = view.contextExecution ?? null
+      const withViewFacts = (base: ConversationTurn): ConversationTurn =>
+        withViewNote(viewExecution !== null ? { ...base, contextExecution: viewExecution } : base)
       if (view.acceptance === 'accepted') {
         const matchesIdentity = turn.external
           ? false
           : submissionViewMatches(state.sessionKey, turn.identity, view, false)
-        const next: ConversationTurn = withViewNote({
+        const next: ConversationTurn = withViewFacts({
           ...turn,
           state: 'accepted',
           clearPending: matchesIdentity && turn.operationId !== null && view.generationId !== null
@@ -1263,7 +1282,7 @@ export function reduceConversation(
       }
       if (view.acceptance === 'terminal') {
         const terminal: 'done' | 'error' = view.generationState === 'completed' ? 'done' : 'error'
-        const next: ConversationTurn = withViewNote({
+        const next: ConversationTurn = withViewFacts({
           ...turn,
           incomplete: true,
           // 恢复目标必须绑定到查回观测到的 generation，durable 才能验证目标消息。
@@ -1291,7 +1310,7 @@ export function reduceConversation(
         return reduction
       }
       // outcome_unknown：保留未知标记与草稿，settlement 只释放 hold。
-      const next: ConversationTurn = withViewNote({
+      const next: ConversationTurn = withViewFacts({
         ...turn,
         state: 'unknown',
         lookup: { token: view.token, view, failures: 0, lastFailure: null },
@@ -1413,6 +1432,7 @@ export function reduceConversation(
         incomplete: true,
         external: true,
         noteContext: null,
+        contextExecution: null,
       }
       const history = turn === null ? state.history : pushHistory(state, turn)
       return {

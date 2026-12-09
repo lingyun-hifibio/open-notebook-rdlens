@@ -6,6 +6,7 @@
  * 每个事件带单调递增 `event_id`（从 1 开始，每事件 +1）。
  */
 
+import type { ContextExecution } from './execution-state'
 import type {
   ResearchSessionRef,
   WireChatAnchor,
@@ -154,6 +155,8 @@ export interface ResearchSseEvent {
   work_purpose_source?: 'explicit' | 'inferred' | 'default_legacy' | 'not_recorded'
   /** RDLens #1500 P10：error 事件携带的交接投影（形状非法整组丢弃）。 */
   note_context_ref?: ResearchNoteContextRefWire
+  /** #1502 P6：执行事实投影（`context-execution-v1`；形状非法整组丢弃）。 */
+  context_execution?: ContextExecution
 }
 
 export type ResearchJobStatus = 'queued' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed'

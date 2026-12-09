@@ -350,13 +350,14 @@ describe('parseResearchEvent note_context_ref（P10 C2）', () => {
     expect(parseSseFrame(frame)).not.toHaveProperty('note_context_ref')
   })
 
-  it('A8 旧事件序列产出的 ResearchSseState 键集不变', () => {
+  it('A8 旧事件序列产出的 ResearchSseState 键集稳定（P6 追加 contextExecution）', () => {
     const keys = [
       'accepted',
       'answer',
       'citations',
       'completionStatus',
       'contextCoverage',
+      'contextExecution',
       'contextReport',
       'degradationReasons',
       'errorCode',

@@ -111,6 +111,7 @@ const liveTurn = (
   incomplete: false,
   external: false,
   noteContext,
+  contextExecution: null,
 })
 
 const chatTurn = (noteContext: ConversationTurn['noteContext']): ResearchChatTurn => ({

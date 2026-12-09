@@ -929,7 +929,7 @@ describe('#1500 P10 协商常量', () => {
 })
 
 describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () => {
-  it('A1 旧 10 键响应：键序/键集/逐字节 JSON 与 P10 前一致，不出现 noteContext', () => {
+  it('A1 旧 10 键响应：既有键序/键集/JSON 稳定（P6 追加 contextExecution: null），不出现 noteContext', () => {
     const parsed = parseSubmissionResponse(noteSubmission())
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
@@ -944,6 +944,8 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
       'editorIntentHash',
       'submittedDraftText',
       'contextReport',
+      // #1502 P6：submission_response 投影追加执行事实槽位（旧响应为 null）。
+      'contextExecution',
     ])
     expect(JSON.stringify(parsed.value)).toBe(
       JSON.stringify({
@@ -963,12 +965,13 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
         editorIntentHash: HASH,
         submittedDraftText: 'hello',
         contextReport: null,
+        contextExecution: null,
       }),
     )
     expect(parsed.value).not.toHaveProperty('noteContext')
   })
 
-  it('A2 合法 ref：noteContext 完整投影，其余 10 字段不变', () => {
+  it('A2 合法 ref：noteContext 完整投影，其余既有字段不变', () => {
     const parsed = parseSubmissionResponse(
       noteSubmission({
         note_context_ref: noteContextWire({ redemption: redeemedNoteRedemption() }),
@@ -1008,19 +1011,21 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
         retryable: false,
       },
     })
-    expect(Object.keys(parsed.value)).toHaveLength(11)
+    // #1500 P10：11 键；#1502 P6：追加 contextExecution → 12 键。
+    expect(Object.keys(parsed.value)).toHaveLength(12)
     expect(parsed.value.generationId).toBe('gen_1')
     expect(parsed.value.draftToken).toBe('draft_initial')
   })
 
-  it('A3 畸形 ref：整组丢弃但主 DTO 仍 ok，10 字段照常', () => {
+  it('A3 畸形 ref：整组丢弃但主 DTO 仍 ok，既有字段照常', () => {
     const parsed = parseSubmissionResponse(
       noteSubmission({ note_context_ref: { ref: 'nch_short' } }),
     )
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.value).not.toHaveProperty('noteContext')
-    expect(Object.keys(parsed.value)).toHaveLength(10)
+    // 10 个既有键 + P6 的 contextExecution = 11。
+    expect(Object.keys(parsed.value)).toHaveLength(11)
     expect(parsed.value.acceptanceState).toBe('accepted')
   })
 

@@ -1,0 +1,239 @@
+/**
+ * #1502 P6：面板执行事实呈现（`context-execution-v1`）。
+ *
+ * 证据类型：`simulated`（props 注入的 turn 数据；翻译为 key 直出）。
+ * 断言重点：真实 send/reason 优先于乐观 status；缺失显示「未知（未记录）」；
+ * not_sent 时不显示进行中；session 摘要展示 task 汇总。
+ */
+
+import { describe, expect, it, vi } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
+import { afterEach } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { ResearchChatPanel, conversationTurnToTurns } from './ResearchChatPanel'
+import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
+import { ResearchScopeProvider } from '@/lib/research/scope'
+import type { ResearchChatTurn } from '@/lib/hooks/use-research-chat'
+import type { ConversationTurn } from '@/lib/research/conversation-machine'
+import { createSseState } from '@/lib/research/sse'
+import { createTurnIdentity } from '@/lib/research/conversation-machine'
+import type { ContextExecution, ContextSendState } from '@/lib/research/execution-state'
+
+afterEach(cleanup)
+
+const USER_ID = 'u1'
+const PROJECT_ID = 'p1'
+
+function leg(
+  send: ContextSendState,
+  reason: string,
+  over: Partial<ContextExecution['current']> = {},
+): ContextExecution['current'] {
+  return {
+    send,
+    reason,
+    modelCalls: 2,
+    usage: { inputTokens: 10, outputTokens: 5 },
+    stageKey: 'stage_1',
+    ...over,
+  }
+}
+
+function execution(
+  send: ContextSendState = 'sent',
+  reason = 'completed',
+  taskReason = 'completed',
+): ContextExecution {
+  return {
+    contract: 'context-execution-v1',
+    current: leg(send, reason),
+    task: leg('sent', taskReason, {
+      modelCalls: 7,
+      usage: { inputTokens: 70, outputTokens: 30 },
+      stageKey: null,
+    }),
+  }
+}
+
+function turn(overrides: Partial<ResearchChatTurn>): ResearchChatTurn {
+  return {
+    id: 't1',
+    role: 'user',
+    content: 'q1',
+    thinking: '',
+    citations: [],
+    usage: null,
+    resolvedMode: null,
+    status: 'done',
+    reconnectCount: 0,
+    errorCode: null,
+    errorMessage: null,
+    coverageJobId: null,
+    scopeSnapshot: null,
+    serverMessageId: null,
+    generationId: null,
+    ...overrides,
+  }
+}
+
+function renderPanel(turns: ResearchChatTurn[], isStreaming = false) {
+  const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: 0 } } })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ResearchWorkspaceProvider userId={USER_ID} projectId={PROJECT_ID} role="owner">
+        <ResearchScopeProvider userId={USER_ID} projectId={PROJECT_ID}>
+          <ResearchChatPanel
+            turns={turns}
+            isStreaming={isStreaming}
+            onSend={vi.fn()}
+            onSendCoverage={vi.fn()}
+            coverageEnabled={false}
+            sessionRef={null}
+          />
+        </ResearchScopeProvider>
+      </ResearchWorkspaceProvider>
+    </QueryClientProvider>,
+  )
+}
+
+describe('ResearchChatPanel：每轮执行事实徽标', () => {
+  it('3×7 矩阵：徽标按真实 send/reason 渲染（未知值保留原文回退未记录）', () => {
+    const sends: ContextSendState[] = ['sent', 'not_sent', 'unknown']
+    const reasons = [
+      'completed',
+      'pre_accept_blocked',
+      'pre_send_blocked',
+      'vetoed',
+      'consent_revoked',
+      'preflight_unavailable',
+      'unrecorded',
+    ]
+    for (const send of sends) {
+      for (const reason of reasons) {
+        const { unmount } = renderPanel([
+          turn({ contextExecution: execution(send, reason) }),
+        ])
+        const badge = screen.getByTestId('chat-turn-execution')
+        expect(badge.getAttribute('data-send')).toBe(send)
+        expect(badge.getAttribute('data-reason')).toBe(reason)
+        expect(badge.textContent).toContain(`research.execution.send.${send}`)
+        expect(badge.textContent).toContain(`research.execution.reason.${reason}`)
+        // 真实事实覆盖乐观 status：任何 send/reason 都不能渲染成「进行中」。
+        expect(screen.queryByTestId('chat-streaming')).toBeNull()
+        unmount()
+      }
+    }
+  })
+
+  it('未知 reason 保留原文并回退「未记录」文案', () => {
+    renderPanel([turn({ contextExecution: execution('sent', 'brand_new') })])
+    const badge = screen.getByTestId('chat-turn-execution')
+    expect(badge.getAttribute('data-reason')).toBe('brand_new')
+    expect(badge.textContent).toContain('research.execution.reason.unrecorded')
+    expect(badge.textContent).toContain('（brand_new）')
+  })
+
+  it('缺 context_execution → 「未知（未记录）」，不当成已发送/未发送', () => {
+    renderPanel([turn({ contextExecution: undefined })])
+    const badge = screen.getByTestId('chat-turn-execution')
+    expect(badge.getAttribute('data-send')).toBe('unknown')
+    expect(badge.getAttribute('data-reason')).toBe('unrecorded')
+    expect(badge.textContent).toContain('research.execution.sendUnknownValue')
+    expect(badge.textContent).not.toContain('research.execution.send.sent')
+  })
+
+  it('乐观 pending + not_sent：不显示进行中（chat-streaming 隐藏）', () => {
+    renderPanel(
+      [turn({ status: 'streaming', contextExecution: execution('not_sent', 'pre_send_blocked') })],
+      true,
+    )
+    expect(screen.queryByTestId('chat-streaming')).toBeNull()
+    expect(screen.getByTestId('chat-turn-execution').getAttribute('data-send')).toBe('not_sent')
+  })
+
+  it('乐观 pending + sent：保留进行中指示', () => {
+    renderPanel([turn({ status: 'streaming', contextExecution: execution('sent', 'completed') })], true)
+    expect(screen.getByTestId('chat-streaming')).not.toBeNull()
+  })
+})
+
+describe('ResearchChatPanel：状态区会话级执行摘要', () => {
+  it('展示 task 汇总（最近一条带执行事实的 turn）', () => {
+    renderPanel([
+      turn({ id: 'u1', contextExecution: execution('sent', 'completed', 'completed') }),
+      turn({
+        id: 'u2',
+        role: 'assistant',
+        content: 'a1',
+        contextExecution: execution('not_sent', 'pre_send_blocked', 'pre_send_blocked'),
+      }),
+    ])
+    const summary = screen.getByTestId('chat-execution-summary')
+    expect(summary.getAttribute('data-send')).toBe('sent')
+    expect(summary.getAttribute('data-reason')).toBe('pre_send_blocked')
+    expect(summary.textContent).toContain('research.execution.sessionLabel')
+    expect(summary.textContent).toContain('research.execution.modelCalls')
+    expect(summary.textContent).toContain('research.execution.usage')
+  })
+
+  it('全部 turn 无执行事实 → 摘要显示「未知（未记录）」而非 0', () => {
+    renderPanel([turn({ contextExecution: undefined })])
+    const summary = screen.getByTestId('chat-execution-summary')
+    expect(summary.getAttribute('data-send')).toBe('unknown')
+    expect(summary.textContent).toContain('research.execution.sendUnknownValue')
+    expect(summary.textContent).toContain('research.execution.modelCallsUnknown')
+    expect(summary.textContent).toContain('research.execution.usageUnknown')
+  })
+
+  it('空会话不渲染摘要', () => {
+    renderPanel([])
+    expect(screen.queryByTestId('chat-execution-summary')).toBeNull()
+  })
+})
+
+describe('conversationTurnToTurns：controller 投影保留执行事实', () => {
+  function controllerTurn(overrides: Partial<ConversationTurn> = {}): ConversationTurn {
+    return {
+      identity: createTurnIdentity({
+        authGeneration: 1,
+        sessionKey: 's',
+        turnId: 'turn-1',
+        draftToken: 'draft_1',
+        idempotencyKey: `s1_${'b'.repeat(64)}`,
+        requestedRevision: 0,
+        editorIntentHash: 'a'.repeat(64),
+      }),
+      state: 'streaming',
+      sse: createSseState(),
+      query: 'q1',
+      operationId: null,
+      accepted: null,
+      errorCode: null,
+      errorMessage: null,
+      gapDetected: false,
+      lookup: null,
+      clearPending: false,
+      incomplete: false,
+      external: false,
+      noteContext: null,
+      contextExecution: null,
+      ...overrides,
+    }
+  }
+
+  it('user/assistant 两行都旁挂同一执行事实（含 not_sent）', () => {
+    const ce = execution('not_sent', 'pre_send_blocked')
+    const sse = { ...createSseState(), answer: 'a1' }
+    const rows = conversationTurnToTurns(controllerTurn({ sse, contextExecution: ce }))
+    expect(rows).toHaveLength(2)
+    expect(rows[0].contextExecution).toEqual(ce)
+    expect(rows[1].contextExecution).toEqual(ce)
+  })
+
+  it('无执行事实 → null（未知，不伪造）', () => {
+    const rows = conversationTurnToTurns(controllerTurn())
+    for (const row of rows) {
+      expect(row.contextExecution).toBeNull()
+    }
+  })
+})
