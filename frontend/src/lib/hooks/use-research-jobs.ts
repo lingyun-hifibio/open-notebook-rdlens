@@ -373,6 +373,24 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     removeStoredJobId(pid, jobId)
   }, [])
 
+  /**
+   * #1502 P7（复审 Low）：显式重试同一 Job 时剥掉列表行旧的
+   * `context_execution`。
+   *
+   * 详情态已清空，但 `mergeJob` 为防轮询抹掉详情会保留既有执行段；不剥
+   * 这行就会在回源前继续渲染重试前的旧发送事实（假“已发送/未发送”）。
+   * 显式重试是权威动作：旧投影一律失效，等新详情回源后再呈现。
+   */
+  const clearJobExecution = useCallback((jobId: string) => {
+    setJobs((prev) => {
+      const index = prev.findIndex((j) => j.job_id === jobId)
+      if (index < 0 || prev[index].context_execution === undefined) return prev
+      const next = [...prev]
+      next[index] = { ...prev[index], context_execution: undefined }
+      return next
+    })
+  }, [])
+
   /** purge 确认：404#1 后延时回源一次；404#2 落定，非 404 中止恢复。 */
   const schedulePurgeConfirm = useCallback((pid: string, jobId: string) => {
     if (purgeTimersRef.current.has(jobId)) return
@@ -954,6 +972,9 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
       // 同一 Job 重新 queued（契约 §10 注释：failed → queued 显式重试）：
       // 清除终态一次锁并以权威回源强制并入（审查 F2），恢复轮询可见性
       terminalLockedRef.current.delete(jobId)
+      // 旧执行事实属于重试前那一轮：详情态与列表行投影同时失效，避免
+      // 回源失败/未返回期间继续显示旧发送事实。
+      clearJobExecution(jobId)
       // L3：释放列表锁不够——详情投影若仍是 ready，`ensureJobDetails` 的
       // ready 短路会让展开继续显示重试前的旧 attempts。重试是显式动作，
       // 先丢弃该 job 的详情态并 +1 序号使在途响应过期，再回源一次。
@@ -978,7 +999,7 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
       setActionError(message)
       return false
     }
-  }, [getJobSafe, projectId, refreshPage1, registerCoverageJob])
+  }, [clearJobExecution, getJobSafe, projectId, refreshPage1, registerCoverageJob])
 
   return {
     jobs,

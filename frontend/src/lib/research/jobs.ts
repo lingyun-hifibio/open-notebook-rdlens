@@ -97,7 +97,9 @@ export function jobTypeLabelKey(jobType: string): string {
  * 唯一来源（RDLens main）：coverage `COVERAGE_STAGES`
  * （`src/rdlens/research/coverage/constants.py:53`）、compare
  * `COMPARE_STAGES`（`src/rdlens/research/compare/planner.py:40`）、
- * 长报告 `STAGE_NAMES`（`src/rdlens/research/hierarchy/planning.py:45`）。
+ * 长报告 `STAGE_NAMES`（`src/rdlens/research/hierarchy/planning.py:45`）、
+ * mind_map `STAGE_EXTRACT/STAGE_MERGE/STAGE_PUBLISH`
+ * （`src/rdlens/research/jobs/mind_map.py:85-87`）。
  * 词表只决定「已知/未知」标记——**未知阶段原样展示，绝不映射成已知
  * 阶段**（阶段事实缺失时显示「未知（未记录）」而非猜测）。
  */
@@ -114,8 +116,12 @@ export const JOB_STAGE_NAMES: readonly string[] = [
   'per_doc_evidence',
   'group_compare',
   'cross_group_merge',
-  // 长报告（与 coverage 共用的两阶段沿用上面的同名项）
+  // 长报告（与 coverage 共用的三阶段沿用上面的同名项）
   'final_report',
+  // mind_map（#1482：抽取 → 合并 → 发布）
+  'extract',
+  'merge',
+  'publish',
 ]
 
 const JOB_STAGE_NAME_SET = new Set(JOB_STAGE_NAMES)

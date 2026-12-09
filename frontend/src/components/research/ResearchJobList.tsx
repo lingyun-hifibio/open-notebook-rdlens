@@ -9,15 +9,11 @@ import {
   jobProgressPercent,
   jobStatusLabelKey,
   jobTypeLabelKey,
+  resolveJobExecution,
   resolveJobStage,
 } from '@/lib/research/jobs'
 import type { ResearchJobDetailView } from '@/lib/hooks/use-research-jobs'
-import {
-  resolveExecutionTaskView,
-  resolveExecutionView,
-  type ContextExecution,
-  type ExecutionView,
-} from '@/lib/research/execution-state'
+import type { ExecutionView } from '@/lib/research/execution-state'
 import { translateOrFallback } from '@/lib/locales/translate-or-fallback'
 import { formatResearchTimestamp } from '@/lib/research/format'
 import { CoverageJobDetails } from './CoverageJobDetails'
@@ -56,31 +52,27 @@ export function jobStageText(
  *   是否调用过模型（已调用/未调用），`task.model_calls` 才是次数。
  */
 export function ExecutionFacts({
-  execution,
-  scope,
+  job,
   testId,
   className,
 }: {
-  execution: ContextExecution | null | undefined
-  scope: 'current' | 'task'
+  /** Job 快照（`stage` 用于阶段键回退；`context_execution` 为 wire 未知形状）。 */
+  job: Pick<ResearchJob, 'stage' | 'context_execution'>
   testId: string
   className?: string
 }) {
   const { t } = useTranslation()
-  const view: ExecutionView =
-    scope === 'task' ? resolveExecutionTaskView(execution ?? null) : resolveExecutionView(execution ?? null)
+  // 严格走 `resolveJobExecution`：只认 `context-execution-v1`，外来契约
+  // 按「未记录」呈现——不直接调用 `resolveExecutionView` 绕过契约过滤。
+  const view: ExecutionView = resolveJobExecution(job)
   const send = view.recorded
     ? t(view.sendLabelKey)
     : t('research.execution.sendUnknownValue')
   const reason = !view.recorded || view.reason === 'unrecorded'
     ? t('research.execution.reason.unrecorded')
-    : scope === 'task' && view.reason === 'completed'
-      // #1502 P6（复审修复）：task 是整段会话的汇总，「本轮已完成」会让人
-      // 误读成当前轮；会话摘要单给「最近一轮已完成」文案。
-      ? t('research.execution.reason.completedTask')
-      : view.isKnownReason
-        ? t(view.reasonLabelKey)
-        : t(view.reasonLabelKey, { reason: view.reason })
+    : view.isKnownReason
+      ? t(view.reasonLabelKey)
+      : t(view.reasonLabelKey, { reason: view.reason })
   // #1502 P6（复审修复）：current 的 model_calls 是 0/1 存在性，只回答
   // 「本轮是否调用过模型」；次数语义只属于 task 汇总，不能把 1 当次数展示。
   // send=unknown 时 model_calls=0 不能证明「未调用」——只报「模型调用未知」，
@@ -89,13 +81,13 @@ export function ExecutionFacts({
   const modelCalls = view.modelCalls === null
     || view.send === 'unknown'
     ? t('research.execution.modelCallsUnknown')
-    : scope === 'current'
-      ? t(
-          view.modelCalls > 0
-            ? 'research.execution.modelCallsCurrentCalled'
-            : 'research.execution.modelCallsCurrentNotCalled',
-        )
-      : t('research.execution.modelCalls', { count: view.modelCalls })
+    // Job 执行事实是「本轮/最近一轮」快照（详情 current 段），只回答
+    // 本轮是否调用过模型，次数汇总不属于 Job 读面。
+    : t(
+        view.modelCalls > 0
+          ? 'research.execution.modelCallsCurrentCalled'
+          : 'research.execution.modelCallsCurrentNotCalled',
+      )
   const usage = view.usage === null
     ? t('research.execution.usageUnknown')
     : (
@@ -118,9 +110,7 @@ export function ExecutionFacts({
       data-send={view.send}
       data-reason={view.reason}
     >
-      {scope === 'task'
-        ? t('research.execution.sessionLabel')
-        : t('research.execution.currentLabel')}
+      {t('research.execution.currentLabel')}
       {' · '}
       {send}
       {' · '}
@@ -267,8 +257,7 @@ export function ResearchJobDetailFacts({
       {detailed.context_execution !== undefined && (
         <div className="min-w-0">
           <ExecutionFacts
-            execution={detailed.context_execution}
-            scope="current"
+            job={detailed}
             testId="job-detail-execution"
           />
         </div>
@@ -390,8 +379,7 @@ export function ResearchJobCard({
         {jobStageText(stage, t)}
       </p>
       <ExecutionFacts
-        execution={job.context_execution}
-        scope="current"
+        job={job}
         testId="job-execution-facts"
       />
 

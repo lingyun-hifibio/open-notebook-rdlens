@@ -1204,6 +1204,57 @@ describe('useResearchJobs RWV2-41 coverage 富化与权威对账', () => {
     expect(result.current.jobDetails.job_cov).toMatchObject({ status: 'ready' })
     expect(result.current.jobDetails.job_cov.job?.retry_count).toBe(2)
   })
+
+  it('重试残留回归：同一 Job 重试时剥离列表行旧 context_execution（旧发送事实不残留）', async () => {
+    const failedCov = coverageJob('job_cov', {
+      status: 'failed',
+      last_error: 'outcome unknown',
+      progress: 0.8,
+    })
+    const execution = {
+      contract: 'context-execution-v1' as const,
+      current: {
+        send: 'sent' as const,
+        reason: 'provider_rejected' as const,
+        modelCalls: 1,
+        usage: { inputTokens: 5, outputTokens: 2, estimated: false },
+        stageKey: 'final_report',
+      },
+      task: { send: 'unknown' as const, reason: 'unrecorded' as const, modelCalls: null, usage: null, stageKey: null },
+    }
+    vi.mocked(listJobs).mockResolvedValue({ items: [failedCov], next_cursor: null })
+    vi.mocked(getJob).mockResolvedValue({ ...failedCov, context_execution: execution })
+
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    // 详情回源把执行事实附着到列表行（后续轮询的部分形状会保留它）
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_cov'])
+    })
+    expect(result.current.jobs[0].context_execution).toBeDefined()
+
+    // 重试受理后权威回源失败（网络）：旧执行事实不得继续残留
+    vi.mocked(retryCoverageJob).mockResolvedValue({
+      job_id: 'job_cov',
+      status: 'queued',
+      generation_id: 'gen_new',
+      session_id: 's1',
+    })
+    vi.mocked(getJob).mockRejectedValue(new Error('network down'))
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [{ ...failedCov, status: 'queued', progress: 0 }],
+      next_cursor: null,
+    })
+    let ok = false
+    await act(async () => {
+      ok = await result.current.retryCoverage('job_cov')
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(ok).toBe(true)
+    expect(result.current.jobs[0].context_execution).toBeUndefined()
+  })
 })
 
 describe('#1482 createMindMap', () => {

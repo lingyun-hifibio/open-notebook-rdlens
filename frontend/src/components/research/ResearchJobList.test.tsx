@@ -179,6 +179,32 @@ describe('#1502 P7 ResearchJobCard 阶段与执行事实', () => {
     )
   })
 
+  it('外来契约投影 → 按未记录呈现（不解释别家执行事实）', () => {
+    render(
+      <ResearchJobCard
+        job={{
+          ...job({ status: 'completed' }),
+          // 运行时可能是任何契约：ExecutionFacts 必须走 resolveJobExecution
+          // 的严格 context-execution-v1 过滤，不能直读 current 段。
+          context_execution: {
+            contract: 'some-other-contract',
+            current: {
+              send: 'sent',
+              reason: 'completed',
+              modelCalls: 1,
+              usage: { inputTokens: 3, outputTokens: 2, estimated: false },
+              stageKey: 'final_report',
+            },
+            task: { send: 'sent', reason: 'completed', modelCalls: 1, usage: null, stageKey: null },
+          },
+        } as never}
+      />,
+    )
+    const facts = screen.getByTestId('job-execution-facts')
+    expect(facts.textContent).toContain('research.execution.sendUnknownValue')
+    expect(facts.textContent).not.toContain('research.execution.send.sent')
+  })
+
   it('展开详情 → 回源该 Job；denied 只报不可用', () => {
     const onRequest = vi.fn()
     render(

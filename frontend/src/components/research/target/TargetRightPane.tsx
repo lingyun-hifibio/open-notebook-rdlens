@@ -737,8 +737,7 @@ function TaskHistory({
                   {t('research.jobsStage')}: {stageText}
                 </p>
                 <ExecutionFacts
-                  execution={job.context_execution}
-                  scope="current"
+                  job={job}
                   testId="rdlens-target-task-execution"
                 />
                 <details

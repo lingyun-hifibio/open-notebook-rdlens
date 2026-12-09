@@ -169,7 +169,7 @@ describe('resolveJobStage（#1502 P7：阶段未知不猜）', () => {
     })
   })
 
-  it('词表覆盖三类 Job 的后端阶段（coverage/compare/hierarchy）', () => {
+  it('词表覆盖四类 Job 的后端阶段（coverage/compare/hierarchy/mind_map）', () => {
     for (const stage of [
       'validate_manifest',
       'retrieval',
@@ -182,9 +182,18 @@ describe('resolveJobStage（#1502 P7：阶段未知不猜）', () => {
       'verify_and_critic',
       'final_report',
       'render_report',
+      'extract',
+      'merge',
+      'publish',
     ]) {
       expect(JOB_STAGE_NAMES).toContain(stage)
       expect(resolveJobStage(stage).known).toBe(true)
+    }
+  })
+
+  it('mind_map 三阶段（extract/merge/publish）是已知词，不再被标成未知', () => {
+    for (const stage of ['extract', 'merge', 'publish']) {
+      expect(resolveJobStage(stage)).toEqual({ raw: stage, recorded: true, known: true })
     }
   })
 })
