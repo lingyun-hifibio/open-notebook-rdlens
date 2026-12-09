@@ -1226,3 +1226,169 @@ describe('#1482 createMindMap', () => {
     expect(readStoredJobIds('proj_1')).not.toContain(undefined)
   })
 })
+
+// ── #1502 P7：Job 详情控制器（按需取详情 / 授权拒绝清详情 / 顺序保护） ──
+
+function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void } {
+  let resolve!: (v: T) => void
+  let reject!: (e: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+describe('useResearchJobs 详情控制器（#1502 P7）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.clearAllMocks()
+  })
+
+  // ── #1502 P7：Job 详情控制器（按需取详情 / 授权拒绝清详情 / 顺序保护） ──
+
+  it('冷刷新（无 localStorage）：不预取列表行详情；按需 ensureJobDetails 才回源终态任务', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_cold', 'completed', { result_ref: 'art_cold', progress: 1 })],
+      next_cursor: null,
+    })
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.jobs.map((j) => j.job_id)).toEqual(['job_cold'])
+    // 无本地缓存 + 无按需请求 → 不逐行拉详情（避免 N+1）
+    expect(getJob).not.toHaveBeenCalled()
+
+    vi.mocked(getJob).mockResolvedValue(
+      job('job_cold', 'completed', {
+        result_ref: 'art_cold',
+        progress: 1,
+        stage: 'final_report',
+        context_execution: {
+          contract: 'context-execution-v1',
+          current: {
+            send: 'sent',
+            reason: 'provider_rejected',
+            modelCalls: 1,
+            usage: { inputTokens: 5, outputTokens: 2, estimated: false },
+            stageKey: 'final_report',
+          },
+          task: { send: 'unknown', reason: 'unrecorded', modelCalls: null, usage: null, stageKey: null },
+        },
+      }),
+    )
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_cold'])
+    })
+    expect(getJob).toHaveBeenCalledWith('proj_1', 'job_cold')
+    expect(result.current.jobs[0].context_execution).toMatchObject({
+      contract: 'context-execution-v1',
+    })
+    expect(result.current.jobDetails.job_cold).toMatchObject({ status: 'ready' })
+    expect(result.current.jobDetails.job_cold.job?.stage).toBe('final_report')
+  })
+
+  it('终态任务详情：终态一次锁不挡显式详情回源（列表行缺 coverage 也不抹已附着段）', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_t', 'failed', { last_error: 'boom' })],
+      next_cursor: null,
+    })
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    vi.mocked(getJob).mockResolvedValue(
+      job('job_t', 'failed', {
+        last_error: 'boom',
+        coverage: { requested: 3, analyzed: 1 } as never,
+        context_execution: {
+          contract: 'context-execution-v1',
+          current: {
+            send: 'unknown',
+            reason: 'provider_rejected',
+            modelCalls: null,
+            usage: null,
+            stageKey: null,
+          },
+          task: { send: 'unknown', reason: 'unrecorded', modelCalls: null, usage: null, stageKey: null },
+        },
+      }),
+    )
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_t'])
+    })
+    expect(result.current.jobs[0].status).toBe('failed')
+    expect(result.current.jobs[0].coverage).toBeDefined()
+    expect(result.current.jobs[0].context_execution).toMatchObject({
+      current: { send: 'unknown' },
+    })
+  })
+
+  it('授权拒绝（403）：清详情与受限段，落 denied（不显示为可读）', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_auth', 'completed', { progress: 1 })],
+      next_cursor: null,
+    })
+    vi.mocked(getJob).mockRejectedValue(
+      Object.assign(new Error('forbidden'), {
+        isAxiosError: true,
+        response: { status: 403, data: { detail: { code: 'forbidden' } } },
+      }),
+    )
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_auth'])
+    })
+    expect(result.current.jobDetails.job_auth).toEqual({ status: 'denied', job: null })
+    // 拒绝后不再重复回源（避免打点风暴）
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_auth'])
+    })
+    expect(vi.mocked(getJob).mock.calls.filter(([, id]) => id === 'job_auth')).toHaveLength(1)
+  })
+
+  it('详情在途时行被权威摘除：迟到详情不得复活幽灵行或写回详情（顺序保护）', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_late', 'running')],
+      next_cursor: null,
+    })
+    let resolveLate: ((value: unknown) => void) | null = null
+    vi.mocked(getJob).mockImplementation(
+      () => new Promise((resolve) => { resolveLate = resolve }) as never,
+    )
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    let pending: Promise<void> | null = null
+    act(() => {
+      pending = result.current.ensureJobDetails(['job_late'])
+    })
+    // 服务端已无该 Job（首轮 404 → 确认窗口）→ 权威摘除后墓碑生效
+    vi.mocked(listJobs).mockResolvedValue({ items: [], next_cursor: null })
+    vi.mocked(getJob).mockRejectedValue(
+      Object.assign(new Error('gone'), { isAxiosError: true, response: { status: 404 } }),
+    )
+    await act(async () => {
+      await result.current.retryList()
+      await vi.advanceTimersByTimeAsync(PURGE_CONFIRM_DELAY_MS + 10)
+    })
+    expect(result.current.jobs).toHaveLength(0)
+
+    // 迟到详情（在途请求）返回成功 → 不得复活行，也不得写回详情
+    vi.mocked(getJob).mockResolvedValue(job('job_late', 'running', { stage: 'per_doc_analysis' }))
+    await act(async () => {
+      resolveLate?.(job('job_late', 'running', { stage: 'per_doc_analysis' }))
+      await pending
+    })
+    expect(result.current.jobs).toHaveLength(0)
+    expect(result.current.jobDetails.job_late).toBeUndefined()
+  })
+})
