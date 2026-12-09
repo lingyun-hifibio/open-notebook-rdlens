@@ -261,3 +261,139 @@ describe('#1482 任务历史导图入口', () => {
     expect(screen.queryByTestId('rdlens-target-task-open-mind-map')).toBeNull()
   })
 })
+
+describe('#1502 P7 任务历史：阶段/执行事实/按需详情', () => {
+  const baseJob = {
+    job_id: 'job_a',
+    job_type: 'research_coverage',
+    project_id: 'proj_1',
+    status: 'completed',
+    stage: null,
+    progress: 100,
+    model_id: 'm1',
+    generation_epoch: 1,
+    retry_count: 2,
+    last_error: 'admission timeout',
+    result_ref: 'report://r1',
+    created_at: '2026-12-09T00:00:00Z',
+    updated_at: '2026-12-09T01:00:00Z',
+  } as unknown as import('@/lib/research/types').ResearchJob
+
+  function renderTasks(extra: {
+    job?: import('@/lib/research/types').ResearchJob
+    jobDetails?: Record<string, { status: 'idle' | 'loading' | 'ready' | 'denied' | 'error'; job: import('@/lib/research/types').ResearchJob | null }>
+    onEnsureJobDetails?: (jobIds: readonly string[]) => Promise<void>
+  }) {
+    const job = extra.job ?? baseJob
+    return render(
+      <TargetNotesWorkspaceContext.Provider value={fakeWorkspace()}>
+        <TargetRightPane
+          kind="tasks"
+          onClose={vi.fn()}
+          citationPreview={null}
+          sourceId={null}
+          sessions={null}
+          activeRef={null}
+          onOpenSession={vi.fn()}
+          onNewSession={vi.fn()}
+          onAskThisSource={vi.fn()}
+          jobs={[job]}
+          jobDetails={extra.jobDetails as never}
+          onEnsureJobDetails={extra.onEnsureJobDetails}
+          canPinSingleSource={false}
+          readerReady={false}
+          onOpenCitationOriginal={vi.fn()}
+          onOpenSourceOriginal={vi.fn()}
+        />
+      </TargetNotesWorkspaceContext.Provider>,
+    )
+  }
+
+  it('阶段未记录 → 「未知（未记录）」，不猜测阶段', () => {
+    renderTasks({})
+    expect(screen.getByTestId('rdlens-target-task-stage').textContent).toContain(
+      'research.target.rightPane.stageNotRecorded',
+    )
+  })
+
+  it('未知阶段词保留原文（不映射成已知阶段）', () => {
+    renderTasks({ job: { ...baseJob, stage: 'mystery_stage' } as never })
+    const stage = screen.getByTestId('rdlens-target-task-stage')
+    expect(stage.textContent).toContain('mystery_stage')
+    expect(stage.textContent).not.toContain('stageNotRecorded')
+  })
+
+  it('执行事实缺段 → 未知（未记录），绝不显示「未发送」', () => {
+    renderTasks({})
+    const facts = screen.getByTestId('rdlens-target-task-execution')
+    expect(facts.textContent).toContain('research.execution.sendUnknownValue')
+    expect(facts.textContent).not.toContain('research.execution.send.not_sent')
+  })
+
+  it('执行事实已记录 → 呈现 sent 与原因', () => {
+    renderTasks({
+      job: {
+        ...baseJob,
+        context_execution: {
+          contract: 'context-execution-v1',
+          current: {
+            send: 'sent',
+            reason: 'completed',
+            modelCalls: 1,
+            usage: { inputTokens: 10, outputTokens: 4, estimated: false },
+            stageKey: 'final_report',
+          },
+          task: { send: 'unknown', reason: 'unrecorded', modelCalls: null, usage: null, stageKey: null },
+        },
+      } as never,
+    })
+    const facts = screen.getByTestId('rdlens-target-task-execution')
+    expect(facts.textContent).toContain('research.execution.send.sent')
+    expect(facts.textContent).not.toContain('sendUnknownValue')
+  })
+
+  it('挂载时对可见行按需取详情（含终态任务）', async () => {
+    const onEnsure = vi.fn<(jobIds: readonly string[]) => Promise<void>>(async () => undefined)
+    renderTasks({ onEnsureJobDetails: onEnsure })
+    await Promise.resolve()
+    expect(onEnsure).toHaveBeenCalled()
+    expect(onEnsure.mock.calls[0]?.[0]).toContain('job_a')
+  })
+
+  it('详情授权拒绝 → 只报不可用，不渲染旧详情字段', () => {
+    renderTasks({
+      jobDetails: { job_a: { status: 'denied', job: null } },
+    })
+    expect(screen.getByTestId('job-detail-denied')).toBeInTheDocument()
+    expect(screen.queryByTestId('job-detail-denied')).not.toBeNull()
+    // 详情行仍只显示列表行公共字段；受限段（coverage/verification）不渲染
+    expect(screen.queryByTestId('job-detail-coverage')).toBeNull()
+    expect(screen.queryByTestId('job-detail-verification')).toBeNull()
+  })
+
+  it('详情落地 → 展示尝试次数/错误/结果引用；加载失败可重试', () => {
+    const onEnsure = vi.fn<(jobIds: readonly string[]) => Promise<void>>(async () => undefined)
+    renderTasks({
+      onEnsureJobDetails: onEnsure,
+      jobDetails: {
+        job_a: { status: 'ready', job: { ...baseJob, retry_count: 3 } as never },
+      },
+    })
+    expect(screen.getByTestId('job-detail-attempts').textContent).toContain('3')
+    expect(screen.getByTestId('job-detail-error-text').textContent).toContain(
+      'admission timeout',
+    )
+    expect(screen.getByTestId('job-detail-result').textContent).toContain('report://r1')
+  })
+
+  it('详情瞬时失败 → 可重试且不显示受限段', () => {
+    const onEnsure = vi.fn<(jobIds: readonly string[]) => Promise<void>>(async () => undefined)
+    renderTasks({
+      onEnsureJobDetails: onEnsure,
+      jobDetails: { job_a: { status: 'error', job: null } },
+    })
+    expect(screen.getByTestId('job-detail-error')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('job-detail-retry'))
+    expect(onEnsure).toHaveBeenCalledWith(['job_a'])
+  })
+})

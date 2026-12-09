@@ -192,3 +192,41 @@ describe('Unused Key Detection', () => {
     30_000,
   )
 })
+
+// #1502 P7：目标壳任务历史新增文案在全部 locale 齐备（parity），且
+// `submission.notObserved` 不再断言「未受理」这类未观测事实。
+describe('#1502 P7 任务历史文案与提交状态措辞', () => {
+  const requiredKeys = [
+    'stageNotRecorded',
+    'taskDetailsOpen',
+    'taskDetailsLoading',
+    'taskDetailsDenied',
+    'taskDetailsError',
+    'taskDetailsRetry',
+    'taskTypeLabel',
+    'taskAttemptsLabel',
+    'taskUpdatedLabel',
+    'taskErrorLabel',
+  ]
+
+  it('全部 locale 具备 rightPane 详情文案', () => {
+    for (const [code, resource] of Object.entries(resources)) {
+      const translation = resource.translation as Record<string, any>
+      const rightPane = translation.research?.target?.rightPane
+      expect(rightPane, code).toBeTruthy()
+      for (const key of requiredKeys) {
+        expect(typeof rightPane[key], `${code}.${key}`).toBe('string')
+      }
+      expect(rightPane.tasksUnavailable, `${code}.tasksUnavailable`).toBeUndefined()
+    }
+  })
+
+  it('notObserved 只陈述「未记录」，不断言未受理', () => {
+    for (const [code, resource] of Object.entries(resources)) {
+      const translation = resource.translation as Record<string, any>
+      const notObserved = translation.research?.submission?.notObserved as string
+      expect(typeof notObserved, code).toBe('string')
+      expect(notObserved, code).not.toMatch(/未受理|not accepted/i)
+    }
+  })
+})

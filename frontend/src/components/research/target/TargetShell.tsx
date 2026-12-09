@@ -1002,6 +1002,8 @@ function TargetShellBody({
               if (conversation.pinSingleSource(sourceId)) closeRightPane()
             }}
             jobs={jobsController.jobs}
+            jobDetails={jobsController.jobDetails}
+            onEnsureJobDetails={jobsController.ensureJobDetails}
             readerReady={readerReady}
             onOpenCitationOriginal={openCitationOriginal}
             onOpenSourceOriginal={openSourceOriginal}

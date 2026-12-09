@@ -317,4 +317,32 @@ describe('ResearchActivityCenter（RWV2-41）', () => {
     )
     expect(screen.queryByTestId('coverage-retry-trigger')).toBeNull()
   })
+
+  it('#1502 P7：可见行按需取详情（阶段/执行事实来自 GET /jobs/{id}）', async () => {
+    setJobs([coverageJobWithDetails('job_cov_detail')])
+    render(<ResearchActivityCenter />, { wrapper: wrapper('owner') })
+    await waitFor(() =>
+      expect(api.getJob).toHaveBeenCalledWith('proj_1', 'job_cov_detail'),
+    )
+    expect(screen.getByTestId('job-stage-text')).toBeInTheDocument()
+    expect(screen.getByTestId('job-execution-facts')).toBeInTheDocument()
+    expect(screen.getByTestId('job-details-toggle')).toBeInTheDocument()
+  })
+
+  it('#1502 P7：详情授权拒绝 → 卡只报不可用，不展示旧受限段', async () => {
+    setJobs([coverageJobWithDetails('job_cov_denied')])
+    vi.mocked(api.getJob).mockRejectedValue(
+      Object.assign(new Error('forbidden'), {
+        isAxiosError: true,
+        response: { status: 403 },
+      }),
+    )
+    render(<ResearchActivityCenter />, { wrapper: wrapper('owner') })
+    await waitFor(() =>
+      expect(screen.getByTestId('job-detail-denied')).toBeInTheDocument(),
+    )
+    expect(screen.queryByTestId('job-detail-coverage')).toBeNull()
+    // 拒绝后不停读重试（不再重复回源的判定在 hook 层用例覆盖）
+    expect(screen.queryByTestId('job-detail-retry')).toBeNull()
+  })
 })

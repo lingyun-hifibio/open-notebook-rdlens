@@ -9,7 +9,11 @@ import {
   jobProgressPercent,
   jobStatusLabelKey,
   jobTypeLabelKey,
+  resolveJobStage,
 } from '@/lib/research/jobs'
+import type { ResearchJobDetailView } from '@/lib/hooks/use-research-jobs'
+import { ExecutionFacts } from './ResearchExecutionFacts'
+import { ResearchJobDetailFacts } from './ResearchJobDetailFacts'
 import { formatResearchTimestamp } from '@/lib/research/format'
 import { CoverageJobDetails } from './CoverageJobDetails'
 import { CompareReportView } from './CompareReportView'
@@ -40,6 +44,8 @@ export function ResearchJobCard({
   onCancel,
   onCoverageRetry,
   onCitationJump,
+  detail,
+  onRequestDetails,
 }: {
   job: ResearchJob
   /** 已解析的模型展示名（未提供时回退 model_id） */
@@ -47,9 +53,17 @@ export function ResearchJobCard({
   onCancel?: (jobId: string) => void
   onCoverageRetry?: (jobId: string) => Promise<boolean>
   onCitationJump?: (citation: ResearchCitationDisplayItem) => void
+  /**
+   * #1502 P7：该 Job 的按需详情投影。未提供 = 该消费面不接详情，
+   * 卡片只渲染列表行自足字段（不猜测详情）。
+   */
+  detail?: ResearchJobDetailView
+  /** #1502 P7：展开详情时回源（授权拒绝会清详情并停读）。 */
+  onRequestDetails?: (jobId: string) => void
 }) {
   const { t, i18n } = useTranslation()
   const typeKey = jobTypeLabelKey(job.job_type)
+  const stage = resolveJobStage(job.stage)
   const isCoverage = job.job_type === 'research_coverage'
   const scopeLabel =
     isCoverage && job.coverage?.synthesis_scope === 'all_selected'
@@ -110,13 +124,24 @@ export function ResearchJobCard({
         )}
       </div>
 
+      <p
+        className="text-xs text-muted-foreground"
+        data-testid="job-stage-text"
+        data-stage-known={stage.known}
+      >
+        {t('research.jobsStage')}:{' '}
+        {stage.recorded
+          ? stage.raw
+          : t('research.target.rightPane.stageNotRecorded')}
+      </p>
+      <ExecutionFacts
+        execution={job.context_execution}
+        scope="current"
+        testId="job-execution-facts"
+      />
+
       {(job.status === 'running' || job.status === 'queued' || job.status === 'cancelling') && (
         <div className="space-y-1">
-          {job.stage && (
-            <p className="text-xs text-muted-foreground">
-              {t('research.jobsStage')}: {job.stage}
-            </p>
-          )}
           <Progress value={jobProgressPercent(job)} data-testid="job-progress" />
           <p className="text-xs text-muted-foreground">
             {jobProgressPercent(job)}%
@@ -148,6 +173,30 @@ export function ResearchJobCard({
           onRetry={onCoverageRetry}
           onCitationJump={onCitationJump}
         />
+      )}
+
+      {onRequestDetails !== undefined && (
+        <details
+          className="text-xs"
+          data-testid="job-details-toggle"
+          onToggle={(event) => {
+            if (event.currentTarget.open) onRequestDetails(job.job_id)
+          }}
+        >
+          <summary
+            className="cursor-pointer text-xs"
+            style={{ color: 'var(--rdlens-ink-muted)' }}
+          >
+            {t('research.target.rightPane.taskDetailsOpen')}
+          </summary>
+          <ResearchJobDetailFacts
+            job={job}
+            detail={detail}
+            locale={i18n?.language ?? 'en'}
+            onRetry={onRequestDetails}
+            showErrorText={false}
+          />
+        </details>
       )}
     </div>
   )

@@ -52,6 +52,8 @@ export function ResearchActivityCenter({
     retryList,
     refreshActivity,
     ensureCoverageDetails,
+    jobDetails,
+    ensureJobDetails,
     cancel,
     retryCoverage,
   } = useResearchJobsController()
@@ -102,6 +104,20 @@ export function ResearchActivityCenter({
       .map((job) => job.job_id)
   }, [active, historyVisible])
   const needyKey = needyCoverageIds.join(',')
+
+  // #1502 P7：可见行按需取详情（阶段/执行事实/错误诊断来自 GET /jobs/{id}，
+  // 列表行是部分形状）。冷刷新后的终态任务同样覆盖；切片变化才触发。
+  // 有界：每轮最多对前 20 条可见行取详情（用户展开另触发），避免一次
+  // 打开 Activity 就打出上百个详情请求。
+  const detailIds = useMemo(
+    () => [...active, ...historyVisible].slice(0, 20).map((job) => job.job_id),
+    [active, historyVisible],
+  )
+  const detailIdsKey = detailIds.join(',')
+  useEffect(() => {
+    if (detailIdsKey === '') return
+    void ensureJobDetails(detailIds)
+  }, [detailIds, detailIdsKey, ensureJobDetails])
   const lastNeedyKeyRef = useRef<string | null>(null)
   useEffect(() => {
     if (needyKey === '' || lastNeedyKeyRef.current === needyKey) return
@@ -125,6 +141,8 @@ export function ResearchActivityCenter({
           isAdminReadonly || !canExecute ? undefined : retryCoverage
         }
         onCitationJump={onCitationJump}
+        detail={jobDetails?.[job.job_id]}
+        onRequestDetails={isAdminReadonly ? undefined : (jobId) => void ensureJobDetails([jobId])}
       />
     ))
 

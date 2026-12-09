@@ -123,3 +123,75 @@ describe('ResearchJobList', () => {
     expect(screen.getByText('research.jobsEmpty')).toBeInTheDocument()
   })
 })
+
+// #1502 P7：Job 卡的阶段/执行事实/按需详情（与目标壳任务历史同一套诚实规则）。
+
+import { ResearchJobCard } from './ResearchJobList'
+
+describe('#1502 P7 ResearchJobCard 阶段与执行事实', () => {
+  afterEach(cleanup)
+
+  it('stage 未记录 → 未知（未记录），不猜测阶段', () => {
+    render(<ResearchJobCard job={job({ status: 'completed', stage: null })} />)
+    const el = screen.getByTestId('job-stage-text')
+    expect(el.textContent).toContain('research.target.rightPane.stageNotRecorded')
+    expect(el).toHaveAttribute('data-stage-known', 'false')
+  })
+
+  it('未知阶段词保留原文', () => {
+    render(<ResearchJobCard job={job({ status: 'running', stage: 'mystery_stage' })} />)
+    expect(screen.getByTestId('job-stage-text').textContent).toContain('mystery_stage')
+  })
+
+  it('执行事实缺段 → unknown (unrecorded)，绝不显示未发送', () => {
+    render(<ResearchJobCard job={job({ status: 'completed' })} />)
+    const facts = screen.getByTestId('job-execution-facts')
+    expect(facts.textContent).toContain('research.execution.sendUnknownValue')
+    expect(facts.textContent).not.toContain('research.execution.send.not_sent')
+  })
+
+  it('执行事实已记录 → 呈现 sent', () => {
+    render(
+      <ResearchJobCard
+        job={{
+          ...job({ status: 'completed' }),
+          context_execution: {
+            contract: 'context-execution-v1',
+            current: {
+              send: 'sent',
+              reason: 'completed',
+              modelCalls: 1,
+              usage: { inputTokens: 3, outputTokens: 2, estimated: false },
+              stageKey: 'final_report',
+            },
+            task: { send: 'unknown', reason: 'unrecorded', modelCalls: null, usage: null, stageKey: null },
+          },
+        }}
+      />,
+    )
+    expect(screen.getByTestId('job-execution-facts').textContent).toContain(
+      'research.execution.send.sent',
+    )
+  })
+
+  it('展开详情 → 回源该 Job；denied 只报不可用', () => {
+    const onRequest = vi.fn()
+    render(
+      <ResearchJobCard
+        job={job({ status: 'completed', last_error: null, result_ref: 'r1' })}
+        onRequestDetails={onRequest}
+        detail={{ status: 'denied', job: null }}
+      />,
+    )
+    expect(screen.getByTestId('job-detail-denied')).toBeInTheDocument()
+    // 受限段（coverage/verification/执行事实）不得出现
+    expect(screen.queryByTestId('job-detail-coverage')).toBeNull()
+    expect(screen.queryByTestId('job-detail-verification')).toBeNull()
+    expect(screen.getByTestId('job-details-toggle')).toBeInTheDocument()
+  })
+
+  it('无 onRequestDetails 时卡片不渲染详情入口（未接线不伪造）', () => {
+    render(<ResearchJobCard job={job({ status: 'completed' })} />)
+    expect(screen.queryByTestId('job-details-toggle')).toBeNull()
+  })
+})
