@@ -634,6 +634,11 @@ export interface ResearchChatRequest {
    * null）。推断只发生在服务端（仅 headed global Chat）。
    */
   work_purpose?: 'document_qa' | 'exploration' | 'writing'
+  /**
+   * #1482 PR4：绑定节点会话的首轮幂等键。仅首轮携带；网络重试复用同键，
+   * 成功后后续轮省略（服务端以会话绑定行判定首轮是否已受理）。
+   */
+  first_turn_idempotency_key?: string
 }
 
 /** COV-08 §12.1：调用方显式选择相关证据回答或覆盖全部所选来源 */

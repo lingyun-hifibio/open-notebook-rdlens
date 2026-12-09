@@ -1466,6 +1466,21 @@ export interface ResearchGlobalChatSessionDetail {
   messages: ResearchGlobalChatMessage[]
   cards: ResearchGlobalChatCard[]
   next_cursor: string | null
+  /**
+   * #1482 PR4：绑定节点会话（`X-Research-Mind-Map: v1`）的加性字段。
+   * 非绑定会话缺省；绑定会话的 5 个绑定键与 create 响应同源。
+   */
+  session_ref?: Record<string, unknown>
+  editor_revision?: number
+  editor_state?: unknown
+  state_warnings?: unknown
+  created?: boolean
+  editor_intent_hash?: string | null
+  mind_map_job_id?: string
+  mind_map_node_id?: string
+  mind_map_artifact_id?: string | null
+  first_turn_state?: string
+  first_turn_idempotency_key?: string | null
 }
 
 /**
@@ -1492,6 +1507,13 @@ export async function getResearchChatSession(
     order?: ResearchChatMessageOrder
     sessionContract?: boolean
     /**
+     * #1482 PR4：绑定节点会话读面。为 true 时同时携带
+     * `X-Research-Session-Contract` + `X-Research-Mind-Map: v1`，响应多出
+     * 绑定键与节点 editor 句柄。绑定行的全局 editor GET/PUT 404，节点
+     * 句柄只从 create/本读面获取。
+     */
+    mindMap?: boolean
+    /**
      * Issue #1013（D1-E-2）§2.3/§2.11：响应头观察（`X-Research-Message-
      * Projection` 投影版本）。只在调用方确实需要版本失败关闭时传；不改变
      * 请求形状/返回体。
@@ -1499,11 +1521,17 @@ export async function getResearchChatSession(
     onResponseMeta?: (headers: { get(name: string): string | null }) => void
   } = {},
 ): Promise<ResearchGlobalChatSessionDetail> {
-  const { cursor, limit, order, sessionContract, onResponseMeta } = params
+  const { cursor, limit, order, sessionContract, mindMap, onResponseMeta } = params
   const query: Record<string, string | number> = {}
   if (cursor !== undefined) query.cursor = cursor
   if (limit !== undefined) query.limit = limit
   if (order !== undefined) query.order = order
+  const readHeaders =
+    mindMap === true
+      ? mindMapSessionHeaders
+      : sessionContract === true
+        ? sessionExecutionHeaders
+        : null
   const response = await apiClient.get<ResearchGlobalChatSessionDetail>(
     researchPath(projectId, 'chat', 'sessions', sessionId),
     {
@@ -1512,7 +1540,7 @@ export async function getResearchChatSession(
       // legacy 调用不携带该头，返回形状/行为保持不变（Lead 裁决 D2）。
       // 第四轮审查（#1502 P6）：同一次详情读同时协商执行事实，否则刷新回填
       // 的 user 徽标拿不到 `context_execution`（恒「未知（未记录）」）。
-      ...(sessionContract === true ? { headers: sessionExecutionHeaders } : {}),
+      ...(readHeaders === null ? {} : { headers: readHeaders }),
     },
   )
   if (onResponseMeta !== undefined) {
@@ -1627,6 +1655,11 @@ export interface ResearchChatSessionStreamOptions extends ResearchChatStreamCall
   editorIntentHash: string
   /** 新协议固定 `focused`（DESIGN §6.2）；缺省即 focused */
   contextLevel?: 'focused'
+  /**
+   * #1482 PR4：绑定思维导图节点的会话提交。附加 `X-Research-Mind-Map: v1`，
+   * body 可携带 `first_turn_idempotency_key`（首轮）。
+   */
+  mindMap?: boolean
   /** `s1_` 提交幂等键（重连/重放必须复用同一值） */
   idempotencyKey: string
   /** 断线重连的 Last-Event-ID（0 = 从头开始） */
@@ -1997,6 +2030,11 @@ function openResearchStreamImpl(
     // 提交走同一传输保障（host 在读取 body 之前先校验该头，缺失即 422
     // `session_contract_unsupported`）。
     headers[SESSION_CONTRACT_HEADER] = SESSION_CONTRACT_VERSION
+  }
+  if (sessionOptions !== null && sessionOptions.mindMap === true) {
+    // #1482 PR4：节点绑定会话提交；服务端据此接受首轮幂等键并覆盖
+    // 模型/语言/范围（客户端仍显式传 frozen 值以便 contract 校验）。
+    headers[MIND_MAP_SESSION_HEADER] = MIND_MAP_SESSION_CONTRACT
   }
   if (sessionOptions !== null && noteContextNegotiationEnabled) {
     // #1500 P10（D1=A）：协商头只挂在会话提交 POST；legacy/写作变体不挂。
@@ -2429,6 +2467,19 @@ const sessionExecutionHeaders = {
   [CONTEXT_EXECUTION_HEADER]: CONTEXT_EXECUTION_CONTRACT,
 } as const
 
+/** #1482 PR4：思维导图节点绑定会话协议头。 */
+export const MIND_MAP_SESSION_HEADER = 'X-Research-Mind-Map' as const
+export const MIND_MAP_SESSION_CONTRACT = 'v1' as const
+
+/**
+ * 绑定节点会话请求头：节点 create/读面必须同时带 session 契约 + 导图契约；
+ * 读面再带执行事实投影（与全局详情一致）。
+ */
+const mindMapSessionHeaders = {
+  ...sessionExecutionHeaders,
+  [MIND_MAP_SESSION_HEADER]: MIND_MAP_SESSION_CONTRACT,
+} as const
+
 /**
  * `GET /v1/research/projects/{project_id}/chat/sessions`（list_query → list_response）。
  *
@@ -2456,6 +2507,11 @@ export interface CreateChatSessionInput {
   sourceId?: string | null
   /** 客户端生成，`^[A-Za-z0-9_-]{1,128}$`；网络重试必须复用同一值（§4.3）。 */
   sessionId: string
+  /**
+   * #1482 PR4：绑定思维导图节点。与 `sessionId` 一起提交；服务端要求成对，
+   * 绑定行的全局 editor GET/PUT 404，节点 editor 句柄只从 create 响应获取。
+   */
+  mindMap?: { jobId: string; nodeId: string } | null
 }
 
 /**
@@ -2475,8 +2531,21 @@ export async function createChatSession(
       : researchPath(projectId, 'chat', 'sessions')
   const response = await apiClient.post<unknown>(
     path,
-    { session_id: input.sessionId },
-    { headers: sessionContractHeaders },
+    {
+      session_id: input.sessionId,
+      ...(input.mindMap === null || input.mindMap === undefined
+        ? {}
+        : {
+            mind_map_job_id: input.mindMap.jobId,
+            mind_map_node_id: input.mindMap.nodeId,
+          }),
+    },
+    {
+      headers:
+        input.mindMap === null || input.mindMap === undefined
+          ? sessionContractHeaders
+          : mindMapSessionHeaders,
+    },
   )
   return response.data
 }

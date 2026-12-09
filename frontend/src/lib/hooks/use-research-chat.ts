@@ -133,7 +133,7 @@ function clearStoredSessionId(projectId: string): void {
  * 刷新恢复时对持久化 17 字段 Citation 快照的展示归一
  * （兼容 SSE 9 字段与持久化快照，page_idx 可空不显示页码）。
  */
-function normalizeCitation(raw: Record<string, unknown>): ResearchCitationDisplayItem {
+export function normalizeCitation(raw: Record<string, unknown>): ResearchCitationDisplayItem {
   const citationId = raw.citation_id
   const pageIdx = raw.page_idx
   // Issue #1013（D1-E-2）§2.10：保留 citation 身份（doc_version/chunk_id/

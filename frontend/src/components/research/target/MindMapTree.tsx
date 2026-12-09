@@ -8,6 +8,7 @@
  */
 
 import {
+  X,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -15,6 +16,7 @@ import {
   Plus,
   RotateCcw,
 } from 'lucide-react'
+import { useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -40,6 +42,8 @@ interface MindMapTreeProps {
   selectedNodeId: string | null
   focusedNodeId: string | null
   isNarrow: boolean
+  /** <lg（1024px）：节点 sheet 为 fixed 全屏，需要 dialog 语义与关闭出口。 */
+  isSheet?: boolean
   view: { scale: number; x: number; y: number }
   t: (key: string, options?: Record<string, unknown>) => string
   canvasRef: React.RefObject<HTMLDivElement | null>
@@ -55,6 +59,10 @@ interface MindMapTreeProps {
   registerNode: (nodeId: string, element: HTMLButtonElement | null) => void
   selectedNode: ReturnType<typeof findMindMapNode>
   onOpenExactVersion: (request: TargetReaderOpenRequest) => void
+  /** #1482 PR4：节点会话面板（缺失 = PR2 只读详情行为不变）。 */
+  nodePane?: React.ReactNode
+  /** 窄屏全屏 sheet 的关闭入口；缺失时不渲染关闭按钮。 */
+  onCloseNode?: () => void
 }
 
 export function MindMapTree({
@@ -64,6 +72,7 @@ export function MindMapTree({
   selectedNodeId,
   focusedNodeId,
   isNarrow,
+  isSheet = false,
   view,
   t,
   canvasRef,
@@ -79,9 +88,62 @@ export function MindMapTree({
   registerNode,
   selectedNode,
   onOpenExactVersion,
+  nodePane,
+  onCloseNode,
 }: MindMapTreeProps) {
   const citations =
     selectedNode === null ? [] : mindMapNodeCitations(document, selectedNode)
+  const asideRef = useRef<HTMLElement | null>(null)
+  const restoreFocusRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onCloseNode)
+  onCloseRef.current = onCloseNode
+  const sheetOpen = nodePane !== undefined && selectedNode !== null && isSheet
+
+  useEffect(() => {
+    if (!sheetOpen) return undefined
+    restoreFocusRef.current =
+      globalThis.document.activeElement instanceof HTMLElement
+        ? globalThis.document.activeElement
+        : null
+    asideRef.current?.focus()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onCloseRef.current?.()
+        return
+      }
+      if (event.key !== 'Tab') return
+      const root = asideRef.current
+      if (root === null) return
+      const focusables = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((element) => element.getAttribute('aria-hidden') !== 'true')
+      if (focusables.length === 0) {
+        event.preventDefault()
+        root.focus()
+        return
+      }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = root.ownerDocument.activeElement
+      if (event.shiftKey && (active === first || active === root)) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      restoreFocusRef.current?.focus?.()
+      restoreFocusRef.current = null
+    }
+  }, [sheetOpen])
+
   return (
     <div className="flex h-full min-h-0 flex-col lg:flex-row" data-testid="rdlens-mind-map-document">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -274,49 +336,85 @@ export function MindMapTree({
         </div>
       </div>
 
+      {sheetOpen && onCloseNode !== undefined ? (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+          onClick={onCloseNode}
+          aria-hidden="true"
+          data-testid="rdlens-mind-map-node-backdrop"
+        />
+      ) : null}
       {selectedNode !== null ? (
         <aside
-          className="w-full shrink-0 overflow-y-auto border-t px-4 py-4 lg:w-80 lg:border-l lg:border-t-0"
+          ref={asideRef}
+          tabIndex={-1}
+          role={isSheet ? 'dialog' : undefined}
+          aria-modal={isSheet ? true : undefined}
+          className={
+            nodePane !== undefined
+              ? 'fixed inset-0 z-50 flex h-full w-full min-h-0 flex-col overflow-hidden bg-[var(--rdlens-surface)] px-4 py-4 focus:outline-none lg:static lg:z-auto lg:w-80 lg:shrink-0 lg:border-l lg:border-t-0'
+              : 'w-full shrink-0 overflow-y-auto border-t px-4 py-4 lg:w-80 lg:border-l lg:border-t-0'
+          }
           style={{ borderColor: 'var(--rdlens-line)' }}
           aria-label={t('research.mindMapWorkspace.read.nodeDetail')}
           data-testid="rdlens-mind-map-node-detail"
         >
-          <p className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--rdlens-ink-muted)' }}>
-            {t('research.mindMapWorkspace.read.nodeDetail')}
-          </p>
-          <h3 className="mt-1 break-words text-sm font-medium">{selectedNode.title}</h3>
-          {selectedNode.summary.length > 0 ? (
-            <p className="mt-2 whitespace-pre-wrap break-words text-xs">{selectedNode.summary}</p>
+          {nodePane !== undefined && onCloseNode !== undefined ? (
+            <div className="mb-2 flex shrink-0 justify-end">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-11 w-11 lg:hidden"
+                onClick={onCloseNode}
+                aria-label={t('common.close')}
+                data-testid="rdlens-mind-map-node-close"
+              >
+                <X aria-hidden="true" className="h-5 w-5" />
+              </Button>
+            </div>
           ) : null}
-          {selectedNode.available !== true ? (
-            <p
-              className="mt-2 text-xs"
-              role="status"
-              style={{ color: 'var(--rdlens-warning)' }}
-              data-testid="rdlens-mind-map-node-unavailable-hint"
-            >
-              {t('research.mindMapWorkspace.read.unavailableHint')}
+          <div className="shrink-0" data-testid="rdlens-mind-map-node-detail-body">
+            <p className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--rdlens-ink-muted)' }}>
+              {t('research.mindMapWorkspace.read.nodeDetail')}
             </p>
-          ) : null}
-          <p className="mt-4 text-xs font-medium">{t('research.mindMapWorkspace.read.citations')}</p>
-          {citations.length === 0 ? (
-            <p className="mt-1 text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
-              {t('research.mindMapWorkspace.read.noCitations')}
-            </p>
-          ) : (
-            <ul className="mt-2 space-y-2">
-              {citations.map((citation) => (
-                <MindMapCitationButton
-                  key={citation.citation_id}
-                  citation={citation}
-                  document={document}
-                  jobId={document.job_id}
-                  t={t}
-                  onOpenExactVersion={onOpenExactVersion}
-                />
-              ))}
-            </ul>
-          )}
+            <h3 className="mt-1 break-words text-sm font-medium">{selectedNode.title}</h3>
+            {selectedNode.summary.length > 0 ? (
+              <p className="mt-2 line-clamp-3 whitespace-pre-wrap break-words text-xs">
+                {selectedNode.summary}
+              </p>
+            ) : null}
+            {selectedNode.available !== true ? (
+              <p
+                className="mt-2 text-xs"
+                role="status"
+                style={{ color: 'var(--rdlens-warning)' }}
+                data-testid="rdlens-mind-map-node-unavailable-hint"
+              >
+                {t('research.mindMapWorkspace.read.unavailableHint')}
+              </p>
+            ) : null}
+            <p className="mt-4 text-xs font-medium">{t('research.mindMapWorkspace.read.citations')}</p>
+            {citations.length === 0 ? (
+              <p className="mt-1 text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
+                {t('research.mindMapWorkspace.read.noCitations')}
+              </p>
+            ) : (
+              <ul className="mt-2 max-h-28 space-y-2 overflow-y-auto">
+                {citations.map((citation) => (
+                  <MindMapCitationButton
+                    key={citation.citation_id}
+                    citation={citation}
+                    document={document}
+                    jobId={document.job_id}
+                    t={t}
+                    onOpenExactVersion={onOpenExactVersion}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
+          {nodePane}
         </aside>
       ) : null}
     </div>
