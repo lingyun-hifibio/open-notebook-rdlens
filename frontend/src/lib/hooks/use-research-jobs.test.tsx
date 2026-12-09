@@ -1141,6 +1141,69 @@ describe('useResearchJobs RWV2-41 coverage 富化与权威对账', () => {
     expect(result.current.jobs.some((j) => j.job_id === 'job_new')).toBe(true)
     expect(getJob).toHaveBeenCalledWith('proj_1', 'job_new')
   })
+
+  it('L3 回归：同一 Job 重试后丢弃旧详情态，展开详情不得停留在旧 attempts', async () => {
+    const failedCov = coverageJob('job_cov', {
+      status: 'failed',
+      retry_count: 1,
+      last_error: 'outcome unknown',
+      progress: 0.8,
+      coverage: {
+        synthesis_scope: 'all_selected',
+        contract_version: null,
+        execution_plan_version: null,
+        prompt_bundle_version: null,
+        generation_id: 'gen_old',
+      },
+    })
+    vi.mocked(listJobs).mockResolvedValue({ items: [failedCov], next_cursor: null })
+    vi.mocked(getJob).mockResolvedValue(failedCov)
+
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_cov'])
+    })
+    expect(result.current.jobDetails.job_cov.job?.retry_count).toBe(1)
+
+    // 重试受理：同一 Job 回到 queued，attempts 递增到 2
+    const requeued = coverageJob('job_cov', {
+      status: 'queued',
+      retry_count: 2,
+      progress: 0,
+      coverage: {
+        synthesis_scope: 'all_selected',
+        contract_version: null,
+        execution_plan_version: null,
+        prompt_bundle_version: null,
+        generation_id: 'gen_new',
+      },
+    })
+    vi.mocked(listJobs).mockResolvedValue({ items: [requeued], next_cursor: null })
+    vi.mocked(getJob).mockResolvedValue(requeued)
+    vi.mocked(retryCoverageJob).mockResolvedValue({
+      job_id: 'job_cov',
+      status: 'queued',
+      generation_id: 'gen_new',
+      session_id: 's1',
+    })
+
+    let ok = false
+    await act(async () => {
+      ok = await result.current.retryCoverage('job_cov')
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(ok).toBe(true)
+    // 旧的 ready 详情已丢弃：展开会重新回源，而不是继续显示重试前的 attempts
+    expect(result.current.jobDetails.job_cov).toBeUndefined()
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_cov'])
+    })
+    expect(result.current.jobDetails.job_cov).toMatchObject({ status: 'ready' })
+    expect(result.current.jobDetails.job_cov.job?.retry_count).toBe(2)
+  })
 })
 
 describe('#1482 createMindMap', () => {
@@ -1326,6 +1389,27 @@ describe('useResearchJobs 详情控制器（#1502 P7）', () => {
     expect(result.current.jobs[0].context_execution).toMatchObject({
       current: { send: 'unknown' },
     })
+  })
+
+  it('L4 回归：迟到的非终态详情快照不得把 completed 列表行打回 running', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_done', 'completed', { progress: 1 })],
+      next_cursor: null,
+    })
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.jobs[0].status).toBe('completed')
+
+    // 详情回源带回早于列表的过期非终态快照
+    vi.mocked(getJob).mockResolvedValue(job('job_done', 'running', { progress: 0.4 }))
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_done'])
+    })
+    expect(result.current.jobDetails.job_done).toMatchObject({ status: 'ready' })
+    // 终态一次：后台详情读取不是显式重试，不得覆盖 completed
+    expect(result.current.jobs[0].status).toBe('completed')
   })
 
   it('授权拒绝（403）：清详情与受限段，落 denied（不显示为可读）', async () => {

@@ -196,8 +196,14 @@ describe('Unused Key Detection', () => {
 // #1502 P7：目标壳任务历史新增文案在全部 locale 齐备（parity），且
 // `submission.notObserved` 不再断言「未受理」这类未观测事实。
 describe('#1502 P7 任务历史文案与提交状态措辞', () => {
+  const asRecord = (value: unknown): Record<string, unknown> | null =>
+    typeof value === 'object' && value !== null
+      ? (value as Record<string, unknown>)
+      : null
+
   const requiredKeys = [
     'stageNotRecorded',
+    'stageUnrecognized',
     'taskDetailsOpen',
     'taskDetailsLoading',
     'taskDetailsDenied',
@@ -211,22 +217,24 @@ describe('#1502 P7 任务历史文案与提交状态措辞', () => {
 
   it('全部 locale 具备 rightPane 详情文案', () => {
     for (const [code, resource] of Object.entries(resources)) {
-      const translation = resource.translation as Record<string, any>
-      const rightPane = translation.research?.target?.rightPane
+      const translation = resource.translation as Record<string, unknown>
+      const rightPane = asRecord(
+        asRecord(asRecord(translation.research)?.target)?.rightPane,
+      )
       expect(rightPane, code).toBeTruthy()
       for (const key of requiredKeys) {
-        expect(typeof rightPane[key], `${code}.${key}`).toBe('string')
+        expect(typeof rightPane?.[key], `${code}.${key}`).toBe('string')
       }
-      expect(rightPane.tasksUnavailable, `${code}.tasksUnavailable`).toBeUndefined()
+      expect(rightPane?.tasksUnavailable, `${code}.tasksUnavailable`).toBeUndefined()
     }
   })
 
   it('notObserved 只陈述「未记录」，不断言未受理', () => {
     for (const [code, resource] of Object.entries(resources)) {
-      const translation = resource.translation as Record<string, any>
-      const notObserved = translation.research?.submission?.notObserved as string
+      const translation = resource.translation as Record<string, unknown>
+      const notObserved = asRecord(asRecord(translation.research)?.submission)?.notObserved
       expect(typeof notObserved, code).toBe('string')
-      expect(notObserved, code).not.toMatch(/未受理|not accepted/i)
+      expect(notObserved as string, code).not.toMatch(/未受理|not accepted/i)
     }
   })
 })

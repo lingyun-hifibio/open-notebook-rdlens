@@ -1110,6 +1110,7 @@ export const zhCN = {
         taskCreated: "创建时间",
         taskModel: "模型",
         stageNotRecorded: "未知（未记录）",
+        stageUnrecognized: "已记录，但无法识别",
         taskDetailsOpen: "详情",
         taskDetailsLoading: "正在加载详情…",
         taskDetailsDenied: "详情不可用——权限被拒绝，不再显示此前记录的内容。",

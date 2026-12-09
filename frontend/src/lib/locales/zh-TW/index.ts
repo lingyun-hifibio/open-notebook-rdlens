@@ -1110,6 +1110,7 @@ export const zhTW = {
         taskCreated: "Created",
         taskModel: "Model",
         stageNotRecorded: "未知（未記錄）",
+        stageUnrecognized: "已記錄，但無法識別",
         taskDetailsOpen: "詳情",
         taskDetailsLoading: "正在載入詳情…",
         taskDetailsDenied: "詳情無法使用——權限遭拒，不再顯示先前記錄的內容。",

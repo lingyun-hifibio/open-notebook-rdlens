@@ -282,7 +282,10 @@ describe('#1502 P7 任务历史：阶段/执行事实/按需详情', () => {
   function renderTasks(extra: {
     job?: import('@/lib/research/types').ResearchJob
     jobDetails?: Record<string, { status: 'idle' | 'loading' | 'ready' | 'denied' | 'error'; job: import('@/lib/research/types').ResearchJob | null }>
-    onEnsureJobDetails?: (jobIds: readonly string[]) => Promise<void>
+    onEnsureJobDetails?: (
+      jobIds: readonly string[],
+      opts?: { retryFailed?: boolean },
+    ) => Promise<void>
   }) {
     const job = extra.job ?? baseJob
     return render(
@@ -311,16 +314,17 @@ describe('#1502 P7 任务历史：阶段/执行事实/按需详情', () => {
 
   it('阶段未记录 → 「未知（未记录）」，不猜测阶段', () => {
     renderTasks({})
-    expect(screen.getByTestId('rdlens-target-task-stage').textContent).toContain(
-      'research.target.rightPane.stageNotRecorded',
-    )
+    const stage = screen.getByTestId('rdlens-target-task-stage')
+    expect(stage.textContent).toContain('research.target.rightPane.stageNotRecorded')
+    expect(stage.textContent).not.toContain('research.target.rightPane.stageUnrecognized')
   })
 
-  it('未知阶段词保留原文并标注未知（不映射成已知阶段）', () => {
+  it('已记录但词表外 → 保留原文并标注「已记录但无法识别」，不说成未记录', () => {
     renderTasks({ job: { ...baseJob, stage: 'mystery_stage' } as never })
     const stage = screen.getByTestId('rdlens-target-task-stage')
     expect(stage.textContent).toContain('mystery_stage')
-    expect(stage.textContent).toContain('research.target.rightPane.stageNotRecorded')
+    expect(stage.textContent).toContain('research.target.rightPane.stageUnrecognized')
+    expect(stage.textContent).not.toContain('research.target.rightPane.stageNotRecorded')
   })
 
   it('执行事实缺段 → 未知（未记录），绝不显示「未发送」', () => {
@@ -386,14 +390,23 @@ describe('#1502 P7 任务历史：阶段/执行事实/按需详情', () => {
     expect(screen.getByTestId('job-detail-result').textContent).toContain('report://r1')
   })
 
-  it('详情瞬时失败 → 可重试且不显示受限段', () => {
-    const onEnsure = vi.fn<(jobIds: readonly string[]) => Promise<void>>(async () => undefined)
+  it('详情瞬时失败 → 可重试且不显示受限段', async () => {
+    const onEnsure = vi.fn<(
+      jobIds: readonly string[],
+      opts?: { retryFailed?: boolean },
+    ) => Promise<void>>(async () => undefined)
     renderTasks({
       onEnsureJobDetails: onEnsure,
       jobDetails: { job_a: { status: 'error', job: null } },
     })
     expect(screen.getByTestId('job-detail-error')).toBeInTheDocument()
+    // 挂载预取会调用一次，必须先清掉，否则下面的断言会被它满足（L5）。
+    await Promise.resolve()
+    expect(onEnsure).toHaveBeenCalledTimes(1)
+    onEnsure.mockClear()
     fireEvent.click(screen.getByTestId('job-detail-retry'))
-    expect(onEnsure).toHaveBeenCalledWith(['job_a'])
+    // 显式重试必须是带 retryFailed 的独立调用，不能被挂载预取冒充。
+    expect(onEnsure).toHaveBeenCalledTimes(1)
+    expect(onEnsure).toHaveBeenCalledWith(['job_a'], { retryFailed: true })
   })
 })

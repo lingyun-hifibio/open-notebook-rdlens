@@ -635,8 +635,11 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
         if (deniedIdsRef.current.has(jobId)) return
         if (detailSeqRef.current.get(jobId) !== seq) return
         writeDetail(jobId, { status: 'ready', job })
-        // 详情段并入唯一 Job 列表（终态一次锁不挡显式详情，F2 语义）
-        mergeJob(job, { bypassTerminalLock: true })
+        // 详情段并入唯一 Job 列表。这里**不**绕过终态一次锁：详情读取是
+        // 后台回源，可能带回早于列表的过期快照，非终态响应不得把已
+        // completed 的卡片打回 running；绕过只保留给显式人工重试
+        // （`retryCoverage` 的权威回源，F2 语义）。
+        mergeJob(job)
       } catch (err) {
         if (projectIdRef.current !== pid) return
         if (detailSeqRef.current.get(jobId) !== seq) return
@@ -951,6 +954,20 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
       // 同一 Job 重新 queued（契约 §10 注释：failed → queued 显式重试）：
       // 清除终态一次锁并以权威回源强制并入（审查 F2），恢复轮询可见性
       terminalLockedRef.current.delete(jobId)
+      // L3：释放列表锁不够——详情投影若仍是 ready，`ensureJobDetails` 的
+      // ready 短路会让展开继续显示重试前的旧 attempts。重试是显式动作，
+      // 先丢弃该 job 的详情态并 +1 序号使在途响应过期，再回源一次。
+      detailSeqRef.current.set(jobId, (detailSeqRef.current.get(jobId) ?? 0) + 1)
+      detailInFlightRef.current.delete(jobId)
+      detailStatusRef.current.delete(jobId)
+      setJobDetails((prev) => {
+        if (!(jobId in prev)) return prev
+        const next = { ...prev }
+        delete next[jobId]
+        return next
+      })
+      // 显式重试是权威动作：强制回源并入列表；详情态已删除，展开时会按
+      // 常规路径重新读取（不再被旧的 ready 短路）。
       void getJobSafe(jobId, { bypassTerminalLock: true })
       void refreshPage1()
       return true

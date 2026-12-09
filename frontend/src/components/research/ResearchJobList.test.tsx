@@ -135,14 +135,16 @@ describe('#1502 P7 ResearchJobCard 阶段与执行事实', () => {
     render(<ResearchJobCard job={job({ status: 'completed', stage: null })} />)
     const el = screen.getByTestId('job-stage-text')
     expect(el.textContent).toContain('research.target.rightPane.stageNotRecorded')
+    expect(el.textContent).not.toContain('research.target.rightPane.stageUnrecognized')
     expect(el).toHaveAttribute('data-stage-known', 'false')
   })
 
-  it('未知阶段词保留原文并标注未知（不映射成已知阶段）', () => {
+  it('已记录但词表外 → 保留原文并标注「已记录但无法识别」，不说成未记录', () => {
     render(<ResearchJobCard job={job({ status: 'running', stage: 'mystery_stage' })} />)
     const el = screen.getByTestId('job-stage-text')
     expect(el.textContent).toContain('mystery_stage')
-    expect(el.textContent).toContain('research.target.rightPane.stageNotRecorded')
+    expect(el.textContent).toContain('research.target.rightPane.stageUnrecognized')
+    expect(el.textContent).not.toContain('research.target.rightPane.stageNotRecorded')
     expect(el).toHaveAttribute('data-stage-known', 'false')
   })
 

@@ -1111,6 +1111,7 @@ export const bnIN = {
         taskCreated: "Created",
         taskModel: "Model",
         stageNotRecorded: "Unknown (unrecorded)",
+        stageUnrecognized: "Recorded, but unrecognized",
         taskDetailsOpen: "Details",
         taskDetailsLoading: "Loading details…",
         taskDetailsDenied: "Details are unavailable — permission was denied. Nothing recorded earlier is shown.",

@@ -29,8 +29,9 @@ import type { ResearchCitationDisplayItem, ResearchJob } from '@/lib/research/ty
  * #1502 P7 复审 L1：阶段可见文案的唯一渲染口径。
  *
  * - 未记录（`recorded=false`）→「未知（未记录）」；
- * - 已记录但不属已知词表（`known=false`）→ 保留 raw 原文并追加
- *   「未知」后缀，明确标注该值无法识别，绝不映射成已知阶段。
+ * - 已记录但不属已知词表（`known=false`）→ 保留 raw 原文并追加独立的
+ *   「已记录但无法识别」后缀，绝不映射成已知阶段，也不把已记录说成
+ *   未记录（两者语义不同，必须用不同文案）。
  */
 export function jobStageText(
   stage: { readonly raw: string | null; readonly recorded: boolean; readonly known: boolean },
@@ -39,7 +40,9 @@ export function jobStageText(
   const notRecorded = t('research.target.rightPane.stageNotRecorded')
   if (!stage.recorded) return notRecorded
   const raw = stage.raw ?? ''
-  return stage.known ? raw : `${raw} · ${notRecorded}`
+  return stage.known
+    ? raw
+    : `${raw} · ${t('research.target.rightPane.stageUnrecognized')}`
 }
 
 /**
