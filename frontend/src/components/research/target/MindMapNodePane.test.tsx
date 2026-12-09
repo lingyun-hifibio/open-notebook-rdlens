@@ -38,6 +38,7 @@ vi.mock('../ResearchChatPanel', () => ({
   }) => (
     <div data-testid="chat-panel-stub">
       <input data-testid="chat-input" />
+      <div data-testid="chat-messages" />
       {turns.map((turn) => (
         <span key={turn.id}>{turn.content}</span>
       ))}
@@ -64,8 +65,8 @@ const document = {
   job_id: 'mmjob_1',
   status: 'completed',
   sources: [
-    { source_id: 'src_1', doc_id: 'doc_1', title: 'Doc One' },
-    { source_id: 'src_2', doc_id: 'doc_2', title: 'Doc Two' },
+    { source_id: 'src_1', doc_id: 'doc_1', doc_version: 'v3', title: 'Doc One' },
+    { source_id: 'src_2', doc_id: 'doc_2', doc_version: 'v1', title: 'Doc Two' },
   ],
   coverage: { selected_sources: 2, processed_sources: 2, partial_sources: 0 },
   root_node_id: 'node_1',
@@ -73,7 +74,7 @@ const document = {
   citations: [],
 } as unknown as ResearchMindMapDocument
 
-function renderPane(onOpenExactVersion = vi.fn()) {
+function renderPane(onOpenExactVersion = vi.fn(), enabled = true) {
   render(
     <MindMapNodePane
       projectId="proj_1"
@@ -81,7 +82,7 @@ function renderPane(onOpenExactVersion = vi.fn()) {
       node={node}
       document={document}
       modelId="model-1"
-      enabled
+      enabled={enabled}
       onOpenExactVersion={onOpenExactVersion}
     />,
   )
@@ -98,6 +99,9 @@ describe('MindMapNodePane', () => {
       recoveringFirstTurn: false,
       errorCode: null,
       canSend: true,
+      cards: [],
+      retryableTurnId: null,
+      retryTurn: vi.fn(async () => true),
     })
     vi.clearAllMocks()
   })
@@ -122,6 +126,47 @@ describe('MindMapNodePane', () => {
     renderPane()
     fireEvent.click(screen.getByTestId('rdlens-mind-map-node-chat-retry'))
     expect(controller.retryFirstTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders a readonly empty state without a permanent spinner', () => {
+    renderPane(vi.fn(), false)
+    expect(screen.getByTestId('rdlens-mind-map-node-chat-readonly')).toBeInTheDocument()
+    expect(screen.queryByTestId('rdlens-mind-map-node-chat-loading')).toBeNull()
+    expect(screen.queryByTestId('chat-panel-stub')).toBeNull()
+    expect(screen.getByTestId('rdlens-mind-map-node-chat-ask')).toHaveProperty('disabled', true)
+  })
+
+  it('retries an uncertain follow-up round without a new composer round', () => {
+    Object.assign(controller, { retryableTurnId: 't2' })
+    renderPane()
+    fireEvent.click(screen.getByText('research.mindMapWorkspace.nodeChat.retrySameTurn'))
+    expect(controller.retryTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders restored failed/running generation cards', () => {
+    Object.assign(controller, {
+      cards: [
+        { generation_id: 'g1', job_id: 'mmjob_1', status: 'running' },
+        { generation_id: 'g2', job_id: 'mmjob_1', status: 'failed', failure_code: 'x' },
+      ],
+    })
+    renderPane()
+    const cards = screen.getAllByTestId('rdlens-mind-map-node-chat-generation-card')
+    expect(cards.map((card) => card.getAttribute('data-status'))).toEqual([
+      'running',
+      'failed',
+    ])
+  })
+
+  it('keeps a bounded height chain so chat-messages is the only scroller', () => {
+    renderPane()
+    const root = screen.getByTestId('rdlens-mind-map-node-chat')
+    expect(root.className).toContain('h-full')
+    expect(root.className).toContain('min-h-0')
+    const panel = screen.getByTestId('rdlens-mind-map-node-chat-panel')
+    expect(panel.className).toContain('min-h-0')
+    expect(panel.className).toContain('flex-1')
+    expect(screen.getByTestId('chat-messages')).toBeInTheDocument()
   })
 
   it('degrades to invalid binding with reload, not a chat composer', () => {

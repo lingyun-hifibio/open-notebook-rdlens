@@ -96,6 +96,7 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   const [createState, setCreateState] = useState<CreateState>({ status: 'idle' })
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 })
   const isNarrow = useMediaQuery('(max-width: 767px)')
+  const isSheet = useMediaQuery('(max-width: 1023px)')
   const responseLanguage: 'zh' | 'en' = language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
   const [watchdogAttempt, setWatchdogAttempt] = useState(0)
   const [createdWatchdogExpired, setCreatedWatchdogExpired] = useState(false)
@@ -874,6 +875,7 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
               selectedNodeId={selectedNodeId}
               focusedNodeId={focusedNodeId}
               isNarrow={isNarrow}
+              isSheet={isSheet}
               view={view}
               t={t}
               canvasRef={canvasRef}

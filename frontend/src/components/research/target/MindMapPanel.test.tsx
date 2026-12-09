@@ -154,7 +154,8 @@ vi.mock('@/lib/hooks/use-research-mind-maps', () => ({
 }))
 
 vi.mock('@/lib/hooks/use-media-query', () => ({
-  useMediaQuery: () => false,
+  useMediaQuery: (query: string) =>
+    query.includes('max-width: 1023px') ? window.innerWidth < 1024 : false,
 }))
 
 function completedJob() {
@@ -270,6 +271,7 @@ function document(): ResearchMindMapDocument {
 beforeEach(() => {
   cleanup()
   vi.clearAllMocks()
+  window.innerWidth = 1280
   state.mindMapRead = true
   state.mindMapCreate = true
   state.mindMapNodeChat = false
@@ -535,6 +537,33 @@ describe('MindMapPanel read', () => {
     expect(screen.queryByTestId('node-chat-pane-stub')).toBeNull()
     expect(screen.getByTestId('rdlens-mind-map-node-detail')).toBeInTheDocument()
   })
+
+  it.each([768, 900])(
+    'keeps a closable full-screen node sheet at %ipx',
+    async (width) => {
+      window.innerWidth = width
+      state.jobs = [completedJob()]
+      state.document = document()
+      state.mindMapNodeChat = true
+      render(<MindMapPanel initialJobId="job_new" onOpenExactVersion={vi.fn()} />)
+      await screen.findByText('根节点标题')
+      fireEvent.click(screen.getAllByTestId('rdlens-mind-map-node')[0])
+
+      const dialog = screen.getByRole('dialog')
+      expect(dialog).toHaveAttribute('aria-modal', 'true')
+      expect(dialog).toHaveFocus()
+      const close = screen.getByTestId('rdlens-mind-map-node-close')
+      expect(close).toHaveAttribute('aria-label', 'common.close')
+      expect(close.className).toContain('h-11')
+
+      fireEvent.keyDown(window, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+      fireEvent.click(screen.getAllByTestId('rdlens-mind-map-node')[0])
+      fireEvent.click(screen.getByTestId('rdlens-mind-map-node-backdrop'))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    },
+  )
 
   it('opens exact citation version and disables unavailable citations', async () => {
     state.jobs = [completedJob()]

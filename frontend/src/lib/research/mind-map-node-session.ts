@@ -184,6 +184,15 @@ function readAll(): Record<string, StoredNodeSession> {
 
 function writeAll(next: Record<string, StoredNodeSession>): void {
   if (typeof window === 'undefined') return
+  // 审查 Low：localStorage 不能无限增长。节点会话只用于重开时复用
+  // `sess_`/首轮 key，超过上限后淘汰最久未写入的条目（Object 插入序）。
+  const MAX_NODE_SESSIONS = 100
+  const keys = Object.keys(next)
+  if (keys.length > MAX_NODE_SESSIONS) {
+    for (const key of keys.slice(0, keys.length - MAX_NODE_SESSIONS)) {
+      delete next[key]
+    }
+  }
   try {
     window.localStorage.setItem(MIND_MAP_NODE_SESSION_STORAGE_KEY, JSON.stringify(next))
   } catch {
@@ -207,6 +216,18 @@ export function saveNodeSession(
 ): void {
   const all = readAll()
   all[nodeSessionStorageKey(projectId, jobId, nodeId)] = entry
+  writeAll(all)
+}
+
+/**
+ * 绑定失效（404/410、deleted session）时清除该节点的本地会话：
+ * 下一次打开/重试会重新 `sess_` + 首轮 key，避免对已删除绑定无限重试。
+ */
+export function clearNodeSession(projectId: string, jobId: string, nodeId: string): void {
+  const all = readAll()
+  const key = nodeSessionStorageKey(projectId, jobId, nodeId)
+  if (!(key in all)) return
+  delete all[key]
   writeAll(all)
 }
 
