@@ -8,6 +8,7 @@ import {
   mindMapJobFrom,
   mindMapNodeCitations,
   mindMapReadFailureKey,
+  mindMapReasonKey,
   parseMindMapCreateResponse,
   parseMindMapDocument,
   parseMindMapSummaryPage,
@@ -241,6 +242,46 @@ describe('mind-map job projections', () => {
     expect(mindMapReadFailureKey('mind_map_version_unavailable')).toBe(
       'research.mindMapWorkspace.reader.versionUnavailable',
     )
+    expect(mindMapReadFailureKey('mind_map_weird')).toBe(
+      'research.mindMapWorkspace.read.readFailed',
+    )
+    expect(mindMapReasonKey('over_budget')).toBe(
+      'research.mindMapWorkspace.read.reasonOverBudget',
+    )
+    expect(mindMapReasonKey('weird')).toBe(
+      'research.mindMapWorkspace.read.reasonUnknown',
+    )
+  })
+
+  it('fails availability closed when the field is missing', () => {
+    const parsed = parseMindMapDocument({
+      ...document,
+      nodes: [
+        { ...node, available: undefined },
+        { ...child, available: undefined },
+      ],
+      citations: [{ ...citation, available: undefined }],
+    })
+    expect(parsed?.nodes.every((item) => item.available === false)).toBe(true)
+    expect(parsed?.citations[0]?.available).toBe(false)
+  })
+
+  it('keeps unprocessed reasons on history summaries', () => {
+    const page = parseMindMapSummaryPage({
+      items: [
+        {
+          job_id: 'job_1',
+          status: 'partial',
+          source_count: 2,
+          unprocessed_count: 1,
+          unprocessed: [{ source_id: 'src_2', reason_code: 'over_budget' }],
+        },
+      ],
+      next_cursor: null,
+    })
+    expect(page?.items[0]?.unprocessed).toEqual([
+      { source_id: 'src_2', reason_code: 'over_budget' },
+    ])
   })
 
   it('reads capability flags fail-closed', () => {

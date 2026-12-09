@@ -21,6 +21,7 @@ import {
   buildMindMapTree,
   findMindMapNode,
   mindMapNodeCitations,
+  mindMapReasonKey,
   mindMapSourceTitle,
 } from '@/lib/research/mind-map'
 import type {
@@ -112,6 +113,21 @@ export function MindMapTree({
               })}
             </span>
           ) : null}
+          {document.status === 'partial' && (document.coverage.unprocessed?.length ?? 0) > 0 ? (
+            <ul
+              className="flex w-full basis-full flex-wrap gap-x-3 gap-y-0.5 text-xs"
+              data-testid="rdlens-mind-map-unprocessed-sources"
+              style={{ color: 'var(--rdlens-warning)' }}
+            >
+              {document.coverage.unprocessed?.map((item) => (
+                <li key={item.source_id}>
+                  {mindMapSourceTitle(document, item.source_id) ?? item.source_id}
+                  {' · '}
+                  {t(mindMapReasonKey(item.reason_code))}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {!isNarrow ? (
             <span className="ml-auto flex items-center gap-1">
               <Button
@@ -168,7 +184,7 @@ export function MindMapTree({
             }
           >
             {rows.map(({ node, depth, hasChildren }) => {
-              const unavailable = node.available === false
+              const unavailable = node.available !== true
               const isCollapsed = collapsed.has(node.node_id)
               const selected = selectedNodeId === node.node_id
               return (
@@ -272,7 +288,7 @@ export function MindMapTree({
           {selectedNode.summary.length > 0 ? (
             <p className="mt-2 whitespace-pre-wrap break-words text-xs">{selectedNode.summary}</p>
           ) : null}
-          {selectedNode.available === false ? (
+          {selectedNode.available !== true ? (
             <p
               className="mt-2 text-xs"
               role="status"
@@ -321,7 +337,7 @@ function MindMapCitationButton({
   onOpenExactVersion: (request: TargetReaderOpenRequest) => void
 }) {
   const request =
-    citation.available === false
+    citation.available !== true
       ? null
       : mindMapReaderRequest({
           jobId,
@@ -358,7 +374,7 @@ function MindMapCitationButton({
             {citation.page_idx !== null
               ? t('research.mindMapWorkspace.read.citationPage', { page: citation.page_idx + 1 })
               : t('research.mindMapWorkspace.read.openCitation')}
-            {citation.available === false
+            {citation.available !== true
               ? ` · ${t('research.mindMapWorkspace.read.unavailable')}`
               : ''}
           </span>

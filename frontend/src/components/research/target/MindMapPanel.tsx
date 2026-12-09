@@ -37,6 +37,7 @@ import {
   mindMapFailureKey,
   mindMapJobFrom,
   mindMapReadFailureKey,
+  mindMapReasonKey,
   resolveMindMapScope,
 } from '@/lib/research/mind-map'
 import { newIdempotencyKey } from '@/lib/research/api'
@@ -93,6 +94,9 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   const [createState, setCreateState] = useState<CreateState>({ status: 'idle' })
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 })
   const isNarrow = useMediaQuery('(max-width: 767px)')
+  const responseLanguage: 'zh' | 'en' = language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+  const [watchdogAttempt, setWatchdogAttempt] = useState(0)
+  const [createdWatchdogExpired, setCreatedWatchdogExpired] = useState(false)
 
   const pendingRequestRef = useRef<FrozenRequest | null>(null)
   const inFlightRef = useRef<Promise<boolean> | null>(null)
@@ -104,6 +108,12 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     pendingRequestRef.current = null
     setSelectedJobId(initialJobId)
   }, [initialJobId])
+
+  // 执行模型/语言变化 = 新请求体：旧冻结键不得与新载荷混用（否则旧 key+新
+  // body 可能被服务端判冲突并锁死）。语言由当前 UI 语言派生。
+  useEffect(() => {
+    pendingRequestRef.current = null
+  }, [confirmedModelId, confirmedModelIsExternal, responseLanguage])
 
   const sources = useMemo(() => sourcesQuery.data?.items ?? [], [sourcesQuery.data])
   const availableSourceIds = useMemo(
@@ -158,12 +168,24 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     (createdPending && document === null)
 
   // PR2 回访：受阻/失败时允许把当时仍可读的原选材恢复到工作台范围。
+  const eligibleItems = useMemo(
+    () => selectedJobView?.selection.eligible ?? [],
+    [selectedJobView],
+  )
   const restorableSourceIds = useMemo(() => {
     const available = new Set(availableSourceIds)
-    return (selectedJobView?.selection.eligible ?? [])
+    return eligibleItems
       .map((item) => item.source_id)
       .filter((sourceId) => available.has(sourceId))
-  }, [availableSourceIds, selectedJobView])
+  }, [availableSourceIds, eligibleItems])
+
+  // 原选材中当前已不可读的来源：恢复时显式丢弃并给出原因，不静默缩水。
+  const droppedSourceIds = useMemo(() => {
+    const available = new Set(availableSourceIds)
+    return eligibleItems
+      .map((item) => item.source_id)
+      .filter((sourceId) => !available.has(sourceId))
+  }, [availableSourceIds, eligibleItems])
 
   const restoreOriginalSelection = () => {
     const target = new Set(restorableSourceIds)
@@ -185,6 +207,18 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
       void historyRefetch()
     }
   }, [historyRefetch, jobStatus, selectedJobId])
+
+  // M4：创建已受理但 Job 列表长时间仍无该任务（例如永久 404/丢事件）时，
+  // 不能无限「生成中」；超时给出重试与取消出口。
+  useEffect(() => {
+    if (!createdPending) {
+      setCreatedWatchdogExpired(false)
+      return undefined
+    }
+    setCreatedWatchdogExpired(false)
+    const timer = setTimeout(() => setCreatedWatchdogExpired(true), 30_000)
+    return () => clearTimeout(timer)
+  }, [createdPending, watchdogAttempt])
 
   // 选中新任务时重置节点选择/折叠/视图。
   useEffect(() => {
@@ -243,13 +277,23 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     if (createBlockedReason !== null || !scopeResolution.ok) return Promise.resolve(false)
     if (createState.status === 'creating') return Promise.resolve(false)
 
-    const responseLanguage: 'zh' | 'en' = language.toLowerCase().startsWith('zh')
-      ? 'zh'
-      : 'en'
+    const proposed: FrozenRequest = {
+      sourceIds: scopeResolution.sourceIds,
+      key: newIdempotencyKey(),
+      focus: focusText,
+      language: responseLanguage,
+      modelId: confirmedModelId ?? '',
+    }
     const frozen = pendingRequestRef.current
-    const sourceIds = frozen?.sourceIds ?? scopeResolution.sourceIds
-    const key = frozen?.key ?? newIdempotencyKey()
-    const focus = frozen?.focus ?? focusText
+    const reusable =
+      frozen !== null &&
+      frozen.modelId === proposed.modelId &&
+      frozen.language === proposed.language &&
+      frozen.focus === proposed.focus &&
+      frozen.sourceIds.length === proposed.sourceIds.length &&
+      frozen.sourceIds.every((id, index) => id === proposed.sourceIds[index])
+    // 只有请求体完全一致时才复用冻结键；模型/范围/关注点/语言任一变化都换键。
+    const base: FrozenRequest = reusable && frozen !== null ? frozen : proposed
     setCreateState({ status: 'creating' })
 
     const promise = (async () => {
@@ -257,14 +301,11 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
       const result = await runGuarded(
         async (modelId) => {
           // 首次真正派发时冻结模型与请求体；同键重试不再改载荷。
+          // 若 guard 实际提供的模型与冻结体不一致，换新键，避免旧 key+新 body。
           const payload: FrozenRequest =
-            pendingRequestRef.current ?? {
-              sourceIds,
-              key,
-              focus,
-              language: responseLanguage,
-              modelId,
-            }
+            base.modelId === modelId
+              ? base
+              : { ...base, modelId, key: newIdempotencyKey() }
           pendingRequestRef.current = payload
           sent = true
           const created = await jobsController.createMindMap({
@@ -304,11 +345,12 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     })
     return promise
   }, [
+    confirmedModelId,
     createBlockedReason,
     createState.status,
     focusText,
     jobsController,
-    language,
+    responseLanguage,
     runGuarded,
     scopeLabel,
     scopeResolution,
@@ -401,7 +443,7 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   const canvasRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     const element = canvasRef.current
-    if (element === null || isNarrow) return undefined
+    if (element === null || isNarrow || document === null) return undefined
     const onWheel = (event: WheelEvent): void => {
       if (!event.ctrlKey && !event.metaKey) return
       event.preventDefault()
@@ -413,7 +455,8 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     }
     element.addEventListener('wheel', onWheel, { passive: false })
     return () => element.removeEventListener('wheel', onWheel)
-  }, [isNarrow])
+    // `document` 到达后 canvas 才挂载；数据变化必须重新绑定监听器。
+  }, [document, isNarrow])
 
   const dragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null)
   const onPointerDown = useCallback(
@@ -442,6 +485,13 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
   }, [])
+
+  const jobSourceReason = (sourceId: string): string | null => {
+    if (selectedJobView === null) return null
+    const item = [...selectedJobView.selection.excluded, ...selectedJobView.selection.eligible]
+      .find((candidate) => candidate.source_id === sourceId)
+    return item?.reason_code ?? null
+  }
 
   if (!mindMapRead) {
     return (
@@ -536,8 +586,8 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
         >
           <p className="mb-2 text-xs font-medium">{t('research.mindMapWorkspace.history')}</p>
           {historyQuery.isLoading ? (
-            <p className="text-xs" role="status">
-              {t('research.mindMapWorkspace.create.generating')}
+            <p className="text-xs" role="status" data-testid="rdlens-mind-map-history-loading">
+              {t('research.mindMapWorkspace.historyLoading')}
             </p>
           ) : historyQuery.isError ? (
             <div className="space-y-2">
@@ -591,6 +641,21 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
                         {created !== null && ` · ${created}`}
                         {` · ${t('research.mindMapWorkspace.read.sourceCount', { count: item.source_count })}`}
                       </span>
+                      {item.status === 'partial' && (item.unprocessed?.length ?? 0) > 0 ? (
+                        <span
+                          className="block truncate"
+                          data-testid="rdlens-mind-map-history-unprocessed"
+                          style={{ color: 'var(--rdlens-warning)' }}
+                        >
+                          {`${t('research.mindMapWorkspace.read.unprocessedSources')}: `}
+                          {item.unprocessed
+                            ?.map(
+                              (reason) =>
+                                `${reason.source_id} (${t(mindMapReasonKey(reason.reason_code))})`,
+                            )
+                            .join(', ')}
+                        </span>
+                      ) : null}
                     </button>
                   </li>
                 )
@@ -616,6 +681,37 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
         <section className="min-h-0 min-w-0 flex-1 overflow-hidden" aria-live="polite">
           {selectedJobId === null ? (
             <EmptyMindMap t={t} />
+          ) : createdPending && createdWatchdogExpired ? (
+            <div className="space-y-2 p-6" data-testid="rdlens-mind-map-created-missing">
+              <p className="text-sm" role="alert" style={{ color: 'var(--rdlens-warning)' }}>
+                {t('research.mindMapWorkspace.create.jobUnavailable')}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setWatchdogAttempt((current) => current + 1)
+                    jobsController.refreshActivity()
+                  }}
+                >
+                  {t('research.retry')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="rdlens-mind-map-created-missing-cancel"
+                  onClick={() => {
+                    setSelectedJobId(null)
+                    setCreateState({ status: 'idle' })
+                  }}
+                >
+                  {t('research.mindMapWorkspace.create.cancelGeneration')}
+                </Button>
+              </div>
+            </div>
           ) : active ? (
             <div className="space-y-3 p-6" data-testid="rdlens-mind-map-generating">
               <p className="flex items-center gap-2 text-sm" role="status">
@@ -632,6 +728,22 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
                   })}
                 </p>
               ) : null}
+              {selectedJobView !== null &&
+              selectedJobView.coverage.unprocessed_count > 0 &&
+              selectedJobView.selection.excluded.length > 0 ? (
+                <div data-testid="rdlens-mind-map-unprocessed">
+                  <p className="text-xs font-medium" style={{ color: 'var(--rdlens-warning)' }}>
+                    {t('research.mindMapWorkspace.read.unprocessedSources')}
+                  </p>
+                  <ul className="space-y-0.5 text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
+                    {selectedJobView.selection.excluded.map((item) => (
+                      <li key={item.source_id}>
+                        {item.source_id} · {t(mindMapReasonKey(item.reason_code))}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               {jobStatus === 'queued' || jobStatus === 'running' ? (
                 <Button
                   type="button"
@@ -641,6 +753,16 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
                 >
                   {t('research.mindMapWorkspace.create.cancelGeneration')}
                 </Button>
+              ) : null}
+              {jobsController.actionError !== null ? (
+                <p
+                  className="text-xs"
+                  role="alert"
+                  data-testid="rdlens-mind-map-cancel-error"
+                  style={{ color: 'var(--rdlens-warning)' }}
+                >
+                  {jobsController.actionError}
+                </p>
               ) : null}
             </div>
           ) : jobStatus === 'failed' || jobStatus === 'cancelled' ? (
@@ -655,16 +777,47 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
                   {selectedJobView.failure.message}
                 </p>
               ) : null}
-              {restorableSourceIds.length > 0 ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid="rdlens-mind-map-restore-selection"
-                  onClick={restoreOriginalSelection}
-                >
-                  {t('research.mindMapWorkspace.create.restoreSelection')}
-                </Button>
+              {(selectedJobView?.failure?.affected_sources.length ?? 0) > 0 ? (
+                <div data-testid="rdlens-mind-map-failed-sources">
+                  <p className="text-xs font-medium" style={{ color: 'var(--rdlens-warning)' }}>
+                    {t('research.mindMapWorkspace.read.unprocessedSources')}
+                  </p>
+                  <ul className="space-y-0.5 text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
+                    {selectedJobView?.failure?.affected_sources.map((sourceId) => (
+                      <li key={sourceId}>
+                        {sourceId} · {t(mindMapReasonKey(jobSourceReason(sourceId)))}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {eligibleItems.length > 0 ? (
+                <div className="space-y-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="rdlens-mind-map-restore-selection"
+                    disabled={restorableSourceIds.length === 0}
+                    onClick={restoreOriginalSelection}
+                  >
+                    {t('research.mindMapWorkspace.create.restoreSelection')}
+                  </Button>
+                  {droppedSourceIds.length > 0 ? (
+                    <div data-testid="rdlens-mind-map-restore-dropped">
+                      <p className="text-xs" style={{ color: 'var(--rdlens-warning)' }}>
+                        {t('research.mindMapWorkspace.create.restoreDropped')}
+                      </p>
+                      <ul className="space-y-0.5 text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
+                        {droppedSourceIds.map((sourceId) => (
+                          <li key={sourceId}>
+                            {sourceId} · {t(mindMapReasonKey(jobSourceReason(sourceId)))}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </div>
               ) : null}
               <Button
                 type="button"

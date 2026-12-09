@@ -184,6 +184,19 @@ export function mindMapSourceTitle(
   return title !== undefined && title.length > 0 ? title : null
 }
 
+/** 未处理/受影响来源的原因码 → 文案 key（未知码不猜，显示通用原因）。 */
+const MIND_MAP_REASON_KEYS: Record<string, string> = {
+  not_found: 'research.mindMapWorkspace.read.reasonNotFound',
+  not_parsed: 'research.mindMapWorkspace.read.reasonNotParsed',
+  over_budget: 'research.mindMapWorkspace.read.reasonOverBudget',
+  revoked: 'research.mindMapWorkspace.read.reasonRevoked',
+}
+
+export function mindMapReasonKey(code: string | null | undefined): string {
+  if (typeof code !== 'string') return 'research.mindMapWorkspace.read.reasonUnknown'
+  return MIND_MAP_REASON_KEYS[code] ?? 'research.mindMapWorkspace.read.reasonUnknown'
+}
+
 // ── 防御性解析（畸形响应 → null，由调用方展示不可用，不猜字段） ──
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -237,7 +250,7 @@ function parseNode(raw: unknown): ResearchMindMapNode | null {
     children_order: childrenOrder,
     evidence_status:
       typeof raw.evidence_status === 'string' ? raw.evidence_status : 'unknown',
-    available: raw.available !== false,
+    available: raw.available === true,
     ...(Array.isArray(raw.source_deps)
       ? { source_deps: parseStringArray(raw.source_deps) ?? [] }
       : {}),
@@ -270,7 +283,7 @@ function parseCitation(raw: unknown): ResearchMindMapCitation | null {
     doc_version: docVersion,
     chunk_id: chunkId,
     page_idx: pageIdx,
-    available: raw.available !== false,
+    available: raw.available === true,
     ...(typeof raw.original_text === 'string'
       ? { original_text: raw.original_text }
       : {}),
@@ -384,6 +397,23 @@ function parseMindMapSummary(raw: unknown): ResearchMindMapSummary | null {
     raw.status === 'complete' || raw.status === 'partial' ? raw.status : null
   if (jobId === null || status === null) return null
   if (!Array.isArray(raw.unprocessed) && raw.unprocessed !== undefined) return null
+  const unprocessed = Array.isArray(raw.unprocessed)
+    ? raw.unprocessed
+        .map((item) => {
+          if (!isRecord(item)) return null
+          const sourceId = stringField(item.source_id)
+          if (sourceId === null) return null
+          return {
+            source_id: sourceId,
+            reason_code:
+              typeof item.reason_code === 'string' ? item.reason_code : null,
+          }
+        })
+        .filter(
+          (item): item is { source_id: string; reason_code: string | null } =>
+            item !== null,
+        )
+    : []
   return {
     job_id: jobId,
     status,
@@ -395,6 +425,7 @@ function parseMindMapSummary(raw: unknown): ResearchMindMapSummary | null {
     processed_sources: numberField(raw.processed_sources) ?? 0,
     partial_sources: numberField(raw.partial_sources) ?? 0,
     unprocessed_count: numberField(raw.unprocessed_count) ?? 0,
+    ...(unprocessed.length > 0 ? { unprocessed } : {}),
     created_at: typeof raw.created_at === 'string' ? raw.created_at : null,
   }
 }
@@ -448,6 +479,6 @@ export function mindMapReadFailureKey(code: string | null | undefined): string {
     case 'mind_map_version_unavailable':
       return 'research.mindMapWorkspace.reader.versionUnavailable'
     default:
-      return 'research.mindMapWorkspace.read.failed'
+      return 'research.mindMapWorkspace.read.readFailed'
   }
 }

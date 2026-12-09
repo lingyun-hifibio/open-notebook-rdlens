@@ -5,7 +5,7 @@
  * 幂等键、完成后树/引用、引用不可用不做假跳转、角色与模型门禁。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import type { ResearchMindMapDocument } from '@/lib/research/types'
 import type { MindMapCreateResult } from '@/lib/hooks/use-research-jobs'
@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   mindMapCreate: true,
   canExecute: true,
   modelExternal: true,
+  modelId: 'm1',
   isAdminReadonly: false,
   scope: { mode: 'selected', sourceIds: ['src_1'], noteIds: [], singleSourceId: null } as {
     mode: 'all' | 'selected' | 'single'
@@ -29,7 +30,9 @@ const state = vi.hoisted(() => ({
   ] as Array<Record<string, unknown>>,
   jobs: [] as Array<Record<string, unknown>>,
   history: [] as Array<Record<string, unknown>>,
+  historyLoading: false,
   document: null as ResearchMindMapDocument | null,
+  detailError: null as unknown,
   createMindMap: vi.fn(
     async (_input: {
       sourceIds: readonly string[]
@@ -43,6 +46,8 @@ const state = vi.hoisted(() => ({
     },
   ),
   cancel: vi.fn(),
+  actionError: null as string | null,
+  refreshActivity: vi.fn(),
   refetch: vi.fn(),
   setMode: vi.fn(),
   toggleSource: vi.fn(),
@@ -97,6 +102,8 @@ vi.mock('../ResearchJobsProvider', () => ({
     jobs: state.jobs,
     createMindMap: state.createMindMap,
     cancel: state.cancel,
+    actionError: state.actionError,
+    refreshActivity: state.refreshActivity,
   }),
 }))
 
@@ -108,12 +115,12 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
     mindMapRead: state.mindMapRead,
     mindMapCreate: state.mindMapCreate,
     canExecute: state.canExecute,
-    confirmedModelId: state.canExecute ? 'm1' : null,
+    confirmedModelId: state.canExecute ? state.modelId : null,
     confirmedModelIsExternal: state.modelExternal,
     blockedReason: state.canExecute ? 'none' : 'no-model',
     localModelUnavailableMessage: null,
     runGuarded: async <T,>(operation: (modelId: string) => Promise<T>) =>
-      state.canExecute ? operation('m1') : undefined,
+      state.canExecute ? operation(state.modelId) : undefined,
     }),
   }
 })
@@ -121,7 +128,7 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
 vi.mock('@/lib/hooks/use-research-mind-maps', () => ({
   useResearchMindMaps: () => ({
     data: { pages: [{ items: state.history, next_cursor: null }] },
-    isLoading: false,
+    isLoading: state.historyLoading,
     isError: false,
     hasNextPage: false,
     isFetchingNextPage: false,
@@ -132,8 +139,8 @@ vi.mock('@/lib/hooks/use-research-mind-maps', () => ({
     data: state.document,
     isLoading: false,
     isFetching: false,
-    isError: false,
-    error: null,
+    isError: state.detailError !== null,
+    error: state.detailError,
     refetch: state.refetch,
   }),
 }))
@@ -259,6 +266,7 @@ beforeEach(() => {
   state.mindMapCreate = true
   state.canExecute = true
   state.modelExternal = true
+  state.modelId = 'm1'
   state.isAdminReadonly = false
   state.scope = { mode: 'selected', sourceIds: ['src_1'], noteIds: [], singleSourceId: null }
   state.sources = [
@@ -268,6 +276,9 @@ beforeEach(() => {
   state.jobs = []
   state.history = []
   state.document = null
+  state.historyLoading = false
+  state.detailError = null
+  state.actionError = null
   state.createMindMap.mockResolvedValue({ ok: true, jobId: 'job_new' })
   state.refetch.mockResolvedValue(undefined)
 })
@@ -366,6 +377,55 @@ describe('MindMapPanel creation', () => {
     expect(state.createMindMap.mock.calls[1][0].idempotencyKey).toBe(first)
   })
 
+  it('changes the idempotency key and sends the new model after a model switch', async () => {
+    state.createMindMap.mockResolvedValueOnce({
+      ok: false,
+      code: 'mind_map_budget_invalid',
+      message: 'budget',
+    })
+    const { rerender } = render(
+      <MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />,
+    )
+    fireEvent.click(screen.getByTestId('rdlens-mind-map-create'))
+    await screen.findByTestId('rdlens-mind-map-create-error')
+    const first = state.createMindMap.mock.calls[0][0]
+    expect(first.modelId).toBe('m1')
+
+    state.modelId = 'm2'
+    rerender(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('rdlens-mind-map-create'))
+    await waitFor(() => expect(state.createMindMap).toHaveBeenCalledTimes(2))
+    const second = state.createMindMap.mock.calls[1][0]
+    expect(second.modelId).toBe('m2')
+    expect(second.idempotencyKey).not.toBe(first.idempotencyKey)
+  })
+
+  it('exits generating when the accepted job never becomes visible', async () => {
+    vi.useFakeTimers()
+    try {
+      render(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('rdlens-mind-map-create'))
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('rdlens-mind-map-generating')).toBeDefined()
+
+      act(() => {
+        vi.advanceTimersByTime(30_001)
+      })
+      expect(screen.getByTestId('rdlens-mind-map-created-missing')).toBeDefined()
+      fireEvent.click(screen.getByText('research.retry'))
+      expect(state.refreshActivity).toHaveBeenCalled()
+      act(() => {
+        vi.advanceTimersByTime(30_001)
+      })
+      fireEvent.click(screen.getByTestId('rdlens-mind-map-created-missing-cancel'))
+      expect(screen.queryByTestId('rdlens-mind-map-generating')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not treat a cancelled consent as accepted', async () => {
     state.canExecute = false
     render(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
@@ -412,9 +472,89 @@ describe('MindMapPanel read', () => {
       'research.mindMapWorkspace.create.partialCoverage',
     )
   })
+
+  it('renders unprocessed sources and reasons for a partial result', async () => {
+    state.jobs = [completedJob()]
+    state.document = document()
+    render(<MindMapPanel initialJobId="job_new" onOpenExactVersion={vi.fn()} />)
+    await screen.findByText('根节点标题')
+    const unprocessed = screen.getByTestId('rdlens-mind-map-unprocessed-sources')
+    expect(unprocessed.textContent).toContain('src_2')
+    expect(unprocessed.textContent).toContain(
+      'research.mindMapWorkspace.read.reasonOverBudget',
+    )
+  })
+
+  it('re-binds Ctrl+wheel zoom after the document arrives', async () => {
+    state.jobs = [completedJob()]
+    state.document = null
+    const { rerender } = render(
+      <MindMapPanel initialJobId="job_new" onOpenExactVersion={vi.fn()} />,
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    state.document = document()
+    rerender(<MindMapPanel initialJobId="job_new" onOpenExactVersion={vi.fn()} />)
+    await screen.findByText('根节点标题')
+
+    const tree = screen.getByRole('tree')
+    const canvas = screen.getByTestId('rdlens-mind-map-canvas')
+    expect(tree.getAttribute('style')).toContain('scale(1)')
+    fireEvent.wheel(canvas, { ctrlKey: true, deltaY: -100 })
+    expect(screen.getByRole('tree').getAttribute('style')).toContain('scale(1.1)')
+  })
+
+  it('falls back to readFailed for an unknown read error code', async () => {
+    state.jobs = [completedJob()]
+    state.detailError = Object.assign(new Error('boom'), { code: 'mind_map_weird' })
+    render(<MindMapPanel initialJobId="job_new" onOpenExactVersion={vi.fn()} />)
+    const error = await screen.findByTestId('rdlens-mind-map-read-error')
+    expect(error.textContent).toContain('research.mindMapWorkspace.read.readFailed')
+  })
+
+  it('shows the action error when cancelling a job fails', async () => {
+    state.jobs = [{ ...completedJob(), status: 'running' }]
+    state.actionError = 'cancel failed'
+    render(<MindMapPanel initialJobId="job_new" onOpenExactVersion={vi.fn()} />)
+    expect(screen.getByTestId('rdlens-mind-map-cancel-error').textContent).toContain(
+      'cancel failed',
+    )
+  })
 })
 
-describe('MindMapPanel restore', () => {
+describe('MindMapPanel history and restore', () => {
+  it('uses a history-specific loading message', () => {
+    state.historyLoading = true
+    render(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
+    expect(screen.getByTestId('rdlens-mind-map-history-loading').textContent).toContain(
+      'research.mindMapWorkspace.historyLoading',
+    )
+    expect(screen.queryByText('research.mindMapWorkspace.create.generating')).toBeNull()
+  })
+
+  it('shows unprocessed sources on a partial history item', () => {
+    state.history = [
+      {
+        job_id: 'job_old',
+        status: 'partial',
+        focus: '旧导图',
+        model_id: 'm1',
+        response_language: 'zh',
+        source_count: 2,
+        processed_sources: 1,
+        partial_sources: 0,
+        unprocessed_count: 1,
+        unprocessed: [{ source_id: 'src_2', reason_code: 'over_budget' }],
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    ]
+    render(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
+    const item = screen.getByTestId('rdlens-mind-map-history-unprocessed')
+    expect(item.textContent).toContain('src_2')
+    expect(item.textContent).toContain('research.mindMapWorkspace.read.reasonOverBudget')
+  })
+
   it('restores the original readable source selection from a failed job', () => {
     state.jobs = [failedJob()]
     state.scope = { mode: 'selected', sourceIds: ['src_2'], noteIds: [], singleSourceId: null }
@@ -424,5 +564,30 @@ describe('MindMapPanel restore', () => {
     expect(state.setMode).toHaveBeenCalledWith('selected')
     expect(state.removeSource).toHaveBeenCalledWith('src_2')
     expect(state.toggleSource).toHaveBeenCalledWith('src_1')
+  })
+
+  it('keeps a disabled restore button and explains dropped unreadable sources', () => {
+    state.jobs = [failedJob()]
+    state.scope = { mode: 'selected', sourceIds: ['src_2'], noteIds: [], singleSourceId: null }
+    state.sources = [
+      { source_id: 'src_2', document_id: 'doc_2', document_version: 'v1', status: 'ready' },
+    ]
+    render(<MindMapPanel initialJobId="job_new" onOpenExactVersion={vi.fn()} />)
+
+    expect(screen.getByTestId('rdlens-mind-map-restore-selection')).toHaveProperty(
+      'disabled',
+      true,
+    )
+    const dropped = screen.getByTestId('rdlens-mind-map-restore-dropped')
+    expect(dropped.textContent).toContain('src_1')
+    expect(dropped.textContent).toContain('research.mindMapWorkspace.read.reasonUnknown')
+  })
+
+  it('renders affected sources and reasons for a blocked job', () => {
+    state.jobs = [failedJob()]
+    render(<MindMapPanel initialJobId="job_new" onOpenExactVersion={vi.fn()} />)
+    const affected = screen.getByTestId('rdlens-mind-map-failed-sources')
+    expect(affected.textContent).toContain('src_1')
+    expect(affected.textContent).toContain('research.mindMapWorkspace.read.reasonUnknown')
   })
 })
