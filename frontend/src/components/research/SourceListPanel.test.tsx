@@ -44,7 +44,7 @@ function makeWrapper() {
   })
   const wrapper = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={queryClient}>
-      <ResearchWorkspaceProvider projectId="proj_1" role="owner">
+      <ResearchWorkspaceProvider projectId="proj_1" userId="u1" role="owner">
         <ResearchScopeProvider userId="u1" projectId="proj_1">
           {children}
         </ResearchScopeProvider>
