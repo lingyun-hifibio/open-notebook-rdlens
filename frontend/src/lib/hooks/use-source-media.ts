@@ -29,6 +29,8 @@ import {
   getSource,
   getSourceFile,
   getSourcePageImage,
+  getMindMapSourceDocument,
+  getMindMapSourcePageImage,
   isResearchMediaError,
   type SourceDocumentRef,
 } from '@/lib/research/api'
@@ -89,6 +91,10 @@ export interface UseSourceMediaResult {
   /** idle = 未打开；loading = 首次读取中；ready/error 为终态 */
   detailStatus: ReaderMediaStatus
   detailFailure: ReaderMediaFailure | null
+  /** 详情失败的服务端稳定码（#1482 精确版本读取用于区分「版本已退役」）。 */
+  detailFailureCode?: string | null
+  /** 详情失败的 HTTP 状态（同上；无则 null）。 */
+  detailFailureStatus?: number | null
   /** 手动重试（无自动循环）；仅 request 非 null 时有动作 */
   retryDetail: () => void
   versionState: TargetReaderVersionState
@@ -104,6 +110,11 @@ export interface UseSourceMediaResult {
   pageImage: ReaderPageImageState
   retryPageImage: () => void
   file: ReaderFileState
+  /**
+   * #1482：思维导图精确版本读取不提供原文件（避免回退到最新版）；
+   * 旧调用方未提供该字段时按可下载处理。
+   */
+  canDownload?: boolean
   /** blob + `<a download>`；失败只写 `file.failure`，不改正文 */
   openFile: () => void
 }
@@ -230,6 +241,7 @@ export function useSourceMedia(input: UseSourceMediaInput): UseSourceMediaResult
   const sourceId = request?.sourceId ?? null
   const requestRef = request?.documentRef ?? null
   const hasRequest = request !== null
+  const mindMapJobId = request?.mindMap?.jobId ?? null
 
   const {
     data: queriedDetail,
@@ -243,9 +255,22 @@ export function useSourceMedia(input: UseSourceMediaInput): UseSourceMediaResult
       sourceId ?? '',
       requestRef?.documentId ?? '',
       requestRef?.documentVersion ?? '',
+      ...(mindMapJobId === null ? [] : ['mind-map-detail', mindMapJobId]),
     ] as const,
     queryFn: () => {
       if (sourceId === null) throw new Error('source id is required')
+      if (mindMapJobId !== null) {
+        if (requestRef === null) {
+          // 精确版本是硬前提：缺版本不读取（绝不回退最新版）。
+          throw new Error('mind map reader requires a document reference')
+        }
+        return getMindMapSourceDocument(
+          projectId,
+          mindMapJobId,
+          sourceId,
+          requestRef,
+        )
+      }
       return requestRef === null
         ? getSource(projectId, sourceId)
         : getSource(projectId, sourceId, requestRef)
@@ -287,6 +312,8 @@ export function useSourceMedia(input: UseSourceMediaInput): UseSourceMediaResult
       : clientVersionMismatch
         ? 'source_unavailable'
         : null
+  const detailFailureCode = mediaFailureInput?.code ?? null
+  const detailFailureStatus = mediaFailureInput?.status ?? null
 
   const detailStatus: ReaderMediaStatus = request === null
     ? 'idle'
@@ -352,7 +379,15 @@ export function useSourceMedia(input: UseSourceMediaInput): UseSourceMediaResult
       revokePageImageObjectUrl()
       setPageImage({ status: 'loading', url: null, failure: null })
       try {
-        const blob = await getSourcePageImage(projectId, sourceId, targetPageIdx, ref)
+        const blob = mindMapJobId === null
+          ? await getSourcePageImage(projectId, sourceId, targetPageIdx, ref)
+          : await getMindMapSourcePageImage(
+              projectId,
+              mindMapJobId,
+              sourceId,
+              targetPageIdx,
+              ref,
+            )
         if (pageImageRequestRef.current !== requestId) return
         const url =
           typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : null
@@ -367,7 +402,7 @@ export function useSourceMedia(input: UseSourceMediaInput): UseSourceMediaResult
         })
       }
     },
-    [projectId, revokePageImageObjectUrl, sourceId],
+    [mindMapJobId, projectId, revokePageImageObjectUrl, sourceId],
   )
 
   // 页图自动请求：仅当前页（单页按需，不预取）；条件不满足 → idle 并回收旧地址。
@@ -435,7 +470,14 @@ export function useSourceMedia(input: UseSourceMediaInput): UseSourceMediaResult
   }, [detailDocumentId, detailDocumentVersion, sourceId])
 
   const openFile = useCallback((): void => {
-    if (detail === null || sourceId === null || fileLoadingRef.current) return
+    if (
+      mindMapJobId !== null ||
+      detail === null ||
+      sourceId === null ||
+      fileLoadingRef.current
+    ) {
+      return
+    }
     const ref = pairedDocumentRef(detail)
     if (ref === null) return
     fileLoadingRef.current = true
@@ -461,12 +503,14 @@ export function useSourceMedia(input: UseSourceMediaInput): UseSourceMediaResult
         fileLoadingRef.current = false
       }
     })()
-  }, [detail, projectId, sourceId, sourceType])
+  }, [detail, mindMapJobId, projectId, sourceId, sourceType])
 
   return {
     detail,
     detailStatus,
     detailFailure,
+    detailFailureCode,
+    detailFailureStatus,
     retryDetail,
     versionState,
     sourceType,
@@ -475,6 +519,7 @@ export function useSourceMedia(input: UseSourceMediaInput): UseSourceMediaResult
     pageImage,
     retryPageImage,
     file,
+    canDownload: mindMapJobId === null,
     openFile,
   }
 }

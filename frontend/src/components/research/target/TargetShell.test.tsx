@@ -45,6 +45,8 @@ const fixtureRows = vi.hoisted(() => ({
 }))
 
 const media = vi.hoisted(() => ({ wide: false }))
+// #1482：思维导图能力位（默认 false = 入口不渲染，既有用例布局不变）。
+const mindMapFixture = vi.hoisted(() => ({ read: false }))
 const conversationFixture = vi.hoisted(() => ({
   send: vi.fn(async () => true),
   openSession: vi.fn(),
@@ -277,7 +279,11 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
       canExecute: true,
       blockedReason: null,
       confirmedModelId: 'model_1',
+      confirmedModelIsExternal: true,
       localModelUnavailableMessage: null,
+      mindMapRead: mindMapFixture.read,
+      mindMapCreate: false,
+      mindMapNodeChat: false,
     }),
   }
 })
@@ -310,6 +316,26 @@ vi.mock('@/lib/hooks/use-research-topic-overview', () => ({
     isPending: false,
     reset: vi.fn(),
     mutateAsync: vi.fn(),
+  }),
+}))
+
+vi.mock('@/lib/hooks/use-research-mind-maps', () => ({
+  useResearchMindMaps: () => ({
+    data: { pages: [{ items: [], next_cursor: null }] },
+    isLoading: false,
+    isError: false,
+    hasNextPage: false,
+    isFetchingNextPage: false,
+    refetch: vi.fn(),
+    fetchNextPage: vi.fn(),
+  }),
+  useResearchMindMap: () => ({
+    data: null,
+    isLoading: false,
+    isFetching: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
   }),
 }))
 
@@ -983,6 +1009,7 @@ beforeEach(() => {
   cleanup()
   window.localStorage.clear()
   media.wide = false
+  mindMapFixture.read = false
   conversationFixture.sessions = sessionFixture()
   conversationFixture.flags.canExecute = true
   conversationFixture.flags.noActiveSession = false
@@ -2425,5 +2452,21 @@ describe('W3 #1191 目标壳编辑器 overlay 接线', () => {
         }
       ).revealNoteInCatalog.mock.calls.at(-1),
     ).toEqual(['note_w3'])
+  })
+})
+
+describe('#1482 思维导图入口电接线', () => {
+  it('capability 开时从次级操作进入中央视图并可返回，能力关时不渲染入口', () => {
+    const first = renderShell()
+    expect(screen.queryByTestId('rdlens-target-secondary-mind-map')).toBeNull()
+    first.unmount()
+
+    mindMapFixture.read = true
+    renderShell()
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-mind-map'))
+    expect(screen.getByTestId('rdlens-target-secondary-mindmap')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-mind-map-panel')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-back'))
+    expect(screen.getByTestId('rdlens-target-conversation')).toBeInTheDocument()
   })
 })

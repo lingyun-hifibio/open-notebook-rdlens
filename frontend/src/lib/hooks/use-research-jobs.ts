@@ -37,6 +37,7 @@ import { isAxiosError } from 'axios'
 import {
   cancelJob,
   createCompare,
+  createMindMap as createMindMapJob,
   getJob,
   listJobs,
   newIdempotencyKey,
@@ -69,6 +70,11 @@ const STORAGE_PREFIX = 'rdlens.research.jobs.'
 const LIST_FETCH_LIMIT = 100
 
 export type ResearchJobListStatus = 'loading' | 'ready' | 'error'
+
+/** #1482：思维导图创建结果（本地校验/网络/后端稳定码都不抛到 UI 外）。 */
+export type MindMapCreateResult =
+  | { ok: true; jobId: string }
+  | { ok: false; code: string | null; message: string }
 
 export function readStoredJobIds(projectId: string): string[] {
   try {
@@ -162,6 +168,18 @@ export interface UseResearchJobsResult {
     modelId: string,
     groupSize?: number,
   ) => ResearchJob | null
+  /**
+   * #1482：创建思维导图 Job。与 Compare 错误通道隔离（不写 `error`）；
+   * 成功后经 `registerJob` 纳入唯一 Job 列表/轮询。`idempotencyKey` 由调用方
+   * 在一次用户发起内冻结（consent 确认后复用同键）。
+   */
+  createMindMap: (input: {
+    sourceIds: readonly string[]
+    modelId: string
+    idempotencyKey: string
+    responseLanguage?: 'zh' | 'en'
+    focus?: string
+  }) => Promise<MindMapCreateResult>
   cancel: (jobId: string) => void
   /**
    * COV-09：把 all_selected 受理的 research_coverage Job 登记进本 hook 的
@@ -624,15 +642,19 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     setErrorCode(null)
     setActionError(null)
     const existing = jobs.find((j) => j.job_id === jobId)
-    if (!existing || !canCancelJob(existing.status)) {
+    if (existing && !canCancelJob(existing.status)) {
       // completed → cancel 为 409 语义；本地不静默
       const message = 'This job is already finished and cannot be cancelled'
       setError(message)
       setActionError(message)
       return
     }
-    // 乐观展示 cancelling；真实状态以下一轮 GET 为准
-    mergeJob({ ...existing, status: 'cancelling' })
+    // 乐观展示 cancelling；真实状态以下一轮 GET 为准。若 Job 尚未进入本地
+    // 列表（创建被受理但 30s 内未可见），仍按 jobId 直连 POST——不能只在
+    // 本地判断存在性，否则“取消生成”实际没有发出请求。
+    if (existing) {
+      mergeJob({ ...existing, status: 'cancelling' })
+    }
     cancelJob(projectId, jobId)
       .then(() => getJobSafe(jobId))
       .catch((err: Error) => {
@@ -656,6 +678,71 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
 
   // COV-09 兼容 alias：旧调用方（Chat all_selected、retryCoverage）不变
   const registerCoverageJob = registerJob
+
+  /**
+   * #1482：创建思维导图 Job（错误只回传给面板，不污染 Compare 通道）。
+   * 本地只做空集合防御；来源资格/外部模型/预算由后端在受理时点判定。
+   */
+  const createMindMap = useCallback(async ({
+    sourceIds,
+    modelId,
+    idempotencyKey,
+    responseLanguage,
+    focus,
+  }: {
+    sourceIds: readonly string[]
+    modelId: string
+    idempotencyKey: string
+    responseLanguage?: 'zh' | 'en'
+    focus?: string
+  }): Promise<MindMapCreateResult> => {
+    const ids = [...new Set(sourceIds.filter((id) => id.length > 0))]
+    if (ids.length === 0) {
+      return {
+        ok: false,
+        code: 'mind_map_no_eligible_sources',
+        message: 'Select at least one source before generating a mind map',
+      }
+    }
+    if (modelId.length === 0) {
+      return {
+        ok: false,
+        code: 'mind_map_model_unavailable',
+        message: 'Select a research model before generating a mind map',
+      }
+    }
+    try {
+      const created = await createMindMapJob(
+        projectId,
+        {
+          source_ids: ids,
+          model_id: modelId,
+          ...(responseLanguage !== undefined
+            ? { response_language: responseLanguage }
+            : {}),
+          ...(focus !== undefined && focus.trim().length > 0
+            ? { focus: focus.trim() }
+            : {}),
+        },
+        { idempotencyKey },
+      )
+      if (typeof created.job_id !== 'string' || created.job_id.length === 0) {
+        return {
+          ok: false,
+          code: 'mind_map_invalid_response',
+          message: 'The server did not return a mind map job id',
+        }
+      }
+      registerJob(created.job_id)
+      return { ok: true, jobId: created.job_id }
+    } catch (err) {
+      return {
+        ok: false,
+        code: extractResearchErrorCode(err),
+        message: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }, [projectId, registerJob])
 
   // COV-09：outcome_unknown 显式人工重试（§12.2）——新幂等键 + 确认计费
   // 风险；不得复用旧唯一键静默发送（复用 → 服务端 409）。
@@ -699,6 +786,7 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     ensureCoverageDetails,
     createCompare: createCompareJob,
     createCompareDeclaredScope,
+    createMindMap,
     cancel,
     registerCoverageJob,
     registerJob,

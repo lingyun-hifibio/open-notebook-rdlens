@@ -38,6 +38,7 @@ import { TargetRightPane } from './TargetRightPane'
 import { projectCompareDeclaredSelection } from '../ComparePanel'
 import { TargetSecondaryView } from './TargetSecondaryView'
 import { TargetTopicOverview } from './TargetTopicOverview'
+import { MindMapPanel } from './MindMapPanel'
 import { TargetReaderFocus } from './TargetReaderFocus'
 import { TargetEditorFocus } from './TargetEditorFocus'
 import {
@@ -228,7 +229,8 @@ function TargetShellBody({
   onRevealHandled: () => void
 }) {
   const { t } = useTranslation()
-  const { projectId, isAdminReadonly } = useResearchWorkspace()
+  const { projectId, isAdminReadonly, userId, authGeneration, role } =
+    useResearchWorkspace()
   const host = useResearchHostOptional()
   // W3 #1191：目标壳 Notes 编排 context（目录/能力/删除/启用/编辑器 overlay）。
   const notesWorkspace = useTargetNotesWorkspace()
@@ -242,7 +244,8 @@ function TargetShellBody({
   const jobsController = useResearchJobsController()
   const scopeApi = useResearchScope()
   const sourcesQuery = useResearchSources(projectId)
-  const { runGuarded, confirmedModelIsExternal } = useResearchGlobalModel()
+  const { runGuarded, confirmedModelIsExternal, mindMapRead } =
+    useResearchGlobalModel()
   const viewportWidth = useViewportWidth()
   const isWideViewport = useMediaQuery(`(min-width: ${TARGET_THREE_COLUMN_VIEWPORT}px)`)
   // 断点判定走媒体查询（响应式/测试可注入）；中央列宽度用真实视口宽度推导
@@ -258,6 +261,12 @@ function TargetShellBody({
    *  该预览再进 reader 时作为 `initial_page_idx`（不再 `void pageIdx`）。 */
   const [sourcePreviewInitialPage, setSourcePreviewInitialPage] = useState<number | null>(null)
   const [centerView, setCenterView] = useState<TargetCenterView>('conversation')
+  /**
+   * #1482：进入思维导图时预选的历史 job_id；null = 空态/历史列表。
+   * 项目/身份切换时清空（面板自身也按身份 key 重新挂载）。
+   */
+  const [mindMapJobId, setMindMapJobId] = useState<string | null>(null)
+  const mindMapIdentity = `${projectId}:${role}:${userId ?? ''}:${authGeneration ?? 0}`
   // #1429：「搜索历史」由只读历史存档承担，不再以独立「证据搜索」入口新建搜索。
   // 入口只在 `/models` 严格上报 `capabilities.search_history === true` 时显示。
   const [searchHistoryOpen, setSearchHistoryOpen] = useState(false)
@@ -585,6 +594,25 @@ function TargetShellBody({
     setReaderRequest(null)
   }, [])
 
+  // #1482：项目/身份切换 → 清空思维导图选中项并离开该视图（缓存不可跨身份）。
+  useEffect(() => {
+    setMindMapJobId(null)
+    setCenterView((current) => (current === 'mindmap' ? 'conversation' : current))
+  }, [mindMapIdentity])
+
+  /**
+   * #1482：打开思维导图中央视图。`job_id=null` 时打开历史/空态；能力未开
+   * 时入口不渲染，这里再 fail-closed 一次。
+   */
+  const openMindMap = useCallback(
+    (jobId: string | null) => {
+      if (!mindMapRead) return
+      setMindMapJobId(jobId)
+      setCenterView('mindmap')
+    },
+    [mindMapRead],
+  )
+
   /** 引用预览「打开原文」：citation 入口（成对版本 + durable messageId）。 */
   const openCitationOriginal = useCallback(
     (source: ResearchSource) => {
@@ -848,6 +876,8 @@ function TargetShellBody({
               onOpenRightPane={openPane}
               onOpenCompare={() => setCenterView('compare')}
               compareAvailable={secondaryAvailable}
+              onOpenMindMap={() => openMindMap(null)}
+              mindMapAvailable={mindMapRead}
               secondaryBlockedReason={scopeBlockedText}
               compactScopeChip={composerScopeLabel}
               selectionChip={selectionChip}
@@ -877,9 +907,24 @@ function TargetShellBody({
             />
           </div>
 
-          {centerView !== 'conversation' && (
+          {centerView === 'mindmap' && (
             <TargetSecondaryView
-              view={centerView}
+              view="mindmap"
+              onBack={() => setCenterView('conversation')}
+              mindMapPanel={
+                <MindMapPanel
+                  // 身份切换重新挂载：不把上一身份的只读缓存带进新面板。
+                  key={mindMapIdentity}
+                  initialJobId={mindMapJobId}
+                  onOpenExactVersion={startReader}
+                />
+              }
+            />
+          )}
+
+          {centerView === 'compare' && (
+            <TargetSecondaryView
+              view="compare"
               onBack={() => setCenterView('conversation')}
               scopeBlockedText={scopeBlockedText}
               compare={{
@@ -960,6 +1005,8 @@ function TargetShellBody({
             readerReady={readerReady}
             onOpenCitationOriginal={openCitationOriginal}
             onOpenSourceOriginal={openSourceOriginal}
+            mindMapReadable={mindMapRead}
+            onOpenMindMap={openMindMap}
           />
         )}
       </div>

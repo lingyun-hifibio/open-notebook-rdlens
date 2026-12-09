@@ -13,7 +13,7 @@ export type TargetRightPaneKind =
   | 'tasks'
 
 /** UI-07 中央列：默认对话；次级操作打开既有面板作为中央次级视图。 */
-export type TargetCenterView = 'conversation' | 'compare'
+export type TargetCenterView = 'conversation' | 'compare' | 'mindmap'
 
 /**
  * 引用预览数据（UI-13）：点击回答内引用 → 右栏预览（来源、定位、摘录）。

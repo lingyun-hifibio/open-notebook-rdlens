@@ -51,6 +51,10 @@ import type {
   ResearchExecutionPreferences,
   ResearchJob,
   ResearchLongReportResponse,
+  ResearchMindMapCreateRequest,
+  ResearchMindMapCreateResponse,
+  ResearchMindMapDocument,
+  ResearchMindMapSummary,
   ResearchModelsResponse,
   ResearchSearchOutcome,
   ResearchSearchRecordDetail,
@@ -1005,6 +1009,128 @@ export async function getJob(projectId: string, jobId: string): Promise<Research
     researchPath(projectId, 'jobs', jobId),
   )
   return response.data
+}
+
+// ── #1482 思维导图（后端 PR1 只读/生成 API） ──
+
+/**
+ * 创建思维导图 Job（202）。
+ *
+ * - 幂等键由调用方在**一次用户发起**内保持稳定（重试/consent 确认复用同键），
+ *   新的生成必须换新键；
+ * - 请求体只含已解析的 `source_ids`、模型与可选 focus/语言；服务端在受理
+ *   时点解析版本/资格，前端不自行补来源；
+ * - 响应缺 `job_id` 按非法处理（不进入“已受理”状态）。
+ */
+export async function createMindMap(
+  projectId: string,
+  body: ResearchMindMapCreateRequest,
+  options: { idempotencyKey: string; signal?: AbortSignal },
+): Promise<ResearchMindMapCreateResponse> {
+  const response = await apiClient.post<ResearchMindMapCreateResponse>(
+    researchPath(projectId, 'mind-maps', 'jobs'),
+    body,
+    {
+      headers: {
+        'X-Research-Contract': 'v1',
+        'Idempotency-Key': options.idempotencyKey,
+      },
+      ...(options.signal ? { signal: options.signal } : {}),
+    },
+  )
+  return response.data
+}
+
+/** 历史导图列表（只含已完成/部分完成 Artifact；keyset 游标）。 */
+export async function listMindMaps(
+  projectId: string,
+  params: { cursor?: string; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<ResearchPage<ResearchMindMapSummary>> {
+  const response = await apiClient.get<ResearchPage<ResearchMindMapSummary>>(
+    researchPath(projectId, 'mind-maps'),
+    { params, ...(signal ? { signal } : {}) },
+  )
+  return response.data
+}
+
+/** 单份导图文档（只读；完成后不可变）。 */
+export async function getMindMap(
+  projectId: string,
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<ResearchMindMapDocument> {
+  const response = await apiClient.get<ResearchMindMapDocument>(
+    researchPath(projectId, 'mind-maps', jobId),
+    signal ? { signal } : {},
+  )
+  return response.data
+}
+
+/**
+ * 精确版本的导图来源详情（页面用）。
+ *
+ * 必须成对携带 `doc_id`/`doc_version`；服务端按**当时引用的版本**读取，
+ * 版本退役/不一致 → 410 `mind_map_version_unavailable`，**不回退最新版**。
+ */
+export async function getMindMapSourceDocument(
+  projectId: string,
+  jobId: string,
+  sourceId: string,
+  ref: SourceDocumentRef,
+  signal?: AbortSignal,
+): Promise<ResearchSourceDetail> {
+  const response = await apiClient.get<ResearchSourceDetail>(
+    researchPath(
+      projectId,
+      'mind-maps',
+      jobId,
+      'sources',
+      encodeURIComponent(sourceId),
+      'document',
+    ),
+    {
+      params: {
+        doc_id: ref.documentId,
+        doc_version: ref.documentVersion,
+      },
+      ...(signal ? { signal } : {}),
+    },
+  )
+  return response.data
+}
+
+/** 精确版本的导图来源页图（blob；错误归一化为 `ResearchMediaError`）。 */
+export async function getMindMapSourcePageImage(
+  projectId: string,
+  jobId: string,
+  sourceId: string,
+  pageIdx: number,
+  ref: SourceDocumentRef,
+): Promise<Blob> {
+  try {
+    const response = await apiClient.get<Blob>(
+      researchPath(
+        projectId,
+        'mind-maps',
+        jobId,
+        'sources',
+        encodeURIComponent(sourceId),
+        'pages',
+        String(pageIdx),
+      ),
+      {
+        params: {
+          doc_id: ref.documentId,
+          doc_version: ref.documentVersion,
+        },
+        responseType: 'blob',
+      },
+    )
+    return response.data
+  } catch (error) {
+    throw await toResearchMediaError(error)
+  }
 }
 
 /**

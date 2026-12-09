@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { UseSourceMediaResult } from '@/lib/hooks/use-source-media'
 import type { ResearchChunk, ResearchSourceDetail } from '@/lib/types/research'
-import { sourceReaderRequest } from './target-reader-state'
+import { mindMapReaderRequest, sourceReaderRequest } from './target-reader-state'
 import { TargetReaderBody } from './TargetReaderBody'
 
 // W2 #1077：宽屏阅读器正文列（UI 规格 v1 §5.7；合并计划 §2.4/§2.5/§2.9/
@@ -76,6 +76,14 @@ function makeMedia(overrides: Partial<UseSourceMediaResult> = {}): UseSourceMedi
 }
 
 const request = sourceReaderRequest({ sourceId: 'src_1' })
+const mindMapRequest = mindMapReaderRequest({
+  jobId: 'job_1',
+  sourceId: 'src_1',
+  documentId: 'doc_1',
+  documentVersion: 'v1',
+  pageIdx: 0,
+})
+if (mindMapRequest === null) throw new Error('mind map reader request must be constructible')
 
 function renderBody(options: {
   media?: UseSourceMediaResult
@@ -182,6 +190,49 @@ describe('TargetReaderBody 状态优先级（§2.9）', () => {
     expect(download).toBeDisabled()
     fireEvent.click(download)
     expect(onOpenFile).not.toHaveBeenCalled()
+  })
+
+  it('#1482 导图精确版本已退役：明确说明，不回退最新版、不显示正文', () => {
+    renderBody({
+      request: mindMapRequest,
+      media: makeMedia({
+        detail: null,
+        detailStatus: 'error',
+        detailFailure: 'source_unavailable',
+        detailFailureCode: 'mind_map_version_unavailable',
+        detailFailureStatus: 410,
+        sourceType: null,
+        pages: [],
+      }),
+    })
+    expect(screen.getByTestId('rdlens-target-reader-version-unavailable')).toHaveTextContent(
+      'research.mindMapWorkspace.reader.versionUnavailable',
+    )
+    expect(screen.queryByTestId('rdlens-target-reader-restricted')).toBeNull()
+    expect(screen.queryAllByTestId('rdlens-target-reader-chunk')).toHaveLength(0)
+    expect(screen.queryByTestId('rdlens-target-reader-retry')).toBeNull()
+  })
+
+  it('#1482 导图来源撤权：只显示来源不可用，不显示正文/受限下载', () => {
+    renderBody({
+      request: mindMapRequest,
+      media: makeMedia({
+        detail: null,
+        detailStatus: 'error',
+        detailFailure: 'forbidden',
+        detailFailureCode: 'forbidden',
+        detailFailureStatus: 403,
+        restricted: true,
+        sourceType: null,
+        pages: [],
+      }),
+    })
+    expect(
+      screen.getByTestId('rdlens-target-reader-mind-map-source-unavailable'),
+    ).toHaveTextContent('research.mindMapWorkspace.reader.sourceUnavailable')
+    expect(screen.queryByTestId('rdlens-target-reader-version-unavailable')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-reader-restricted')).toBeNull()
+    expect(screen.queryAllByTestId('rdlens-target-reader-chunk')).toHaveLength(0)
   })
 
   it('页图子请求 410：清空正文/页图，只显示受限说明（NORMATIVE 14）', () => {

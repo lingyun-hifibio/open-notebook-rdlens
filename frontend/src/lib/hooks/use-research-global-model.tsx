@@ -64,6 +64,7 @@ import {
   coverageAllSelectedFrom,
   localModelCapabilityFrom,
 } from '@/lib/research/types'
+import { readMindMapCapabilities } from '@/lib/research/mind-map'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 
 export type ResearchModelAvailability = 'available' | 'unavailable' | 'none'
@@ -120,6 +121,13 @@ export interface UseResearchGlobalModelResult {
    * 两次请求间的能力竞态。
    */
   coverageAllSelected: boolean
+  /**
+   * #1482：思维导图能力位（与模型目录同一次 GET models 返回，不新增请求）。
+   * 均严格 `=== true`；缺失/非法/旧后端一律 false（fail-closed）。
+   */
+  mindMapRead: boolean
+  mindMapCreate: boolean
+  mindMapNodeChat: boolean
   /** confirmed 模型条目；unavailable（目录中消失）时为 null */
   confirmedModel: ResearchModelOption | null
   confirmedModelIsExternal: boolean
@@ -297,6 +305,10 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
   // 一处（mode == shared），前端不复制；缺失/畸形 → null（旧后端零回归）。
   const localModelCapability = useMemo(
     () => localModelCapabilityFrom(modelsQuery.data?.capabilities),
+    [modelsQuery.data],
+  )
+  const mindMapCapabilities = useMemo(
+    () => readMindMapCapabilities(modelsQuery.data?.capabilities),
     [modelsQuery.data],
   )
   const localModelUnavailable = localModelCapability?.available === false
@@ -727,6 +739,9 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
     dismissSaveModelError: () => setSaveModelError(null),
     models,
     coverageAllSelected,
+    mindMapRead: mindMapCapabilities.read,
+    mindMapCreate: mindMapCapabilities.create,
+    mindMapNodeChat: mindMapCapabilities.nodeChat,
     confirmedModel,
     confirmedModelIsExternal,
     confirmedModelAvailability,
@@ -766,6 +781,7 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
     isSavingModel,
     isAdminReadonly,
     localModelUnavailableMessage,
+    mindMapCapabilities,
     models,
     needsConsent,
     pendingScopeLabel,

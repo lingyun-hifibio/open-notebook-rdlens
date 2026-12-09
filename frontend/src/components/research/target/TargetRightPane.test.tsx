@@ -6,7 +6,7 @@
  * `TargetOutcomesPane.test.tsx` 与 `TargetNotesWorkspace.test.tsx` 覆盖。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 
 import type {
   NoteCapabilities,
@@ -192,5 +192,72 @@ describe('TargetRightPane outcomes 面板替换（#1191 W3-G1）', () => {
     renderPane('tasks')
     expect(screen.getByTestId('rdlens-target-tasks-panel')).toBeInTheDocument()
     expect(screen.getByTestId('rdlens-target-pane-empty')).toBeInTheDocument()
+  })
+})
+
+describe('#1482 任务历史导图入口', () => {
+  const mindMapJob = {
+    job_id: 'job_mind',
+    job_type: 'mind_map',
+    project_id: 'proj_1',
+    status: 'completed',
+    model_id: 'm1',
+    created_at: '2026-12-09T00:00:00Z',
+    updated_at: '2026-12-09T00:00:00Z',
+  } as unknown as import('@/lib/research/types').ResearchJob
+
+  it('mind_map_read 可用时打开对应 job', () => {
+    const onOpen = vi.fn()
+    render(
+      <TargetNotesWorkspaceContext.Provider value={fakeWorkspace()}>
+        <TargetRightPane
+          kind="tasks"
+          onClose={vi.fn()}
+          citationPreview={null}
+          sourceId={null}
+          sessions={null}
+          activeRef={null}
+          onOpenSession={vi.fn()}
+          onNewSession={vi.fn()}
+          onAskThisSource={vi.fn()}
+          jobs={[mindMapJob]}
+          canPinSingleSource={false}
+          readerReady={false}
+          onOpenCitationOriginal={vi.fn()}
+          onOpenSourceOriginal={vi.fn()}
+          mindMapReadable
+          onOpenMindMap={onOpen}
+        />
+      </TargetNotesWorkspaceContext.Provider>,
+    )
+    expect(screen.getByTestId('rdlens-target-task-item').textContent).toContain(
+      'research.mindMapWorkspace.title',
+    )
+    fireEvent.click(screen.getByTestId('rdlens-target-task-open-mind-map'))
+    expect(onOpen).toHaveBeenCalledWith('job_mind')
+  })
+
+  it('能力关闭时 task 行保持只读', () => {
+    render(
+      <TargetNotesWorkspaceContext.Provider value={fakeWorkspace()}>
+        <TargetRightPane
+          kind="tasks"
+          onClose={vi.fn()}
+          citationPreview={null}
+          sourceId={null}
+          sessions={null}
+          activeRef={null}
+          onOpenSession={vi.fn()}
+          onNewSession={vi.fn()}
+          onAskThisSource={vi.fn()}
+          jobs={[mindMapJob]}
+          canPinSingleSource={false}
+          readerReady={false}
+          onOpenCitationOriginal={vi.fn()}
+          onOpenSourceOriginal={vi.fn()}
+        />
+      </TargetNotesWorkspaceContext.Provider>,
+    )
+    expect(screen.queryByTestId('rdlens-target-task-open-mind-map')).toBeNull()
   })
 })

@@ -14,6 +14,7 @@ import type { ResearchChunk } from '@/lib/types/research'
 import {
   citationReaderRequest,
   locateReaderPages,
+  mindMapReaderRequest,
   readerPageNeighbor,
   resolveReaderInitialPage,
   resolveReaderVersionState,
@@ -241,5 +242,41 @@ describe('readerPageNeighbor（§2.4/§2.10-7：只在可定位页集合内移�
     expect(readerPageNeighbor(pages, 3, -1)).toBe(2)
     expect(readerPageNeighbor(pages, 3, 1)).toBe(5)
     expect(readerPageNeighbor([], 0, 1)).toBeNull()
+  })
+})
+
+describe('#1482 mindMapReaderRequest（精确版本硬前提）', () => {
+  it('成对版本非空 → citation 入口 + documentRef + mindMap job 身份', () => {
+    expect(
+      mindMapReaderRequest({
+        jobId: 'job_1',
+        sourceId: 'src_1',
+        documentId: 'doc_1',
+        documentVersion: 'v3',
+        pageIdx: 4,
+      }),
+    ).toEqual({
+      origin: 'citation',
+      sourceId: 'src_1',
+      citation: null,
+      messageId: null,
+      documentRef: { documentId: 'doc_1', documentVersion: 'v3' },
+      initialPageIdx: 4,
+      mindMap: { jobId: 'job_1' },
+    })
+  })
+
+  it('缺 job/来源/任一半版本 → null（绝不回退最新版）', () => {
+    const base = {
+      jobId: 'job_1',
+      sourceId: 'src_1',
+      documentId: 'doc_1',
+      documentVersion: 'v3',
+      pageIdx: 4,
+    }
+    expect(mindMapReaderRequest({ ...base, jobId: '' })).toBeNull()
+    expect(mindMapReaderRequest({ ...base, sourceId: '' })).toBeNull()
+    expect(mindMapReaderRequest({ ...base, documentId: null })).toBeNull()
+    expect(mindMapReaderRequest({ ...base, documentVersion: '' })).toBeNull()
   })
 })

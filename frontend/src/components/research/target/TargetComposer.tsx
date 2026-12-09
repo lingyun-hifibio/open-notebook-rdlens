@@ -1,7 +1,14 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, ChevronDown, GitCompareArrows, Telescope } from 'lucide-react'
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  GitCompareArrows,
+  Telescope,
+  Workflow,
+} from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
@@ -53,6 +60,8 @@ export function TargetComposer({
   onSend,
   onOpenCompare,
   compareAvailable,
+  onOpenMindMap,
+  mindMapAvailable = false,
   secondaryBlockedReason,
   compactScopeChip,
   onCompactScopeChipActivate,
@@ -79,6 +88,9 @@ export function TargetComposer({
   onSend: (text: string) => Promise<boolean>
   onOpenCompare: () => void
   compareAvailable: boolean
+  /** #1482：思维导图入口（`capabilities.mind_map_read === true` 时渲染）。 */
+  onOpenMindMap?: () => void
+  mindMapAvailable?: boolean
   /** 空 selected 时次级操作的阻断原因（与 composer 同源，F4） */
   secondaryBlockedReason: string | null
   /** §3.3 compact + 右栏打开时的当前范围紧凑标签 */
@@ -345,6 +357,19 @@ export function TargetComposer({
           <GitCompareArrows aria-hidden="true" className="h-3.5 w-3.5" />
           {t('research.target.secondary.compare')}
         </Button>
+        {mindMapAvailable && onOpenMindMap !== undefined ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-8 gap-1 px-2 text-xs"
+            onClick={onOpenMindMap}
+            data-testid="rdlens-target-secondary-mind-map"
+          >
+            <Workflow aria-hidden="true" className="h-3.5 w-3.5" />
+            {t('research.target.secondary.mindMap')}
+          </Button>
+        ) : null}
         {/* P6 前深入研究没有真实执行：只显示不可用原因，不建假任务、不弹确认。 */}
         <Button
           type="button"

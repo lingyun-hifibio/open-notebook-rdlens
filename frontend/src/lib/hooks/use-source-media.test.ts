@@ -741,3 +741,70 @@ describe('useSourceMedia — 原文件下载（blob + <a download>）', () => {
     expect(resolveDetail).not.toBeNull()
   })
 })
+
+describe('#1482 mind-map 阅读器数据源', () => {
+  const JOB = 'job_1'
+  const MIND_BASE = `/v1/research/projects/${PROJECT}/mind-maps/${JOB}/sources/${SOURCE_ID}`
+  const MIND_DETAIL = `${MIND_BASE}/document`
+
+  function mindMapRequest(): TargetReaderOpenRequest {
+    return {
+      origin: 'citation',
+      sourceId: SOURCE_ID,
+      citation: null,
+      messageId: null,
+      documentRef: { ...DOC_REF },
+      initialPageIdx: 4,
+      mindMap: { jobId: JOB },
+    }
+  }
+
+  it('详情与页图走 mind-map 精确来源端点（带成对版本，不读取最新版）', async () => {
+    responder = (config) => {
+      if (config.url?.endsWith('/pages/4')) {
+        return {
+          status: 200,
+          data: new Blob(['img'], { type: 'image/png' }),
+          headers: { 'content-type': 'image/png' },
+        }
+      }
+      return {
+        status: 200,
+        data: makeDetail({
+          markdown_chunks: [{ chunk_id: 'c4', page_idx: 4, markdown: 'page four' }],
+        }),
+      }
+    }
+    const { result } = renderHook(
+      () => useSourceMedia(inputOf(mindMapRequest(), { pageIdx: 4, wantPageImage: true })),
+      { wrapper },
+    )
+    await waitFor(() => expect(result.current.detailStatus).toBe('ready'))
+    await waitFor(() => expect(result.current.pageImage.status).toBe('ready'))
+
+    expect(callsTo(DETAIL_URL)).toHaveLength(0)
+    const detailCalls = callsTo(MIND_DETAIL)
+    expect(detailCalls).toHaveLength(1)
+    expect(detailCalls[0].params).toEqual({
+      doc_id: 'doc_1',
+      doc_version: 'v3',
+    })
+    const pageCalls = calls.filter((call) => call.url === `${MIND_BASE}/pages/4`)
+    expect(pageCalls).toHaveLength(1)
+    expect(pageCalls[0].params).toEqual({ doc_id: 'doc_1', doc_version: 'v3' })
+  })
+
+  it('mind-map 详情 404 → unavailable 失败分类，不回落 sources 端点', async () => {
+    responder = () => ({
+      status: 404,
+      data: { detail: { code: 'mind_map_not_found', message: 'gone' } },
+    })
+    const { result } = renderHook(
+      () => useSourceMedia(inputOf(mindMapRequest())),
+      { wrapper },
+    )
+    await waitFor(() => expect(result.current.detailStatus).toBe('error'))
+    expect(result.current.detailFailure).toBe('unavailable')
+    expect(callsTo(DETAIL_URL)).toHaveLength(0)
+  })
+})

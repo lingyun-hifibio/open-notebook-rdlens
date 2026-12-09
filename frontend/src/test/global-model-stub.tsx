@@ -49,6 +49,10 @@ interface StubOverrides {
   saveModelError?: string | null
   needsConsent?: boolean
   isConsentPromptOpen?: boolean
+  /** #1482：思维导图能力位（默认 false，fail-closed）。 */
+  mindMapRead?: boolean
+  mindMapCreate?: boolean
+  mindMapNodeChat?: boolean
   consentError?: string | null
   consentResponse?: ResearchEgressConsentResponse | null
   /** RWV2-11：派发登记的 Scope 摘要（弹窗展示用） */
@@ -175,6 +179,10 @@ export function useResearchGlobalModel(): UseResearchGlobalModelResult {
     models,
     // #358：能力协商字段（stub 默认 false，与 fail-closed 一致；用例可覆盖）
     coverageAllSelected: overrides.coverageAllSelected ?? false,
+    // #1482：思维导图能力位（默认 false；用例可覆盖）
+    mindMapRead: overrides.mindMapRead ?? false,
+    mindMapCreate: overrides.mindMapCreate ?? false,
+    mindMapNodeChat: overrides.mindMapNodeChat ?? false,
     confirmedModel,
     confirmedModelIsExternal: confirmedModel?.data_egress === true,
     confirmedModelAvailability,

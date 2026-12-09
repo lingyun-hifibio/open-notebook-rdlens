@@ -71,6 +71,8 @@ export function TargetRightPane({
   readerReady,
   onOpenCitationOriginal,
   onOpenSourceOriginal,
+  mindMapReadable = false,
+  onOpenMindMap,
 }: {
   kind: TargetRightPaneKind
   onClose: () => void
@@ -90,6 +92,10 @@ export function TargetRightPane({
   onOpenCitationOriginal: (source: ResearchSource) => void
   /** W2 #1077：资料预览「打开原文」（按最新版读取） */
   onOpenSourceOriginal: (source: ResearchSource) => void
+  /** #1482：`capabilities.mind_map_read === true` 时才提供导图入口。 */
+  mindMapReadable?: boolean
+  /** #1482：打开思维导图中央视图（任务历史行）。 */
+  onOpenMindMap?: (jobId: string) => void
 }) {
   const { t, language } = useTranslation()
   const { projectId } = useResearchWorkspace()
@@ -205,7 +211,14 @@ export function TargetRightPane({
         {/* #1191 W3-G1：成果目录接入 d2-v1 W3 目录（编排/状态机由常驻
             `TargetNotesWorkspaceProvider` 持有，右栏只渲染目录与入口）。 */}
         {kind === 'outcomes' && <TargetOutcomesPane />}
-        {kind === 'tasks' && <TaskHistory jobs={jobs} locale={language} />}
+        {kind === 'tasks' && (
+          <TaskHistory
+            jobs={jobs}
+            locale={language}
+            mindMapReadable={mindMapReadable}
+            onOpenMindMap={onOpenMindMap}
+          />
+        )}
       </div>
     </aside>
   )
@@ -606,9 +619,13 @@ function ConversationHistory({
 function TaskHistory({
   jobs,
   locale,
+  mindMapReadable,
+  onOpenMindMap,
 }: {
   jobs: readonly ResearchJob[]
   locale: string
+  mindMapReadable: boolean
+  onOpenMindMap?: (jobId: string) => void
 }) {
   const { t } = useTranslation()
   return (
@@ -639,9 +656,23 @@ function TaskHistory({
                 </p>
                 <p className="text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
                   {status}
+                  {job.job_type === 'mind_map' && ` · ${t('research.mindMapWorkspace.title')}`}
                   {created !== null && ` · ${t('research.target.rightPane.taskCreated')}: ${created}`}
                   {job.model_id !== null && ` · ${t('research.target.rightPane.taskModel')}: ${job.model_id}`}
                 </p>
+                {mindMapReadable &&
+                job.job_type === 'mind_map' &&
+                onOpenMindMap !== undefined ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="rdlens-target-task-open-mind-map"
+                    onClick={() => onOpenMindMap(job.job_id)}
+                  >
+                    {t('research.target.rightPane.openMindMap')}
+                  </Button>
+                ) : null}
               </li>
             )
           })}
