@@ -277,7 +277,12 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   // PR6 follow-up：节点切换只切换 Host 内的稳定面板；关闭/切换 job 才解绑。
   useEffect(() => {
     if (nodeChatHost === null) return
-    if (mindMapNodeChat !== true || document === null || selectedNode === null) {
+    if (mindMapNodeChat !== true) {
+      nodeChatHost.closeAll()
+      return
+    }
+    if (document === null || selectedNode === null) {
+      // 用户关闭当前节点只关这个槽，隐藏槽的流继续跑。
       nodeChatHost.closeNode()
       return
     }
