@@ -667,11 +667,43 @@ export interface ResearchCoverageTargetCoverage {
   status: 'complete' | 'partial' | 'failed'
 }
 
+/**
+ * P5（#1609）additive：逐篇目标事实行（GET /jobs/{id} coverage.target_units）。
+ *
+ * 后端按提交 manifest 的 ordinal 全量产出，前端不重排、不合并不去重；
+ * `state` 是终态事实，`failure_reason` 是稳定原因词表（未知值按原文显示）。
+ */
+export interface ResearchCoverageTargetUnit {
+  ordinal: number
+  source_id: string
+  document_id: string
+  document_revision: string
+  state: 'analyzed' | 'failed' | 'not_processed' | 'running'
+  failure_code: string | null
+  failure_reason: string | null
+  failure_detail: Record<string, number> | null
+  citation_count: number | null
+  evidence_state: 'citable' | 'no_citable_evidence' | 'unknown'
+  chunk_count: number | null
+  token_estimate: number | null
+}
+
+/** P5（#1609）additive：逐篇进度计数（含未处理/处理中，与 target_coverage 并存） */
+export interface ResearchCoverageTargetProgress {
+  requested: number
+  analyzed: number
+  failed: number
+  not_processed: number
+  running: number
+}
+
 /** 提交时固定的 Source/revision snapshot（Manifest 条目，§7.5） */
 export interface ResearchCoverageManifestEntry {
   source_id: string
   document_id: string
   document_revision: string
+  /** P5 additive：提交序（旧记录缺失时按数组序兜底） */
+  ordinal?: number
 }
 
 /** 关联 Generation 的稳定状态表达（outcome_unknown 的 API 形态，§12.2） */
@@ -693,7 +725,17 @@ export interface ResearchCoverageJobView {
   stages?: { name: string; status: string }[]
   manifest?: { entries: ResearchCoverageManifestEntry[] }
   target_results?: ResearchCoverageTargetResult[]
+  /** P5 additive：逐篇事实行优先读面；缺失时回退 target_results/manifest */
+  target_units?: ResearchCoverageTargetUnit[]
+  /** P5 additive：逐篇进度计数（含 not_processed/running） */
+  target_progress?: ResearchCoverageTargetProgress
   target_coverage?: ResearchCoverageTargetCoverage
+  /**
+   * P5 additive：证据契约（document_only / question_in_prompt）。
+   * 前端只作提示，不据此改变判定语义。
+   */
+  evidence_scope?: string
+  question_in_prompt?: boolean
   verification_status?: 'verified' | 'critic_issues' | 'degraded'
   critic_issues?: unknown[]
   report_ref?: string

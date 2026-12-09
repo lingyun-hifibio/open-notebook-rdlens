@@ -140,3 +140,166 @@ describe('coverageVerificationStatus', () => {
     expect(coverageVerificationStatus(coverage())).toBeNull()
   })
 })
+
+// ── P8：逐篇目标事实行（target_units → target_results → manifest） ──
+
+import {
+  coverageReasonKey,
+  coverageStateKey,
+  coverageTargetStatusFromUnits,
+  coverageUnitRows,
+  targetCoverageCountsFromProgress,
+} from './coverage'
+import type { ResearchCoverageTargetUnit } from './types'
+
+function unit(overrides: Partial<ResearchCoverageTargetUnit> = {}): ResearchCoverageTargetUnit {
+  return {
+    ordinal: 0,
+    source_id: 'src-1',
+    document_id: 'doc-1',
+    document_revision: 'v1',
+    state: 'analyzed',
+    failure_code: null,
+    failure_reason: null,
+    failure_detail: null,
+    citation_count: 2,
+    evidence_state: 'citable',
+    chunk_count: 3,
+    token_estimate: 1200,
+    ...overrides,
+  }
+}
+
+describe('coverageUnitRows', () => {
+  it('target_units 优先于 target_results 与 manifest，且按 ordinal 稳定排序', () => {
+    const view = coverage({
+      target_units: [
+        unit({ ordinal: 2, document_id: 'doc-c', state: 'not_processed', failure_reason: 'document_not_ready', failure_code: 'document_not_ready', citation_count: null, evidence_state: 'unknown' }),
+        unit({ ordinal: 1, document_id: 'doc-b', state: 'failed', failure_reason: 'output_budget_exhausted', failure_code: 'target_failed', citation_count: 0, evidence_state: 'no_citable_evidence' }),
+      ],
+      target_results: [
+        { target_kind: 'source', document_id: 'doc-legacy', document_revision: 'v1', status: 'analyzed', failure_code: null },
+      ],
+      manifest: { entries: [{ source_id: 'src-m', document_id: 'doc-manifest', document_revision: 'v1' }] },
+    })
+    const rows = coverageUnitRows(view)
+    expect(rows.map(r => r.documentId)).toEqual(['doc-b', 'doc-c'])
+    expect(rows.every(r => r.source === 'target_units')).toBe(true)
+  })
+
+  it('不合并、不去重：同一 document 多条 unit 各占一行', () => {
+    const view = coverage({
+      target_units: [
+        unit({ ordinal: 0, source_id: 'src-1', document_id: 'doc-dup' }),
+        unit({ ordinal: 1, source_id: 'src-2', document_id: 'doc-dup', citation_count: 1 }),
+      ],
+    })
+    const rows = coverageUnitRows(view)
+    expect(rows).toHaveLength(2)
+    expect(rows.map(r => r.sourceId)).toEqual(['src-1', 'src-2'])
+  })
+
+  it('全态透传：analyzed/failed/not_processed/running 与后端 unrecorded 占位', () => {
+    const view = coverage({
+      target_units: [
+        unit({ ordinal: 0, state: 'analyzed', citation_count: 0, evidence_state: 'no_citable_evidence' }),
+        unit({ ordinal: 1, state: 'failed', failure_reason: 'analysis_invalid', failure_code: 'invalid_output', citation_count: null, evidence_state: 'unknown' }),
+        unit({ ordinal: 2, state: 'not_processed', failure_reason: 'retrieval_not_ready', failure_code: 'retrieval_not_ready', citation_count: null, evidence_state: 'unknown' }),
+        unit({ ordinal: 3, state: 'running', citation_count: null, evidence_state: 'unknown' }),
+        unit({ ordinal: 4, state: 'not_processed', failure_reason: 'unrecorded', failure_code: 'unrecorded', citation_count: null, evidence_state: 'unknown' }),
+      ],
+    })
+    const rows = coverageUnitRows(view)
+    expect(rows.map(r => r.state)).toEqual(['analyzed', 'failed', 'not_processed', 'running', 'not_processed'])
+    expect(rows[0].evidenceState).toBe('no_citable_evidence')
+    expect(rows[0].citationCount).toBe(0)
+    expect(rows[1].failureReason).toBe('analysis_invalid')
+    expect(rows[4].failureReason).toBe('unrecorded')
+  })
+
+  it('旧 target_results 回退：state 已记录但 reason 未记录（不伪造原因）', () => {
+    const view = coverage({
+      target_results: [
+        { target_kind: 'source', document_id: 'doc-2', document_revision: 'v1', status: 'failed', failure_code: 'document_unit_terminal' },
+        { target_kind: 'source', document_id: 'doc-1', document_revision: 'v1', status: 'analyzed', failure_code: null },
+      ],
+    })
+    const rows = coverageUnitRows(view)
+    expect(rows.map(r => r.documentId)).toEqual(['doc-1', 'doc-2'])
+    expect(rows.map(r => r.state)).toEqual(['analyzed', 'failed'])
+    expect(rows.every(r => r.source === 'target_results')).toBe(true)
+    expect(rows.every(r => r.reasonRecorded === false)).toBe(true)
+    expect(rows[1].failureCode).toBe('document_unit_terminal')
+    expect(rows[1].evidenceState).toBe('unknown')
+  })
+
+  it('manifest 兜底：显式 unrecorded（不是未处理/未命中）', () => {
+    const view = coverage({
+      manifest: { entries: [{ source_id: 'src-1', document_id: 'doc-1', document_revision: 'v1' }] },
+    })
+    const rows = coverageUnitRows(view)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].state).toBe('unrecorded')
+    expect(rows[0].reasonRecorded).toBe(false)
+    expect(rows[0].failureReason).toBeNull()
+    expect(rows[0].source).toBe('manifest')
+  })
+
+  it('无任何数据 → 空行（不生成 0 篇占位）', () => {
+    expect(coverageUnitRows(coverage())).toEqual([])
+    expect(coverageUnitRows(undefined)).toEqual([])
+  })
+})
+
+describe('coverageTargetStatusFromUnits', () => {
+  it('有 running/not_processed → partial；全 analyzed → complete；全 failed → failed', () => {
+    expect(coverageTargetStatusFromUnits([unit({ state: 'running', citation_count: null, evidence_state: 'unknown' })])).toBe('partial')
+    expect(coverageTargetStatusFromUnits([unit(), unit({ ordinal: 1 })])).toBe('complete')
+    expect(coverageTargetStatusFromUnits([unit({ state: 'failed' }), unit({ ordinal: 1, state: 'failed' })])).toBe('failed')
+  })
+})
+
+describe('targetCoverageCountsFromProgress', () => {
+  it('target_progress 优先于 target_coverage，并带上 not_processed/running', () => {
+    const view = coverage({
+      target_progress: { requested: 4, analyzed: 1, failed: 1, not_processed: 1, running: 1 },
+      target_coverage: { requested: 4, analyzed: 3, failed: 1, status: 'partial' },
+    })
+    expect(targetCoverageCountsFromProgress(view)).toEqual({
+      requested: 4,
+      analyzed: 1,
+      failed: 1,
+      notProcessed: 1,
+      running: 1,
+      status: 'partial',
+    })
+  })
+
+  it('无 target_progress 时回退 target_coverage 基线', () => {
+    const view = coverage({ target_coverage: { requested: 2, analyzed: 2, failed: 0, status: 'complete' } })
+    expect(targetCoverageCountsFromProgress(view)).toEqual({
+      requested: 2,
+      analyzed: 2,
+      failed: 0,
+      status: 'complete',
+    })
+  })
+})
+
+describe('coverageStateKey / coverageReasonKey', () => {
+  it('四态与 unrecorded 映射 i18n key', () => {
+    expect(coverageStateKey('analyzed')).toBe('research.coverage.unitState.analyzed')
+    expect(coverageStateKey('failed')).toBe('research.coverage.unitState.failed')
+    expect(coverageStateKey('not_processed')).toBe('research.coverage.unitState.notProcessed')
+    expect(coverageStateKey('running')).toBe('research.coverage.unitState.running')
+    expect(coverageStateKey('unrecorded')).toBe('research.coverage.unitState.unrecorded')
+  })
+
+  it('已知 reason 映射本地化 key；未知 reason → null（原文兜底）', () => {
+    expect(coverageReasonKey('output_budget_exhausted')).toBe('research.coverage.reason.outputBudgetExhausted')
+    expect(coverageReasonKey('document_not_ready')).toBe('research.coverage.reason.documentNotReady')
+    expect(coverageReasonKey('unrecorded')).toBe('research.coverage.reason.unrecorded')
+    expect(coverageReasonKey('some_new_reason')).toBeNull()
+    expect(coverageReasonKey(null)).toBeNull()
+  })
+})
