@@ -6,7 +6,7 @@
  * `TargetOutcomesPane.test.tsx` 与 `TargetNotesWorkspace.test.tsx` 覆盖。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import type {
   NoteCapabilities,
@@ -34,6 +34,15 @@ vi.mock('@/lib/embedded/workspace-context', () => ({
 
 vi.mock('@/lib/hooks/use-research', () => ({
   useResearchSources: () => ({ data: { items: [] }, isLoading: false, isError: false, refetch: vi.fn() }),
+}))
+
+// 目标壳卡的重试入口现在取**唯一** Jobs 控制器（context）。测试不挂真实
+// Provider，用可变 stub 模拟；默认 undefined → 不渲染入口（与旧壳 Admin 一致）。
+const jobsStub = vi.hoisted(() => ({
+  retryCoverage: undefined as undefined | ((jobId: string) => Promise<boolean>),
+}))
+vi.mock('@/components/research/ResearchJobsProvider', () => ({
+  useResearchJobsController: () => ({ retryCoverage: jobsStub.retryCoverage }),
 }))
 
 const noteD2: ResearchNoteD2 = {
@@ -432,6 +441,7 @@ describe('TargetRightPane tasks — coverage 详情（P8）', () => {
   function renderCoverageTasks(extra: {
     job?: import('@/lib/research/types').ResearchJob
     jobDetails?: Record<string, { status: 'idle' | 'loading' | 'ready' | 'denied' | 'error'; job: import('@/lib/research/types').ResearchJob | null }>
+    onCoverageRetry?: (jobId: string) => Promise<boolean>
   }) {
     const job = extra.job ?? (coverageDetail as unknown as import('@/lib/research/types').ResearchJob)
     return render(
@@ -448,6 +458,7 @@ describe('TargetRightPane tasks — coverage 详情（P8）', () => {
           onAskThisSource={vi.fn()}
           jobs={[job]}
           jobDetails={extra.jobDetails as never}
+          onCoverageRetry={extra.onCoverageRetry}
           canPinSingleSource={false}
           readerReady={false}
           onOpenCitationOriginal={vi.fn()}
@@ -560,5 +571,47 @@ describe('TargetRightPane tasks — coverage 详情（P8）', () => {
       job: { ...baseJob, job_type: 'research_long', coverage: undefined } as never,
     })
     expect(screen.queryByTestId('coverage-job-details')).not.toBeInTheDocument()
+  })
+
+  // #1502 P8 修复：[Med] 目标壳「重试」曾接详情回源（ready 短路且恒 true），
+  // 计费确认后实质不发 retry。这里锁定真实 retryCoverage 回调被调用，且
+  // 返回 false 时如实报错，不再静默 false→true。
+  const unknownDetail = {
+    ...coverageDetail,
+    status: 'failed',
+    coverage: {
+      ...(coverageDetail.coverage as unknown as Record<string, unknown>),
+      generation: { generation_id: 'gen_1', state: 'outcome_unknown', failure_code: null },
+    },
+  } as unknown as import('@/lib/research/types').ResearchJob
+
+  it('outcome_unknown 重试走唯一 controller 的真实 retryCoverage；false 如实报错', async () => {
+    const retry = vi.fn<(jobId: string) => Promise<boolean>>(async () => false)
+    jobsStub.retryCoverage = retry
+    try {
+      renderCoverageTasks({
+        job: { ...unknownDetail, coverage: undefined } as never,
+        jobDetails: { job_a: { status: 'ready', job: unknownDetail } },
+      })
+      fireEvent.click(screen.getByTestId('coverage-retry-trigger'))
+      fireEvent.click(await screen.findByTestId('coverage-retry-confirm'))
+      await waitFor(() => expect(retry).toHaveBeenCalledWith('job_a'))
+      // 失败提示在计费确认框关闭后仍可见（不再静默 false→true）。
+      expect(await screen.findByTestId('coverage-retry-error')).toHaveTextContent(
+        'research.coverage.retryFailed',
+      )
+    } finally {
+      jobsStub.retryCoverage = undefined
+    }
+  })
+
+  it('controller 未提供 retryCoverage（Admin 只读/未就绪）→ 不渲染重试入口', () => {
+    jobsStub.retryCoverage = undefined
+    renderCoverageTasks({
+      job: { ...unknownDetail, coverage: undefined } as never,
+      jobDetails: { job_a: { status: 'ready', job: unknownDetail } },
+    })
+    expect(screen.getByTestId('coverage-outcome-unknown')).toBeInTheDocument()
+    expect(screen.queryByTestId('coverage-retry-trigger')).not.toBeInTheDocument()
   })
 })

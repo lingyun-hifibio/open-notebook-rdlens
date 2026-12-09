@@ -1464,7 +1464,6 @@ export const ruRU = {
       },
       reason: {
         unrecorded: "Не зафиксировано",
-        notObserved: "Не наблюдалось",
         analysisNotStarted: "Анализ не начат",
         retrievalNotStarted: "Извлечение не начато",
         noAvailableChunks: "Нет доступных фрагментов",
@@ -1477,8 +1476,6 @@ export const ruRU = {
         outputBudgetExhausted: "Бюджет вывода исчерпан",
         a1RetryFailed: "Повторная попытка не удалась",
         analysisInvalid: "Некорректный анализ",
-        providerRejected: "Отклонено провайдером",
-        unauthorized: "Нет авторизации",
       },
       analysisFailed: "Анализ не выполнен: {{reason}}",
       notProcessed: "Не обработано: {{reason}}",

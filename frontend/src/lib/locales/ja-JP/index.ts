@@ -1464,7 +1464,6 @@ export const jaJP = {
       },
       reason: {
         unrecorded: "未記録",
-        notObserved: "未観測",
         analysisNotStarted: "分析未開始",
         retrievalNotStarted: "取得未開始",
         noAvailableChunks: "利用可能なチャンクなし",
@@ -1477,8 +1476,6 @@ export const jaJP = {
         outputBudgetExhausted: "出力予算枯渇",
         a1RetryFailed: "再試行失敗",
         analysisInvalid: "分析結果が無効",
-        providerRejected: "プロバイダー拒否",
-        unauthorized: "未認証",
       },
       analysisFailed: "分析未成立:{{reason}}",
       notProcessed: "未処理:{{reason}}",

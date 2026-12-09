@@ -296,13 +296,20 @@ export function coverageStateKey(state: string): string | null {
   }
 }
 
-/** 稳定原因词表 → i18n key（未知 reason → null，由调用方显示原文） */
+/**
+ * 稳定原因词表 → i18n key（未知 reason → null，由调用方显示原文）。
+ *
+ * 词表**严格对齐** P5 后端 `coverage/constants.py` 的有界派生值域：
+ * `COVERAGE_RETRIEVAL_FAILURE_REASONS`、`COVERAGE_PER_DOC_FAILURE_REASONS`、
+ * `COVERAGE_UNRECORDED_FAILURE_REASON`、`COVERAGE_ANALYSIS_NOT_STARTED_REASON`、
+ * `COVERAGE_RETRIEVAL_NOT_STARTED_REASON`。P5 不产出 `provider_rejected` /
+ * `unauthorized` / `not_observed`（后者是 submission acceptance_state，不是
+ * 覆盖失败原因），故不映射——它们落到 default → null，由调用方显示原文。
+ */
 export function coverageReasonKey(reason: string | null | undefined): string | null {
   switch (reason) {
     case 'unrecorded':
       return 'research.coverage.reason.unrecorded'
-    case 'not_observed':
-      return 'research.coverage.reason.notObserved'
     case 'analysis_not_started':
       return 'research.coverage.reason.analysisNotStarted'
     case 'retrieval_not_started':
@@ -327,10 +334,6 @@ export function coverageReasonKey(reason: string | null | undefined): string | n
       return 'research.coverage.reason.a1RetryFailed'
     case 'analysis_invalid':
       return 'research.coverage.reason.analysisInvalid'
-    case 'provider_rejected':
-      return 'research.coverage.reason.providerRejected'
-    case 'unauthorized':
-      return 'research.coverage.reason.unauthorized'
     default:
       return null
   }

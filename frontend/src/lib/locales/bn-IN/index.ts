@@ -1465,7 +1465,6 @@ export const bnIN = {
       },
       reason: {
         unrecorded: "রেকর্ড হয়নি",
-        notObserved: "পর্যবেক্ষণ করা হয়নি",
         analysisNotStarted: "বিশ্লেষণ শুরু হয়নি",
         retrievalNotStarted: "পুনরুদ্ধার শুরু হয়নি",
         noAvailableChunks: "কোনো অংশ পাওয়া যায়নি",
@@ -1478,8 +1477,6 @@ export const bnIN = {
         outputBudgetExhausted: "আউটপুট বাজেট শেষ",
         a1RetryFailed: "পুনঃপ্রয়াস ব্যর্থ",
         analysisInvalid: "বিশ্লেষণ অবৈধ",
-        providerRejected: "প্রদানকারী প্রত্যাখ্যান করেছে",
-        unauthorized: "অননুমোদিত",
       },
       analysisFailed: "বিশ্লেষণ ব্যর্থ: {{reason}}",
       notProcessed: "প্রক্রিয়াকৃত নয়: {{reason}}",

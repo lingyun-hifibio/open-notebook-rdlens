@@ -1466,7 +1466,6 @@ export const deDE = {
       },
       reason: {
         unrecorded: "Nicht erfasst",
-        notObserved: "Nicht beobachtet",
         analysisNotStarted: "Analyse nicht gestartet",
         retrievalNotStarted: "Abruf nicht gestartet",
         noAvailableChunks: "Keine verfügbaren Abschnitte",
@@ -1479,8 +1478,6 @@ export const deDE = {
         outputBudgetExhausted: "Ausgabebudget erschöpft",
         a1RetryFailed: "Wiederholung fehlgeschlagen",
         analysisInvalid: "Analyse ungültig",
-        providerRejected: "Anbieter hat abgelehnt",
-        unauthorized: "Nicht autorisiert",
       },
       analysisFailed: "Analyse fehlgeschlagen: {{reason}}",
       notProcessed: "Nicht verarbeitet: {{reason}}",

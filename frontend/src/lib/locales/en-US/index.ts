@@ -1826,7 +1826,6 @@ export const enUS = {
       },
       reason: {
         unrecorded: "Not recorded",
-        notObserved: "Not observed",
         analysisNotStarted: "Analysis not started",
         retrievalNotStarted: "Retrieval not started",
         noAvailableChunks: "No available chunks",
@@ -1839,8 +1838,6 @@ export const enUS = {
         outputBudgetExhausted: "Output budget exhausted",
         a1RetryFailed: "Retry failed",
         analysisInvalid: "Analysis invalid",
-        providerRejected: "Provider rejected",
-        unauthorized: "Unauthorized",
       },
       analysisFailed: "Analysis failed: {{reason}}",
       notProcessed: "Not processed: {{reason}}",

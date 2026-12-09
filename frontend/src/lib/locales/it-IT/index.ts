@@ -1464,7 +1464,6 @@ export const itIT = {
       },
       reason: {
         unrecorded: "Non registrato",
-        notObserved: "Non osservato",
         analysisNotStarted: "Analisi non avviata",
         retrievalNotStarted: "Recupero non avviato",
         noAvailableChunks: "Nessun segmento disponibile",
@@ -1477,8 +1476,6 @@ export const itIT = {
         outputBudgetExhausted: "Budget di output esaurito",
         a1RetryFailed: "Nuovo tentativo non riuscito",
         analysisInvalid: "Analisi non valida",
-        providerRejected: "Rifiutato dal provider",
-        unauthorized: "Non autorizzato",
       },
       analysisFailed: "Analisi non riuscita: {{reason}}",
       notProcessed: "Non elaborato: {{reason}}",

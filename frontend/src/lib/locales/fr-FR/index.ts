@@ -1464,7 +1464,6 @@ export const frFR = {
       },
       reason: {
         unrecorded: "Non enregistré",
-        notObserved: "Non observé",
         analysisNotStarted: "Analyse non démarrée",
         retrievalNotStarted: "Récupération non démarrée",
         noAvailableChunks: "Aucun segment disponible",
@@ -1477,8 +1476,6 @@ export const frFR = {
         outputBudgetExhausted: "Budget de sortie épuisé",
         a1RetryFailed: "Échec de la nouvelle tentative",
         analysisInvalid: "Analyse invalide",
-        providerRejected: "Rejeté par le fournisseur",
-        unauthorized: "Non autorisé",
       },
       analysisFailed: "Analyse non aboutie : {{reason}}",
       notProcessed: "Non traité : {{reason}}",

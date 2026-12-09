@@ -1464,7 +1464,6 @@ export const zhTW = {
       },
       reason: {
         unrecorded: "未記錄",
-        notObserved: "未觀察到",
         analysisNotStarted: "分析未開始",
         retrievalNotStarted: "檢索未開始",
         noAvailableChunks: "無可用文本塊",
@@ -1477,8 +1476,6 @@ export const zhTW = {
         outputBudgetExhausted: "輸出預算耗盡",
         a1RetryFailed: "重試失敗",
         analysisInvalid: "分析結果無效",
-        providerRejected: "服務提供方拒絕",
-        unauthorized: "未授權",
       },
       analysisFailed: "分析未形成:{{reason}}",
       notProcessed: "未處理:{{reason}}",

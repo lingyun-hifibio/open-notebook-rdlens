@@ -1465,7 +1465,6 @@ export const esES = {
       },
       reason: {
         unrecorded: "No registrado",
-        notObserved: "No observado",
         analysisNotStarted: "Análisis no iniciado",
         retrievalNotStarted: "Recuperación no iniciada",
         noAvailableChunks: "Sin fragmentos disponibles",
@@ -1478,8 +1477,6 @@ export const esES = {
         outputBudgetExhausted: "Presupuesto de salida agotado",
         a1RetryFailed: "Reintento fallido",
         analysisInvalid: "Análisis inválido",
-        providerRejected: "Rechazado por el proveedor",
-        unauthorized: "No autorizado",
       },
       analysisFailed: "Análisis fallido: {{reason}}",
       notProcessed: "No procesado: {{reason}}",

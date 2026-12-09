@@ -1464,7 +1464,6 @@ export const trTR = {
       },
       reason: {
         unrecorded: "Kaydedilmedi",
-        notObserved: "Gözlenmedi",
         analysisNotStarted: "Analiz başlamadı",
         retrievalNotStarted: "Getirme başlamadı",
         noAvailableChunks: "Kullanılabilir parça yok",
@@ -1477,8 +1476,6 @@ export const trTR = {
         outputBudgetExhausted: "Çıkış bütçesi tükendi",
         a1RetryFailed: "Yeniden deneme başarısız",
         analysisInvalid: "Analiz geçersiz",
-        providerRejected: "Sağlayıcı reddetti",
-        unauthorized: "Yetkisiz",
       },
       analysisFailed: "Analiz başarısız: {{reason}}",
       notProcessed: "İşlenmedi: {{reason}}",

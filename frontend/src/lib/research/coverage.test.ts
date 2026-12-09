@@ -302,4 +302,12 @@ describe('coverageStateKey / coverageReasonKey', () => {
     expect(coverageReasonKey('some_new_reason')).toBeNull()
     expect(coverageReasonKey(null)).toBeNull()
   })
+
+  // #1502 P8 修复：[Low] 词表严格对齐 P5 有界值域——这些值 P5 从不产出
+  // （not_observed 是 submission acceptance_state），必须落原文兜底而非伪映射。
+  it('P5 不产出的 reason → null（显示原文，不伪造本地化）', () => {
+    expect(coverageReasonKey('provider_rejected')).toBeNull()
+    expect(coverageReasonKey('unauthorized')).toBeNull()
+    expect(coverageReasonKey('not_observed')).toBeNull()
+  })
 })

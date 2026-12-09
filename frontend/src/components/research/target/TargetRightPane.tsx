@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 import { useResearchSources } from '@/lib/hooks/use-research'
+import { useResearchJobsController } from '@/components/research/ResearchJobsProvider'
 import type { UseResearchSessionsResult } from '@/lib/hooks/use-research-sessions'
 import { formatResearchTimestamp } from '@/lib/research/format'
 import type { ResearchJob } from '@/lib/research/types'
@@ -73,6 +74,7 @@ export function TargetRightPane({
   jobs,
   jobDetails,
   onEnsureJobDetails,
+  onCoverageRetry,
   canPinSingleSource,
   readerReady,
   onOpenCitationOriginal,
@@ -100,6 +102,13 @@ export function TargetRightPane({
     jobIds: readonly string[],
     opts?: { retryFailed?: boolean },
   ) => Promise<void>
+  /**
+   * COV-09 §12.2：outcome_unknown 的显式人工重试（确认计费风险后真正发
+   * `POST /jobs/{id}/retry`，新幂等键）。必须来自 Jobs 控制器真实
+   * `retryCoverage`——**不能**复用上面的详情回源（ready 详情短路且恒真，
+   * 点击「重试」会静默无效）。undefined（Admin 只读/模型禁用）时不渲染入口。
+   */
+  onCoverageRetry?: (jobId: string) => Promise<boolean>
   /** 单篇 pin 只能绑定到当前活动会话（BEH-02/F3） */
   canPinSingleSource: boolean
   /** W2 #1077：D1-E 阅读能力就绪（fail-closed：非严格 true = 不可用） */
@@ -114,7 +123,14 @@ export function TargetRightPane({
   onOpenMindMap?: (jobId: string) => void
 }) {
   const { t, language } = useTranslation()
-  const { projectId } = useResearchWorkspace()
+  const { projectId, isAdminReadonly } = useResearchWorkspace()
+  // COV-09 §12.2：目标壳卡沿用**唯一** Jobs 控制器（RWV2-40，context 单例），
+  // 计费重试必须走真实 `retryCoverage`——它发 `POST /jobs/{id}/retry`（新
+  // 幂等键），而非详情回源（ready 详情短路且恒真 → 点击静默无效）。Admin
+  // 只读在消费层省略入口（RWV2-40：按钮由角色决定可见性）。
+  const jobsController = useResearchJobsController()
+  const coverageRetry =
+    onCoverageRetry ?? (isAdminReadonly ? undefined : jobsController.retryCoverage)
   const closeRef = useRef<HTMLButtonElement | null>(null)
   const sourcesQuery = useResearchSources(projectId)
   const title = t(TARGET_RIGHT_PANE_TITLE_KEYS[kind])
@@ -232,6 +248,7 @@ export function TargetRightPane({
             jobs={jobs}
             jobDetails={jobDetails}
             onEnsureJobDetails={onEnsureJobDetails}
+            onCoverageRetry={coverageRetry}
             locale={language}
             mindMapReadable={mindMapReadable}
             onOpenMindMap={onOpenMindMap}
@@ -649,6 +666,7 @@ function TaskHistory({
   jobs,
   jobDetails,
   onEnsureJobDetails,
+  onCoverageRetry,
   locale,
   mindMapReadable,
   onOpenMindMap,
@@ -659,6 +677,7 @@ function TaskHistory({
     jobIds: readonly string[],
     opts?: { retryFailed?: boolean },
   ) => Promise<void>
+  onCoverageRetry?: (jobId: string) => Promise<boolean>
   locale: string
   mindMapReadable: boolean
   onOpenMindMap?: (jobId: string) => void
@@ -771,14 +790,7 @@ function TaskHistory({
                     <div className="mt-2">
                       <CoverageJobDetails
                         job={detailView}
-                        onRetry={
-                          onEnsureJobDetails === undefined
-                            ? undefined
-                            : async (jobId) => {
-                                await onEnsureJobDetails([jobId], { retryFailed: true })
-                                return true
-                              }
-                        }
+                        onRetry={onCoverageRetry}
                         executionFactsSlot={
                           <ExecutionFacts
                             job={detailView}

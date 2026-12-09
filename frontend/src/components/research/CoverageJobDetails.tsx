@@ -338,7 +338,6 @@ export function CoverageJobDetails({
                   {t('research.coverage.retryBillingRisk')}
                 </AlertDialogDescription>
               </AlertDialogHeader>
-              {retryError && <p className="text-xs text-destructive">{retryError}</p>}
               <AlertDialogFooter>
                 <AlertDialogCancel disabled={retrying}>{t('research.coverage.retryCancel')}</AlertDialogCancel>
                 <AlertDialogAction onClick={() => void confirmRetry()} disabled={retrying} data-testid="coverage-retry-confirm">
@@ -347,6 +346,14 @@ export function CoverageJobDetails({
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
+          )}
+          {/* #1502 P8：重试失败必须**关闭计费确认框之后**仍可见——原先渲染在
+              AlertDialogContent 内，确认即关闭，false 结果无处显示（静默失败）。
+              移到卡片内：提示保留，失败如实呈现，不伪造成功。 */}
+          {retryError && (
+            <p className="text-xs text-destructive" data-testid="coverage-retry-error">
+              {retryError}
+            </p>
           )}
         </div>
       )}

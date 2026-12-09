@@ -1464,7 +1464,6 @@ export const plPL = {
       },
       reason: {
         unrecorded: "Niezarejestrowane",
-        notObserved: "Nie zaobserwowano",
         analysisNotStarted: "Analiza nie rozpoczęta",
         retrievalNotStarted: "Pobieranie nie rozpoczęte",
         noAvailableChunks: "Brak dostępnych fragmentów",
@@ -1477,8 +1476,6 @@ export const plPL = {
         outputBudgetExhausted: "Budżet wyjścia wyczerpany",
         a1RetryFailed: "Ponowna próba nieudana",
         analysisInvalid: "Nieprawidłowa analiza",
-        providerRejected: "Odrzucone przez dostawcę",
-        unauthorized: "Brak autoryzacji",
       },
       analysisFailed: "Analiza nie powiodła się: {{reason}}",
       notProcessed: "Nieprzetworzone: {{reason}}",

@@ -1464,7 +1464,6 @@ export const caES = {
       },
       reason: {
         unrecorded: "No registrat",
-        notObserved: "No observat",
         analysisNotStarted: "Anàlisi no iniciada",
         retrievalNotStarted: "Recuperació no iniciada",
         noAvailableChunks: "Cap fragment disponible",
@@ -1477,8 +1476,6 @@ export const caES = {
         outputBudgetExhausted: "Pressupost de sortida esgotat",
         a1RetryFailed: "Reintent fallit",
         analysisInvalid: "Anàlisi no vàlida",
-        providerRejected: "Rebutjat pel proveïdor",
-        unauthorized: "No autoritzat",
       },
       analysisFailed: "Anàlisi fallida: {{reason}}",
       notProcessed: "No processat: {{reason}}",

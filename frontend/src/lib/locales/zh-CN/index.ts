@@ -1464,7 +1464,6 @@ export const zhCN = {
       },
       reason: {
         unrecorded: "未记录",
-        notObserved: "未观察到",
         analysisNotStarted: "分析未开始",
         retrievalNotStarted: "检索未开始",
         noAvailableChunks: "无可用文本块",
@@ -1477,8 +1476,6 @@ export const zhCN = {
         outputBudgetExhausted: "输出预算耗尽",
         a1RetryFailed: "重试失败",
         analysisInvalid: "分析结果无效",
-        providerRejected: "服务提供方拒绝",
-        unauthorized: "未授权",
       },
       analysisFailed: "分析未形成:{{reason}}",
       notProcessed: "未处理:{{reason}}",

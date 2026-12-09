@@ -1464,7 +1464,6 @@ export const ptBR = {
       },
       reason: {
         unrecorded: "Não registrado",
-        notObserved: "Não observado",
         analysisNotStarted: "Análise não iniciada",
         retrievalNotStarted: "Recuperação não iniciada",
         noAvailableChunks: "Nenhum trecho disponível",
@@ -1477,8 +1476,6 @@ export const ptBR = {
         outputBudgetExhausted: "Orçamento de saída esgotado",
         a1RetryFailed: "Nova tentativa falhou",
         analysisInvalid: "Análise inválida",
-        providerRejected: "Rejeitado pelo provedor",
-        unauthorized: "Não autorizado",
       },
       analysisFailed: "Análise falhou: {{reason}}",
       notProcessed: "Não processado: {{reason}}",
