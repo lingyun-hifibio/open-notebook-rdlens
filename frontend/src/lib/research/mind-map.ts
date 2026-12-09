@@ -46,7 +46,10 @@ export function readMindMapCapabilities(
 
 export type MindMapScopeResolution =
   | { ok: true; sourceIds: string[] }
-  | { ok: false; reason: 'empty' | 'unavailable' }
+  | { ok: false; reason: 'empty' | 'unavailable' | 'too_many' }
+
+/** 服务端受理上限（`_MIND_MAP_MAX_SOURCE_IDS = 200`）；超出即 422。 */
+export const MIND_MAP_MAX_SOURCES = 200
 
 function uniqueIds(ids: readonly string[]): string[] {
   const seen = new Set<string>()
@@ -81,10 +84,16 @@ export function resolveMindMapScope(
     if (snapshot.sourceIds.some((id) => !available.has(id))) {
       return { ok: false, reason: 'unavailable' }
     }
-    return { ok: true, sourceIds: uniqueIds(snapshot.sourceIds) }
+    const ids = uniqueIds(snapshot.sourceIds)
+    return ids.length > MIND_MAP_MAX_SOURCES
+      ? { ok: false, reason: 'too_many' }
+      : { ok: true, sourceIds: ids }
   }
   const ids = uniqueIds(availableSourceIds)
-  return ids.length === 0 ? { ok: false, reason: 'empty' } : { ok: true, sourceIds: ids }
+  if (ids.length === 0) return { ok: false, reason: 'empty' }
+  return ids.length > MIND_MAP_MAX_SOURCES
+    ? { ok: false, reason: 'too_many' }
+    : { ok: true, sourceIds: ids }
 }
 
 export function isMindMapJob(job: Pick<ResearchJob, 'job_type'>): boolean {
@@ -190,6 +199,14 @@ const MIND_MAP_REASON_KEYS: Record<string, string> = {
   not_parsed: 'research.mindMapWorkspace.read.reasonNotParsed',
   over_budget: 'research.mindMapWorkspace.read.reasonOverBudget',
   revoked: 'research.mindMapWorkspace.read.reasonRevoked',
+  // 服务端受理/批处理原因码（`_MIND_MAP_SOURCE_REASON_MESSAGES` 与
+  // Batch 计划同词表）；未知码仍回落到通用原因，不猜测。
+  no_permission: 'research.mindMapWorkspace.read.reasonRevoked',
+  version_unlocatable: 'research.mindMapWorkspace.read.reasonNotFound',
+  no_eligible_chunks: 'research.mindMapWorkspace.read.reasonNotParsed',
+  chunk_too_large: 'research.mindMapWorkspace.read.reasonOverBudget',
+  invalid_output: 'research.mindMapWorkspace.read.reasonUnknown',
+  outcome_unknown: 'research.mindMapWorkspace.read.reasonUnknown',
 }
 
 export function mindMapReasonKey(code: string | null | undefined): string {

@@ -1484,6 +1484,7 @@ export const enUS = {
         modelNotExternal: "Mind maps require an external model.",
         consentRequired: "Allow external data transfer before generating a mind map.",
         noEligibleSources: "Select at least one processed source.",
+        sourceLimit: "Select no more than 200 sources.",
         sourceInvalid: "Some selected sources are unavailable. Review the scope and try again.",
         budgetInvalid: "The selected sources exceed the mind map budget. Reduce the selection.",
         disabled: "Mind map generation is not enabled on this server.",

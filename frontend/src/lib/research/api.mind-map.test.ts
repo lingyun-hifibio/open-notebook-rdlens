@@ -124,7 +124,7 @@ describe('mind-map API', () => {
       documentVersion: 'v3',
     })
     expect(captured[1].url).toBe(
-      `/v1/research/projects/${P}/mind-maps/job_1/sources/src_1/pages/4/image`,
+      `/v1/research/projects/${P}/mind-maps/job_1/sources/src_1/pages/4`,
     )
     expect(captured[1].params).toEqual({ doc_id: 'doc_1', doc_version: 'v3' })
     expect(captured[1].responseType).toBe('blob')

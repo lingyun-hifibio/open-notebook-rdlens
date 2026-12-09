@@ -642,15 +642,19 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     setErrorCode(null)
     setActionError(null)
     const existing = jobs.find((j) => j.job_id === jobId)
-    if (!existing || !canCancelJob(existing.status)) {
+    if (existing && !canCancelJob(existing.status)) {
       // completed → cancel 为 409 语义；本地不静默
       const message = 'This job is already finished and cannot be cancelled'
       setError(message)
       setActionError(message)
       return
     }
-    // 乐观展示 cancelling；真实状态以下一轮 GET 为准
-    mergeJob({ ...existing, status: 'cancelling' })
+    // 乐观展示 cancelling；真实状态以下一轮 GET 为准。若 Job 尚未进入本地
+    // 列表（创建被受理但 30s 内未可见），仍按 jobId 直连 POST——不能只在
+    // 本地判断存在性，否则“取消生成”实际没有发出请求。
+    if (existing) {
+      mergeJob({ ...existing, status: 'cancelling' })
+    }
     cancelJob(projectId, jobId)
       .then(() => getJobSafe(jobId))
       .catch((err: Error) => {

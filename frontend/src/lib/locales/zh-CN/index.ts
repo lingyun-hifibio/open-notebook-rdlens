@@ -1502,6 +1502,7 @@ export const zhCN = {
         modelNotExternal: "思维导图需要外部模型。",
         consentRequired: "生成思维导图前请先确认外部数据传输授权。",
         noEligibleSources: "请至少选择一份已处理完成的资料。",
+        sourceLimit: "最多只能选择 200 份资料。",
         sourceInvalid: "部分所选资料已不可用。请检查范围后重试。",
         budgetInvalid: "所选资料超出思维导图预算，请减少选择。",
         disabled: "当前服务未启用思维导图生成。",

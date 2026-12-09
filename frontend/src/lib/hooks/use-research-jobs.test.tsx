@@ -290,6 +290,27 @@ describe('useResearchJobs', () => {
     expect(result.current.jobs[0].status).toBe('cancelled')
   })
 
+  it('取消尚未进入本地列表的 Job：仍按 jobId 直连取消 API', async () => {
+    vi.mocked(cancelJob).mockResolvedValue(undefined)
+    vi.mocked(getJob).mockResolvedValue(job('job_missing', 'cancelling'))
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    act(() => {
+      result.current.cancel('job_missing')
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(cancelJob).toHaveBeenCalledWith('proj_1', 'job_missing')
+    expect(result.current.jobs.find((item) => item.job_id === 'job_missing')?.status).toBe(
+      'cancelling',
+    )
+  })
+
   it('取消已终态 Job：不调用 API 并报错（契约 §10.3：completed → 409）', async () => {
     localStorage.setItem('rdlens.research.jobs.proj_1', JSON.stringify(['job_1']))
     vi.mocked(getJob).mockImplementation(async (_pid, jid) => job(jid, 'completed', { progress: 1 }))

@@ -224,24 +224,24 @@ function document(): ResearchMindMapDocument {
         node_id: 'root',
         parent_id: null,
         kind: 'root',
-        stance: 'neutral',
+        stance: 'overview',
         title: '根节点标题',
         summary: '根节点摘要',
         citation_ids: [1],
         children_order: ['child'],
-        evidence_status: 'supported',
+        evidence_status: 'sufficient',
         available: true,
       },
       {
         node_id: 'child',
         parent_id: 'root',
-        kind: 'branch',
-        stance: 'pro',
+        kind: 'theme',
+        stance: 'consensus',
         title: '子节点标题',
         summary: '',
         citation_ids: [],
         children_order: [],
-        evidence_status: 'partial',
+        evidence_status: 'insufficient',
         available: false,
       },
     ],
@@ -334,6 +334,53 @@ describe('MindMapPanel capability gating', () => {
       'research.mindMapWorkspace.create.sourceInvalid',
     )
   })
+
+  it('keeps only ready sources in the default all scope', async () => {
+    state.scope = { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: null }
+    state.sources = [
+      { source_id: 'src_ready', document_id: 'doc_1', document_version: 'v1', status: 'ready' },
+      { source_id: 'src_pending', document_id: 'doc_2', document_version: 'v1', status: 'pending' },
+      { source_id: 'src_stale', document_id: 'doc_3', document_version: 'v1', status: 'stale' },
+      { source_id: 'src_failed', document_id: 'doc_4', document_version: 'v1', status: 'failed' },
+    ]
+    render(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('rdlens-mind-map-create'))
+    await waitFor(() => expect(state.createMindMap).toHaveBeenCalledTimes(1))
+    expect(state.createMindMap.mock.calls[0][0].sourceIds).toEqual(['src_ready'])
+  })
+
+  it('blocks all scope before the server when more than 200 sources are ready', () => {
+    state.scope = { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: null }
+    state.sources = Array.from({ length: 201 }, (_, index) => ({
+      source_id: `src_${index}`,
+      document_id: `doc_${index}`,
+      document_version: 'v1',
+      status: 'ready',
+    }))
+    render(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
+    expect(screen.getByTestId('rdlens-mind-map-create')).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('rdlens-mind-map-create-blocked').textContent).toContain(
+      'research.mindMapWorkspace.create.sourceLimit',
+    )
+  })
+
+  it('blocks selected scope when a selected source is not ready', () => {
+    state.scope = {
+      mode: 'selected',
+      sourceIds: ['src_ready', 'src_pending'],
+      noteIds: [],
+      singleSourceId: null,
+    }
+    state.sources = [
+      { source_id: 'src_ready', document_id: 'doc_1', document_version: 'v1', status: 'ready' },
+      { source_id: 'src_pending', document_id: 'doc_2', document_version: 'v1', status: 'pending' },
+    ]
+    render(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
+    expect(screen.getByTestId('rdlens-mind-map-create')).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('rdlens-mind-map-create-blocked').textContent).toContain(
+      'research.mindMapWorkspace.create.sourceInvalid',
+    )
+  })
 })
 
 describe('MindMapPanel creation', () => {
@@ -403,7 +450,9 @@ describe('MindMapPanel creation', () => {
   it('exits generating when the accepted job never becomes visible', async () => {
     vi.useFakeTimers()
     try {
-      render(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
+      const { rerender } = render(
+        <MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />,
+      )
       await act(async () => {
         fireEvent.click(screen.getByTestId('rdlens-mind-map-create'))
         await Promise.resolve()
@@ -420,7 +469,14 @@ describe('MindMapPanel creation', () => {
         vi.advanceTimersByTime(30_001)
       })
       fireEvent.click(screen.getByTestId('rdlens-mind-map-created-missing-cancel'))
-      expect(screen.queryByTestId('rdlens-mind-map-generating')).toBeNull()
+      expect(state.cancel).toHaveBeenCalledWith('job_new')
+      expect(screen.getByTestId('rdlens-mind-map-created-missing')).toBeDefined()
+
+      state.actionError = 'cancel failed'
+      rerender(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
+      expect(screen.getByTestId('rdlens-mind-map-cancel-error').textContent).toContain(
+        'cancel failed',
+      )
     } finally {
       vi.useRealTimers()
     }

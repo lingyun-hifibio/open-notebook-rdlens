@@ -116,9 +116,12 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   }, [confirmedModelId, confirmedModelIsExternal, responseLanguage])
 
   const sources = useMemo(() => sourcesQuery.data?.items ?? [], [sourcesQuery.data])
+  // 服务端只接受 ready 来源；默认 all/恢复选材都不得把 pending/stale 送进
+  // 创建请求（任一非 ready 即 422 `mind_map_source_invalid`）。
   const availableSourceIds = useMemo(
     () =>
       sources
+        .filter((source) => source.status === 'ready')
         .map((source) => source.source_id)
         .filter((id): id is string => id !== null),
     [sources],
@@ -257,9 +260,13 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     if (isAdminReadonly) return t('research.mindMapWorkspace.create.adminReadonly')
     if (!sourcesQuery.isSuccess) return t('research.mindMapWorkspace.read.readFailed')
     if (!scopeResolution.ok) {
-      return scopeResolution.reason === 'empty'
-        ? t('research.mindMapWorkspace.create.noEligibleSources')
-        : t('research.mindMapWorkspace.create.sourceInvalid')
+      if (scopeResolution.reason === 'empty') {
+        return t('research.mindMapWorkspace.create.noEligibleSources')
+      }
+      if (scopeResolution.reason === 'too_many') {
+        return t('research.mindMapWorkspace.create.sourceLimit')
+      }
+      return t('research.mindMapWorkspace.create.sourceInvalid')
     }
     return modelReason.length > 0 ? modelReason : null
   }, [
@@ -703,14 +710,23 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
                   size="sm"
                   variant="outline"
                   data-testid="rdlens-mind-map-created-missing-cancel"
-                  onClick={() => {
-                    setSelectedJobId(null)
-                    setCreateState({ status: 'idle' })
-                  }}
+                  onClick={() => jobsController.cancel(selectedJobId)}
                 >
                   {t('research.mindMapWorkspace.create.cancelGeneration')}
                 </Button>
               </div>
+              {jobsController.actionError !== null ? (
+                <p
+                  className="text-xs"
+                  role="alert"
+                  data-testid="rdlens-mind-map-cancel-error"
+                  style={{ color: 'var(--rdlens-warning)' }}
+                >
+                  {t('research.mindMapWorkspace.create.cancelFailed', {
+                    message: jobsController.actionError,
+                  })}
+                </p>
+              ) : null}
             </div>
           ) : active ? (
             <div className="space-y-3 p-6" data-testid="rdlens-mind-map-generating">

@@ -31,25 +31,25 @@ const node = {
   node_id: 'root',
   parent_id: null,
   kind: 'root',
-  stance: 'neutral',
+  stance: 'overview',
   title: '根',
   summary: '摘要',
   citation_ids: [1],
   children_order: ['child'],
-  evidence_status: 'supported',
+  evidence_status: 'sufficient',
   available: true,
 }
 
 const child = {
   node_id: 'child',
   parent_id: 'root',
-  kind: 'branch',
-  stance: 'pro',
+  kind: 'theme',
+  stance: 'finding',
   title: '子',
   summary: '',
   citation_ids: [],
   children_order: [],
-  evidence_status: 'partial',
+  evidence_status: 'insufficient',
   available: false,
 }
 
@@ -206,6 +206,27 @@ describe('mind-map scope', () => {
       ),
     ).toEqual({ ok: false, reason: 'unavailable' })
   })
+
+  it('fails closed above the server source cap (200)', () => {
+    const tooMany = Array.from({ length: 201 }, (_, index) => `src_${index}`)
+    expect(
+      resolveMindMapScope(
+        { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: null },
+        tooMany,
+      ),
+    ).toEqual({ ok: false, reason: 'too_many' })
+    expect(
+      resolveMindMapScope(
+        {
+          mode: 'selected',
+          sourceIds: tooMany,
+          noteIds: [],
+          singleSourceId: null,
+        },
+        tooMany,
+      ),
+    ).toEqual({ ok: false, reason: 'too_many' })
+  })
 })
 
 describe('mind-map job projections', () => {
@@ -247,6 +268,15 @@ describe('mind-map job projections', () => {
     )
     expect(mindMapReasonKey('over_budget')).toBe(
       'research.mindMapWorkspace.read.reasonOverBudget',
+    )
+    expect(mindMapReasonKey('no_permission')).toBe(
+      'research.mindMapWorkspace.read.reasonRevoked',
+    )
+    expect(mindMapReasonKey('version_unlocatable')).toBe(
+      'research.mindMapWorkspace.read.reasonNotFound',
+    )
+    expect(mindMapReasonKey('no_eligible_chunks')).toBe(
+      'research.mindMapWorkspace.read.reasonNotParsed',
     )
     expect(mindMapReasonKey('weird')).toBe(
       'research.mindMapWorkspace.read.reasonUnknown',

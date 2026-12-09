@@ -1118,7 +1118,6 @@ export async function getMindMapSourcePageImage(
         encodeURIComponent(sourceId),
         'pages',
         String(pageIdx),
-        'image',
       ),
       {
         params: {
