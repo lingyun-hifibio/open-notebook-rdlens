@@ -14,7 +14,7 @@
 export const MIND_MAP_NODE_SESSION_STORAGE_KEY = 'rdlens' + '.mind-map-node-session.v1'
 
 /** 服务端绑定行首轮状态（`binding_api_fields` 公开值）。 */
-export type MindMapFirstTurnState = 'not_started' | 'accepted' | 'unknown'
+export type MindMapFirstTurnState = 'not_started' | 'accepted' | 'rejected' | 'unknown'
 
 export interface MindMapNodeBinding {
   mindMapJobId: string
@@ -82,7 +82,14 @@ const readString = (value: unknown): string | null =>
   typeof value === 'string' && value.length > 0 ? value : null
 
 function normalizeFirstTurnState(value: unknown): MindMapFirstTurnState {
-  if (value === 'not_started' || value === 'accepted') return value
+  if (
+    value === 'not_started' ||
+    value === 'accepted' ||
+    value === 'rejected' ||
+    value === 'unknown'
+  ) {
+    return value
+  }
   return 'unknown'
 }
 

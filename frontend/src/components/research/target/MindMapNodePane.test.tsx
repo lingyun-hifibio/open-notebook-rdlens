@@ -102,6 +102,13 @@ describe('MindMapNodePane', () => {
       cards: [],
       retryableTurnId: null,
       retryTurn: vi.fn(async () => true),
+      consentRequired: false,
+      consentFingerprint: null,
+      confirmConsent: vi.fn(async () => true),
+      cancelConsent: vi.fn(),
+      firstTurnRejected: false,
+      firstTurnUnknown: false,
+      firstTurnKeyAvailable: false,
     })
     vi.clearAllMocks()
   })
@@ -112,6 +119,50 @@ describe('MindMapNodePane', () => {
     expect(screen.getByTestId('rdlens-mind-map-node-evidence')).not.toHaveTextContent('Doc Two')
     expect(screen.getByTestId('rdlens-mind-map-node-chat-empty')).toBeInTheDocument()
     expect(screen.getByTestId('chat-panel-stub')).toBeInTheDocument()
+  })
+
+  it('offers explicit retry with the original key for a rejected first turn', () => {
+    Object.assign(controller, {
+      firstTurnState: 'rejected',
+      firstTurnRejected: true,
+      firstTurnKeyAvailable: true,
+      needsFirstTurnRetry: true,
+      errorCode: 'first_turn_rejected',
+    })
+    renderPane()
+    expect(screen.getByTestId('rdlens-mind-map-node-chat-first-turn-rejected')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('rdlens-mind-map-node-chat-rejected-retry'))
+    expect(controller.retryFirstTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks for model + scope consent and cancels without dispatching', () => {
+    Object.assign(controller, {
+      consentRequired: true,
+      consentFingerprint: 'scope-2',
+      errorCode: 'mind_map_consent_required',
+    })
+    renderPane()
+    const dialog = screen.getByTestId('rdlens-mind-map-node-chat-consent-dialog')
+    expect(dialog).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-mind-map-node-chat-consent-model').textContent).toContain(
+      'research.mindMapWorkspace.nodeChat.consentModel',
+    )
+    expect(screen.getByTestId('rdlens-mind-map-node-chat-consent-sources').textContent).toContain(
+      'research.mindMapWorkspace.nodeChat.consentSources',
+    )
+    fireEvent.click(screen.getByTestId('rdlens-mind-map-node-chat-consent-cancel'))
+    expect(controller.cancelConsent).toHaveBeenCalledTimes(1)
+    expect(controller.confirmConsent).not.toHaveBeenCalled()
+  })
+
+  it('confirms consent only on explicit confirm', () => {
+    Object.assign(controller, {
+      consentRequired: true,
+      errorCode: 'mind_map_consent_required',
+    })
+    renderPane()
+    fireEvent.click(screen.getByTestId('rdlens-mind-map-node-chat-consent-confirm'))
+    expect(controller.confirmConsent).toHaveBeenCalledTimes(1)
   })
 
   it('shows loading until the binding/history resolves', () => {

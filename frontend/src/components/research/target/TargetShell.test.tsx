@@ -46,7 +46,7 @@ const fixtureRows = vi.hoisted(() => ({
 
 const media = vi.hoisted(() => ({ wide: false }))
 // #1482：思维导图能力位（默认 false = 入口不渲染，既有用例布局不变）。
-const mindMapFixture = vi.hoisted(() => ({ read: false }))
+const mindMapFixture = vi.hoisted(() => ({ read: false, create: false }))
 const conversationFixture = vi.hoisted(() => ({
   send: vi.fn(async () => true),
   openSession: vi.fn(),
@@ -282,7 +282,7 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
       confirmedModelIsExternal: true,
       localModelUnavailableMessage: null,
       mindMapRead: mindMapFixture.read,
-      mindMapCreate: false,
+      mindMapCreate: mindMapFixture.create,
       mindMapNodeChat: false,
     }),
   }
@@ -2456,12 +2456,17 @@ describe('W3 #1191 目标壳编辑器 overlay 接线', () => {
 })
 
 describe('#1482 思维导图入口电接线', () => {
-  it('capability 开时从次级操作进入中央视图并可返回，能力关时不渲染入口', () => {
+  it('capability 开时从次级操作进入中央视图并可返回，能力关时禁用并给原因', () => {
     const first = renderShell()
-    expect(screen.queryByTestId('rdlens-target-secondary-mind-map')).toBeNull()
+    const disabled = screen.getByTestId('rdlens-target-secondary-mind-map')
+    expect(disabled).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('rdlens-target-secondary-mind-map-blocked').textContent).toContain(
+      'research.mindMapWorkspace.read.notFound',
+    )
     first.unmount()
 
     mindMapFixture.read = true
+    mindMapFixture.create = true
     renderShell()
     fireEvent.click(screen.getByTestId('rdlens-target-secondary-mind-map'))
     expect(screen.getByTestId('rdlens-target-secondary-mindmap')).toBeInTheDocument()

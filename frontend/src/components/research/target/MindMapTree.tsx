@@ -19,6 +19,7 @@ import {
 import { useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
+import type { MindMapNodeChatHost } from './MindMapNodeChatHost'
 import {
   buildMindMapTree,
   findMindMapNode,
@@ -61,6 +62,9 @@ interface MindMapTreeProps {
   onOpenExactVersion: (request: TargetReaderOpenRequest) => void
   /** #1482 PR4：节点会话面板（缺失 = PR2 只读详情行为不变）。 */
   nodePane?: React.ReactNode
+  /** PR6 follow-up：稳定 Host（存在时用固定 viewport 承载 portal 面板）。 */
+  nodeChatHost?: MindMapNodeChatHost | null
+  nodeChatEnabled?: boolean
   /** 窄屏全屏 sheet 的关闭入口；缺失时不渲染关闭按钮。 */
   onCloseNode?: () => void
 }
@@ -89,6 +93,8 @@ export function MindMapTree({
   selectedNode,
   onOpenExactVersion,
   nodePane,
+  nodeChatHost,
+  nodeChatEnabled,
   onCloseNode,
 }: MindMapTreeProps) {
   const citations =
@@ -97,7 +103,10 @@ export function MindMapTree({
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onCloseNode)
   onCloseRef.current = onCloseNode
-  const sheetOpen = nodePane !== undefined && selectedNode !== null && isSheet
+  const hostedPane =
+    nodeChatHost !== undefined && nodeChatHost !== null && nodeChatEnabled === true
+  const hasNodeChat = nodePane !== undefined || hostedPane
+  const sheetOpen = hasNodeChat && selectedNode !== null && isSheet
 
   useEffect(() => {
     if (!sheetOpen) return undefined
@@ -351,7 +360,7 @@ export function MindMapTree({
           role={isSheet ? 'dialog' : undefined}
           aria-modal={isSheet ? true : undefined}
           className={
-            nodePane !== undefined
+            hasNodeChat
               ? 'fixed inset-0 z-50 flex h-full w-full min-h-0 flex-col overflow-hidden bg-[var(--rdlens-surface)] px-4 py-4 focus:outline-none lg:static lg:z-auto lg:w-80 lg:shrink-0 lg:border-l lg:border-t-0'
               : 'w-full shrink-0 overflow-y-auto border-t px-4 py-4 lg:w-80 lg:border-l lg:border-t-0'
           }
@@ -359,7 +368,7 @@ export function MindMapTree({
           aria-label={t('research.mindMapWorkspace.read.nodeDetail')}
           data-testid="rdlens-mind-map-node-detail"
         >
-          {nodePane !== undefined && onCloseNode !== undefined ? (
+          {hasNodeChat && onCloseNode !== undefined ? (
             <div className="mb-2 flex shrink-0 justify-end">
               <Button
                 type="button"
@@ -414,7 +423,17 @@ export function MindMapTree({
               </ul>
             )}
           </div>
-          {nodePane}
+          {hostedPane ? (
+            <div
+              ref={(element) => {
+                nodeChatHost?.setViewport(element)
+              }}
+              className="flex min-h-0 flex-1 flex-col"
+              data-testid="rdlens-mind-map-node-chat-viewport"
+            />
+          ) : (
+            nodePane
+          )}
         </aside>
       ) : null}
     </div>

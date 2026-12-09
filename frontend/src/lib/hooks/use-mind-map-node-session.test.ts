@@ -6,6 +6,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  acknowledgeExternalEgressConsent,
   createChatSession,
   getResearchChatSession,
   openResearchChatStream,
@@ -21,6 +22,7 @@ import type { ResearchMindMapDocument, ResearchMindMapNode } from '@/lib/researc
 import { useMindMapNodeSession } from './use-mind-map-node-session'
 
 vi.mock('@/lib/research/api', () => ({
+  acknowledgeExternalEgressConsent: vi.fn(),
   createChatSession: vi.fn(),
   getResearchChatSession: vi.fn(),
   openResearchChatStream: vi.fn(),
@@ -76,7 +78,7 @@ function detail(options: {
   messages?: unknown[]
   cards?: unknown[]
   nextCursor?: string | null
-  firstTurnState?: 'accepted' | 'not_started'
+  firstTurnState?: 'accepted' | 'not_started' | 'rejected' | 'unknown'
   key?: string | null
 } = {}) {
   return {
@@ -850,6 +852,118 @@ describe('useMindMapNodeSession', () => {
       expect(live?.citations).toHaveLength(1)
       expect(live?.status).toBe('done')
     })
+  })
+
+  it('does not auto-send a rejected first turn and reuses the server key on explicit retry', async () => {
+    setup({
+      create: createPayload({ first_turn_state: 'rejected', first_turn_idempotency_key: KEY }),
+      detail: detail({ firstTurnState: 'rejected', key: KEY }),
+    })
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    expect(result.current.firstTurnState).toBe('rejected')
+    expect(result.current.needsFirstTurnRetry).toBe(true)
+    expect(streamMock).not.toHaveBeenCalled()
+
+    streamMock.mockImplementation((options) => {
+      done(options as unknown as StreamOptions)
+      return vi.fn()
+    })
+    let retried = false
+    await act(async () => {
+      retried = await result.current.retryFirstTurn()
+    })
+    expect(retried).toBe(true)
+    expect(streamMock).toHaveBeenCalledTimes(1)
+    const options = streamMock.mock.calls[0][0] as unknown as StreamOptions
+    expect(options.request.first_turn_idempotency_key).toBe(KEY)
+  })
+
+  it('never mints a new key for rejected state when the local key is gone', async () => {
+    setup({
+      create: createPayload({ first_turn_state: 'rejected' }),
+      detail: detail({ firstTurnState: 'rejected', key: null }),
+    })
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    expect(result.current.firstTurnState).toBe('rejected')
+    expect(result.current.needsFirstTurnRetry).toBe(false)
+    expect(streamMock).not.toHaveBeenCalled()
+    let retried = true
+    await act(async () => {
+      retried = await result.current.retryFirstTurn()
+    })
+    expect(retried).toBe(false)
+    expect(streamMock).not.toHaveBeenCalled()
+  })
+
+  it('does not auto-send an unknown first turn and refuses to mint a new key', async () => {
+    setup({
+      create: createPayload({ first_turn_state: 'unknown' }),
+      detail: detail({ firstTurnState: 'unknown', key: null }),
+    })
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    expect(result.current.firstTurnState).toBe('unknown')
+    expect(streamMock).not.toHaveBeenCalled()
+
+    let retried = true
+    await act(async () => {
+      retried = await result.current.retryFirstTurn()
+    })
+    expect(retried).toBe(false)
+    expect(streamMock).not.toHaveBeenCalled()
+  })
+
+  it('cancel consent keeps the submission unsent (zero POST)', async () => {
+    setup()
+    streamMock.mockImplementation((options) => {
+      const opts = options as unknown as StreamOptions
+      opts.onHttpError(409, { detail: { code: 'mind_map_consent_required' } })
+      return vi.fn()
+    })
+    const { result } = mount()
+    await waitFor(() => expect(result.current.consentRequired).toBe(true))
+    expect(streamMock).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      result.current.cancelConsent()
+    })
+    expect(result.current.consentRequired).toBe(false)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(streamMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('confirm consent acks scope and replays the same submission once', async () => {
+    setup()
+    const ackMock = vi.mocked(acknowledgeExternalEgressConsent)
+    ackMock.mockResolvedValue({
+      consent: { scope_hash: 'scope-2' },
+    } as never)
+    streamMock.mockImplementation((options) => {
+      const opts = options as unknown as StreamOptions
+      opts.onHttpError(409, { detail: { code: 'mind_map_consent_required' } })
+      return vi.fn()
+    })
+    const { result } = mount()
+    await waitFor(() => expect(result.current.consentRequired).toBe(true))
+    const first = streamMock.mock.calls[0][0] as unknown as StreamOptions
+
+    streamMock.mockImplementation((options) => {
+      done(options as unknown as StreamOptions)
+      return vi.fn()
+    })
+    await act(async () => {
+      await result.current.confirmConsent()
+    })
+    expect(ackMock).toHaveBeenCalledWith('proj_1')
+    expect(result.current.consentRequired).toBe(false)
+    expect(result.current.consentFingerprint).toBe('scope-2')
+    expect(streamMock).toHaveBeenCalledTimes(2)
+    const replay = streamMock.mock.calls[1][0] as unknown as StreamOptions
+    expect(replay.request.first_turn_idempotency_key).toBe(first.request.first_turn_idempotency_key)
   })
 
   it('keeps ids namespaced so two nodes never share localStorage state', () => {

@@ -521,6 +521,8 @@ export function ResearchChatPanel({
   noteContextEnabled,
   onNoteContextResubmit,
   onOpenNoteContextJob,
+  initialQuery = '',
+  onQueryChange,
 }: {
   turns: ResearchChatTurn[]
   isStreaming: boolean
@@ -717,9 +719,13 @@ export function ResearchChatPanel({
   noteContextEnabled?: boolean
   onNoteContextResubmit?: (turn: ResearchChatTurn) => void
   onOpenNoteContextJob?: (jobId: string, trigger: HTMLElement | null) => void
+  /** 非 editor 接线模式的初始输入（如节点对话的本地草稿）。 */
+  initialQuery?: string
+  /** 非 editor 接线模式的输入变化（宿主可持久化；发送成功会收到空串）。 */
+  onQueryChange?: (text: string) => void
 }) {
   const { t, language } = useTranslation()
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialQuery)
   const [scope, setScope] = useState<ResearchSynthesisScope>('relevant')
   // PR-4：editor 接线标记——undefined 表示宿主未装配 runtime（过渡回退）。
   const wired = editorSnapshot !== undefined
@@ -1363,7 +1369,10 @@ export function ResearchChatPanel({
       // PR-10：宿主写入的预填文本不是“加载时已存在的持久草稿”，不得触发冷启动查回。
       markDraftUserAuthored(prefill.text)
       if (wired) onDraftChange?.(prefill.text)
-      else setQuery(prefill.text)
+      else {
+        setQuery(prefill.text)
+        onQueryChange?.(prefill.text)
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅响应 seq 递增
   }, [prefill?.seq])
@@ -1637,7 +1646,10 @@ export function ResearchChatPanel({
     }
     // PR-4：接线后正文原样提交（不 trim 覆盖草稿），空值校验仍用 trimmed。
     void onSend(wired ? rawText : trimmed, selectionWithScope).then((sent) => {
-      if (sent && !wired) setQuery('')
+      if (sent && !wired) {
+        setQuery('')
+        onQueryChange?.('')
+      }
       // P1-2（§5.7.1）：派发成功后阅读位置固定到最新（follow_tail=true）。
       if (sent && wired) settleFollowTailRef.current()
     })
@@ -2668,7 +2680,10 @@ export function ResearchChatPanel({
           <div className="flex gap-2">
             <Input
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value)
+                onQueryChange?.(event.target.value)
+              }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') submit()
               }}

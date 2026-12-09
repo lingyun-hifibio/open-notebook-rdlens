@@ -39,6 +39,7 @@ import { projectCompareDeclaredSelection } from '../ComparePanel'
 import { TargetSecondaryView } from './TargetSecondaryView'
 import { TargetTopicOverview } from './TargetTopicOverview'
 import { MindMapPanel } from './MindMapPanel'
+import { MindMapNodeChatHostProvider } from './MindMapNodeChatHost'
 import { TargetReaderFocus } from './TargetReaderFocus'
 import { TargetEditorFocus } from './TargetEditorFocus'
 import {
@@ -244,7 +245,7 @@ function TargetShellBody({
   const jobsController = useResearchJobsController()
   const scopeApi = useResearchScope()
   const sourcesQuery = useResearchSources(projectId)
-  const { runGuarded, confirmedModelIsExternal, mindMapRead } =
+  const { runGuarded, confirmedModelIsExternal, mindMapRead, mindMapCreate } =
     useResearchGlobalModel()
   const viewportWidth = useViewportWidth()
   const isWideViewport = useMediaQuery(`(min-width: ${TARGET_THREE_COLUMN_VIEWPORT}px)`)
@@ -784,6 +785,16 @@ function TargetShellBody({
   const readerReturnAvailable =
     readerRequest !== null && readerRequest.origin === 'citation' && returnTarget !== null
 
+  const mindMapBlockedReason = !mindMapRead
+    ? t('research.mindMapWorkspace.read.notFound')
+    : !mindMapCreate
+      ? t('research.mindMapWorkspace.create.disabled')
+      : isAdminReadonly
+        ? t('research.mindMapWorkspace.create.adminReadonly')
+        : !conversation.canExecute
+          ? conversation.blockedHint || t('research.mindMapWorkspace.create.modelUnavailable')
+          : null
+
   const layoutStyle = {
     borderColor: 'var(--rdlens-line)',
     backgroundColor: 'var(--rdlens-paper)',
@@ -792,9 +803,18 @@ function TargetShellBody({
   const paneTitle = rightPane === null ? null : t(TARGET_RIGHT_PANE_TITLE_KEYS[rightPane])
 
   return (
-    <div
-      ref={shellRef}
-      className="rdlens-target-shell flex h-full min-h-0 flex-col"
+    <MindMapNodeChatHostProvider
+      projectId={projectId}
+      viewerId={userId ?? null}
+      role={role}
+      authGeneration={authGeneration ?? 0}
+      active={centerView === 'mindmap'}
+      jobId={mindMapJobId}
+      onOpenExactVersion={startReader}
+    >
+      <div
+        ref={shellRef}
+        className="rdlens-target-shell flex h-full min-h-0 flex-col"
       style={layoutStyle}
       data-testid="rdlens-target-shell"
       data-breakpoint={breakpoint}
@@ -878,6 +898,7 @@ function TargetShellBody({
               compareAvailable={secondaryAvailable}
               onOpenMindMap={() => openMindMap(null)}
               mindMapAvailable={mindMapRead}
+              mindMapBlockedReason={mindMapBlockedReason}
               secondaryBlockedReason={scopeBlockedText}
               compactScopeChip={composerScopeLabel}
               selectionChip={selectionChip}
@@ -1075,6 +1096,7 @@ function TargetShellBody({
           viewportWidth={viewportWidth}
         />
       )}
-    </div>
+      </div>
+    </MindMapNodeChatHostProvider>
   )
 }

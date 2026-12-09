@@ -67,6 +67,7 @@ export function TargetConversation({
   compareAvailable,
   onOpenMindMap,
   mindMapAvailable = false,
+  mindMapBlockedReason = null,
   secondaryBlockedReason,
   compactScopeChip,
   onCompactScopeChipActivate,
@@ -104,6 +105,7 @@ export function TargetConversation({
   /** #1482：打开思维导图中央视图（`mind_map_read` 严格 true 时渲染入口）。 */
   onOpenMindMap?: () => void
   mindMapAvailable?: boolean
+  mindMapBlockedReason?: string | null
   /** 空 selected 时次级操作的阻断原因（F4，与 composer 同源） */
   secondaryBlockedReason: string | null
   compactScopeChip: string | null
@@ -444,6 +446,7 @@ export function TargetConversation({
             compareAvailable={compareAvailable}
             onOpenMindMap={onOpenMindMap}
             mindMapAvailable={mindMapAvailable}
+            mindMapBlockedReason={mindMapBlockedReason}
             secondaryBlockedReason={secondaryBlockedReason}
             compactScopeChip={compactScopeChip}
             onCompactScopeChipActivate={onCompactScopeChipActivate}
