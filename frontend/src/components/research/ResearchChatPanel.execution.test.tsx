@@ -43,10 +43,11 @@ function execution(
   send: ContextSendState = 'sent',
   reason = 'completed',
   taskReason = 'completed',
+  currentOverrides: Partial<ContextExecution['current']> = {},
 ): ContextExecution {
   return {
     contract: 'context-execution-v1',
-    current: leg(send, reason),
+    current: leg(send, reason, currentOverrides),
     task: leg('sent', taskReason, {
       modelCalls: 7,
       usage: { inputTokens: 70, outputTokens: 30 },
@@ -103,9 +104,9 @@ describe('ResearchChatPanel：每轮执行事实徽标', () => {
       'completed',
       'pre_accept_blocked',
       'pre_send_blocked',
-      'vetoed',
-      'consent_revoked',
-      'preflight_unavailable',
+      'provider_rejected',
+      'output_budget_exhausted',
+      'outcome_unknown',
       'unrecorded',
     ]
     for (const send of sends) {
@@ -125,12 +126,28 @@ describe('ResearchChatPanel：每轮执行事实徽标', () => {
     }
   })
 
-  it('未知 reason 保留原文并回退「未记录」文案', () => {
+  it('已记录但未知的 reason 保留原文并显示「未知（原文）」', () => {
     renderPanel([turn({ contextExecution: execution('sent', 'brand_new') })])
     const badge = screen.getByTestId('chat-turn-execution')
     expect(badge.getAttribute('data-reason')).toBe('brand_new')
-    expect(badge.textContent).toContain('research.execution.reason.unrecorded')
-    expect(badge.textContent).toContain('（brand_new）')
+    expect(badge.textContent).toContain('research.execution.reason.unknownValue')
+    expect(badge.textContent).not.toContain('research.execution.reason.unrecorded')
+  })
+
+  it('current.model_calls 只表达存在性：0 → 未调用，>0 → 已调用', () => {
+    const { unmount } = renderPanel([
+      turn({
+        contextExecution: execution('not_sent', 'pre_accept_blocked', 'pre_accept_blocked', {
+          modelCalls: 0,
+        }),
+      }),
+    ])
+    const zero = screen.getByTestId('chat-turn-execution')
+    expect(zero.textContent).toContain('research.execution.modelCallsCurrentNotCalled')
+    unmount()
+    renderPanel([turn({ contextExecution: execution('sent', 'completed') })])
+    const called = screen.getByTestId('chat-turn-execution')
+    expect(called.textContent).toContain('research.execution.modelCallsCurrentCalled')
   })
 
   it('缺 context_execution → 「未知（未记录）」，不当成已发送/未发送', () => {
@@ -153,6 +170,19 @@ describe('ResearchChatPanel：每轮执行事实徽标', () => {
 
   it('乐观 pending + sent：保留进行中指示', () => {
     renderPanel([turn({ status: 'streaming', contextExecution: execution('sent', 'completed') })], true)
+    expect(screen.getByTestId('chat-streaming')).not.toBeNull()
+  })
+
+  it('上一轮 not_sent + 新一轮 streaming（尚无事实）→ 进行中仍可见', () => {
+    // 回归：会话级「最近一条带事实的 turn」会落到上一轮 not_sent，
+    // 把本轮进行中误隐藏；判定必须只认正在流式的那一轮。
+    renderPanel(
+      [
+        turn({ id: 'u1', content: 'q1', contextExecution: execution('not_sent', 'pre_send_blocked') }),
+        turn({ id: 'u2', content: 'q2', status: 'streaming', contextExecution: undefined }),
+      ],
+      true,
+    )
     expect(screen.getByTestId('chat-streaming')).not.toBeNull()
   })
 })

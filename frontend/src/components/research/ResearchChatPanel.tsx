@@ -281,8 +281,9 @@ function latestExecution(turns: readonly ResearchChatTurn[]): ContextExecution |
  * 诚实呈现（优先级：真实事实 > 乐观状态）：
  * - `send` 只有 sent/not_sent/unknown；响应缺段 → 「未知（未记录）」，
  *   绝不显示成已发送或未发送；
- * - reason 未知值保留原文（`未记录（<原文>）`），不猜语义；
- * - `model_calls`/`usage` 缺失显示「未知」，不显示 0。
+ * - reason 已记录但未知 → 「未知（<原文>）」，与整段未记录的「未记录」区分；
+ * - `usage` 缺失显示「未知」，不显示 0；`current.model_calls` 只表示本轮
+ *   是否调用过模型（已调用/未调用），`task.model_calls` 才是次数。
  */
 function ExecutionFacts({
   execution,
@@ -305,10 +306,18 @@ function ExecutionFacts({
     ? t('research.execution.reason.unrecorded')
     : view.isKnownReason
       ? t(view.reasonLabelKey)
-      : `${t('research.execution.reason.unrecorded')}（${view.reason}）`
+      : t(view.reasonLabelKey, { reason: view.reason })
+  // #1502 P6（复审修复）：current 的 model_calls 是 0/1 存在性，只回答
+  // 「本轮是否调用过模型」；次数语义只属于 task 汇总，不能把 1 当次数展示。
   const modelCalls = view.modelCalls === null
     ? t('research.execution.modelCallsUnknown')
-    : t('research.execution.modelCalls', { count: view.modelCalls })
+    : scope === 'current'
+      ? t(
+          view.modelCalls > 0
+            ? 'research.execution.modelCallsCurrentCalled'
+            : 'research.execution.modelCallsCurrentNotCalled',
+        )
+      : t('research.execution.modelCalls', { count: view.modelCalls })
   const usage = view.usage === null
     ? t('research.execution.usageUnknown')
     : t('research.execution.usage', {
@@ -1146,7 +1155,24 @@ export function ResearchChatPanel({
   // 「进行中」指示；是否真的发送/完成以执行事实为准（not_sent 时不显示
   // 进行中，避免把「未发送」呈现成「正在生成」）。
   const sessionExecution = latestExecution(renderedTurns)
-  const sessionExecutionView = resolveExecutionView(sessionExecution)
+  // #1502 P6（复审修复）：进行中判定只认**正在流式的那一轮**的执行事实。
+  // 会话级「最近一条带事实的 turn」会在「上一轮 not_sent + 新一轮刚开始
+  // 流式（尚无事实）」时落到上一轮，把本轮进行中误隐藏。命中正在流式的
+  // 一轮即停，即使它还没有执行事实也不得回落到更早轮次。
+  const streamingExecution: ContextExecution | null = (() => {
+    const live = liveSnapshot?.turn ?? null
+    if (live !== null && live.state !== 'terminal' && live.state !== 'idle') {
+      return live.contextExecution ?? null
+    }
+    for (let index = renderedTurns.length - 1; index >= 0; index -= 1) {
+      const row = renderedTurns[index]
+      if (row !== undefined && (row.status === 'streaming' || row.status === 'reconnecting')) {
+        return row.contextExecution ?? null
+      }
+    }
+    return null
+  })()
+  const streamingExecutionView = resolveExecutionView(streamingExecution)
 
   // Issue #1013（D1-E-2）§2.10：返回原回答滚动——目标不在已加载页时按既有
   // 游标继续取（最多 10 页 / 1000 条）；仍找不到 → position_unavailable 文案
@@ -2465,7 +2491,7 @@ export function ResearchChatPanel({
                 )}
               </div>
             ))}
-        {isStreaming && sessionExecutionView.send !== 'not_sent' && (
+        {isStreaming && streamingExecutionView.send !== 'not_sent' && (
           <p className="text-xs text-muted-foreground" data-testid="chat-streaming">
             {t('research.chatStreaming')}
           </p>

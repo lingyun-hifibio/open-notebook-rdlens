@@ -18,9 +18,9 @@ const REASONS = [
   'completed',
   'pre_accept_blocked',
   'pre_send_blocked',
-  'vetoed',
-  'consent_revoked',
-  'preflight_unavailable',
+  'provider_rejected',
+  'output_budget_exhausted',
+  'outcome_unknown',
   'unrecorded',
 ] as const
 
@@ -34,9 +34,9 @@ const REASON_LABEL: Record<(typeof REASONS)[number], string> = {
   completed: '本轮已完成',
   pre_accept_blocked: '受理前被阻止',
   pre_send_blocked: '发送前被阻止',
-  vetoed: '被否决',
-  consent_revoked: '同意已撤销',
-  preflight_unavailable: '预检不可用',
+  provider_rejected: '供应商拒绝',
+  output_budget_exhausted: '输出预算耗尽',
+  outcome_unknown: '结果未知',
   unrecorded: '未记录',
 }
 
@@ -87,6 +87,43 @@ describe('execution-state：3×7 矩阵', () => {
   }
 })
 
+describe('execution-state：后端权威 reason × send 合法组合', () => {
+  // 后端语义（context-execution-v1）：completed/provider_rejected/
+  // output_budget_exhausted 只可能出现在已发送轮；pre_* 阻断发生在发送前；
+  // outcome_unknown 表示可能已发送但无法确认；unrecorded 是缺事实兜底。
+  const LEGAL_SENDS: Record<(typeof REASONS)[number], readonly (typeof SENDS)[number][]> = {
+    completed: ['sent'],
+    pre_accept_blocked: ['not_sent'],
+    pre_send_blocked: ['not_sent'],
+    provider_rejected: ['sent'],
+    output_budget_exhausted: ['sent'],
+    outcome_unknown: ['sent', 'unknown'],
+    unrecorded: ['sent', 'not_sent', 'unknown'],
+  }
+
+  it('每个真实码的合法 send 组合都原样呈现且判为已知', () => {
+    for (const reason of REASONS) {
+      for (const send of LEGAL_SENDS[reason]) {
+        const view = resolveExecutionView(
+          parseContextExecution(wire({ current: leg(send, reason) })),
+        )
+        expect(view.send).toBe(send)
+        expect(view.reason).toBe(reason)
+        expect(view.isKnownReason).toBe(true)
+        expect(view.reasonLabelKey).toBe(`research.execution.reason.${reason}`)
+      }
+    }
+  })
+
+  it('解析器不按 reason 改写 send（异常组合原样保留，不伪造）', () => {
+    const view = resolveExecutionView(
+      parseContextExecution(wire({ current: leg('unknown', 'completed') })),
+    )
+    expect(view.send).toBe('unknown')
+    expect(view.reason).toBe('completed')
+  })
+})
+
 describe('execution-state：current 与 task 分开呈现', () => {
   it('task 保留整段会话的 model_calls/usage，不复用 current', () => {
     const execution = parseContextExecution(wire({
@@ -110,13 +147,13 @@ describe('execution-state：current 与 task 分开呈现', () => {
 })
 
 describe('execution-state：未知值回退', () => {
-  it('未知 reason 保留原文，文案回退「未记录」而不是猜语义', () => {
+  it('已记录但未知的 reason 保留原文，文案为「未知（原文）」而不是未记录', () => {
     const execution = parseContextExecution(wire({ current: leg('sent', 'brand_new_reason') }))
     const view = resolveExecutionView(execution)
     expect(view.reason).toBe('brand_new_reason')
     expect(view.isKnownReason).toBe(false)
-    expect(view.reasonLabel).toBe('未记录')
-    expect(view.reasonLabelKey).toBe('research.execution.reason.unrecorded')
+    expect(view.reasonLabel).toBe('未知')
+    expect(view.reasonLabelKey).toBe('research.execution.reason.unknownValue')
   })
 
   it('reason 缺失/空白/非字符串 → unrecorded；超长截断到 128', () => {

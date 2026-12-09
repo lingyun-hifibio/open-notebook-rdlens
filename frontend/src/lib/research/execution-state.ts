@@ -17,8 +17,10 @@
  * - `send` 只有三值：`sent`/`not_sent`/`unknown`；任何缺失/非法值一律
  *   `unknown`，**绝**降级成 `not_sent`（伪造「未发送」）或 `sent`（伪造成功）。
  * - `usage`/`model_calls` 缺失或非法保持 `null`（未知），不得显示 0。
- * - `reason` 是开放字符串：已知 7 值做本地化映射，未知值保留原文并按
- *   `unrecorded` 展示（不猜语义）。
+ * - `reason` 是开放字符串：后端权威 7 码（completed / pre_accept_blocked /
+ *   pre_send_blocked / provider_rejected / output_budget_exhausted /
+ *   outcome_unknown / unrecorded）做本地化映射；已记录但未知的码保留原文
+ *   并按「未知（原文）」展示，绝不伪装成 `unrecorded`（不猜语义）。
  * - `current` = 最近一轮，`task` = 整段会话；同 Stage 多轮时二者不同，
  *   必须分开呈现。
  */
@@ -34,9 +36,9 @@ export type ContextExecutionReason =
   | 'completed'
   | 'pre_accept_blocked'
   | 'pre_send_blocked'
-  | 'vetoed'
-  | 'consent_revoked'
-  | 'preflight_unavailable'
+  | 'provider_rejected'
+  | 'output_budget_exhausted'
+  | 'outcome_unknown'
   | 'unrecorded'
 
 /** 真实 token 用量（wire 为 snake_case，投影后 camelCase）。 */
@@ -68,12 +70,13 @@ export interface ExecutionView {
   readonly send: ContextSendState
   /** 原始 reason（保留未知值原文，供「保留原文」展示）。 */
   readonly reason: string
-  /** 已知 reason 的中文标准短语；未知 reason 回退「未记录」。 */
+  /** 已知 send 的中文标准短语。 */
   readonly sendLabel: string
+  /** 已知 reason 的中文标准短语；已记录未知识别为「未知」（原文另附）。 */
   readonly reasonLabel: string
   readonly sendLabelKey: string
   readonly reasonLabelKey: string
-  /** 原始 reason 是否属于已知枚举（未知时组件追加原文）。 */
+  /** 原始 reason 是否属于已知枚举（未知时组件按「未知（原文）」渲染）。 */
   readonly isKnownReason: boolean
   readonly modelCalls: number | null
   readonly usage: ContextExecutionUsage | null
@@ -97,15 +100,27 @@ const REASON_LABELS: Record<ContextExecutionReason, LabelPair> = {
   completed: { label: '本轮已完成', key: 'research.execution.reason.completed' },
   pre_accept_blocked: { label: '受理前被阻止', key: 'research.execution.reason.pre_accept_blocked' },
   pre_send_blocked: { label: '发送前被阻止', key: 'research.execution.reason.pre_send_blocked' },
-  vetoed: { label: '被否决', key: 'research.execution.reason.vetoed' },
-  consent_revoked: { label: '同意已撤销', key: 'research.execution.reason.consent_revoked' },
-  preflight_unavailable: { label: '预检不可用', key: 'research.execution.reason.preflight_unavailable' },
+  provider_rejected: { label: '供应商拒绝', key: 'research.execution.reason.provider_rejected' },
+  output_budget_exhausted: {
+    label: '输出预算耗尽',
+    key: 'research.execution.reason.output_budget_exhausted',
+  },
+  outcome_unknown: { label: '结果未知', key: 'research.execution.reason.outcome_unknown' },
   unrecorded: { label: '未记录', key: 'research.execution.reason.unrecorded' },
 }
 
 const UNRECORDED_LABEL: LabelPair = {
   label: '未记录',
   key: 'research.execution.reason.unrecorded',
+}
+
+/**
+ * 已记录但不在已知词表的 reason：文案是「未知（原文）」，
+ * 与「整段未记录」（`unrecorded`）严格区分，避免把后端新码说成未记录。
+ */
+const UNKNOWN_REASON_LABEL: LabelPair = {
+  label: '未知',
+  key: 'research.execution.reason.unknownValue',
 }
 
 /** reason 最大保留长度（防畸形巨型字符串撑爆 DOM；不改变语义）。 */
@@ -191,7 +206,11 @@ function legView(leg: ContextExecutionLeg, recorded: boolean): ExecutionView {
   const send = SEND_LABELS[leg.send]
   const reason = leg.reason
   const known = isKnownReason(reason)
-  const reasonLabel = known ? REASON_LABELS[reason] : UNRECORDED_LABEL
+  const reasonLabel = leg.reason === 'unrecorded'
+    ? UNRECORDED_LABEL
+    : known
+      ? REASON_LABELS[reason]
+      : UNKNOWN_REASON_LABEL
   return {
     send: leg.send,
     reason,
