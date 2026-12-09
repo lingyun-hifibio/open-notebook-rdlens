@@ -21,6 +21,7 @@ import {
 import { translateOrFallback } from '@/lib/locales/translate-or-fallback'
 import { TargetOutcomesPane } from './TargetOutcomesPane'
 import { ExecutionFacts, ResearchJobDetailFacts, jobStageText } from '../ResearchJobList'
+import { CoverageJobDetails } from '../CoverageJobDetails'
 import {
   TARGET_RIGHT_PANE_TITLE_KEYS,
   type TargetCitationPreview,
@@ -761,6 +762,32 @@ function TaskHistory({
                         : (jobId) => void onEnsureJobDetails([jobId], { retryFailed: true })
                     }
                   />
+                  {/* #1502 P8：research_coverage 的逐篇状态/计数复用旧壳
+                      CoverageJobDetails；详情只来自 P7 的 jobDetails（denied
+                      时 detailView 回退列表行 → 显示同步中，不泄漏受限段）。 */}
+                  {job.job_type === 'research_coverage' ||
+                  job.coverage !== undefined ||
+                  detailView.coverage !== undefined ? (
+                    <div className="mt-2">
+                      <CoverageJobDetails
+                        job={detailView}
+                        onRetry={
+                          onEnsureJobDetails === undefined
+                            ? undefined
+                            : async (jobId) => {
+                                await onEnsureJobDetails([jobId], { retryFailed: true })
+                                return true
+                              }
+                        }
+                        executionFactsSlot={
+                          <ExecutionFacts
+                            job={detailView}
+                            testId="rdlens-target-task-coverage-execution"
+                          />
+                        }
+                      />
+                    </div>
+                  ) : null}
                 </details>
                 {mindMapReadable &&
                 job.job_type === 'mind_map' &&
