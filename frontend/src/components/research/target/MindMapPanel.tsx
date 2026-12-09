@@ -116,12 +116,13 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   }, [confirmedModelId, confirmedModelIsExternal, responseLanguage])
 
   const sources = useMemo(() => sourcesQuery.data?.items ?? [], [sourcesQuery.data])
-  // 服务端只接受 ready 来源；默认 all/恢复选材都不得把 pending/stale 送进
-  // 创建请求（任一非 ready 即 422 `mind_map_source_invalid`）。
+  // 后端契约 `source_states: [ready, stale]`：stale 仍可读、可生成；默认
+  // all/恢复选材都不得把 pending/failed 送进创建请求（否则 422
+  // `mind_map_source_invalid`）。
   const availableSourceIds = useMemo(
     () =>
       sources
-        .filter((source) => source.status === 'ready')
+        .filter((source) => source.status === 'ready' || source.status === 'stale')
         .map((source) => source.source_id)
         .filter((id): id is string => id !== null),
     [sources],

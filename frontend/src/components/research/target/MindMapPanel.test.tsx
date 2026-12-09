@@ -335,7 +335,7 @@ describe('MindMapPanel capability gating', () => {
     )
   })
 
-  it('keeps only ready sources in the default all scope', async () => {
+  it('keeps ready and stale sources in the default all scope', async () => {
     state.scope = { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: null }
     state.sources = [
       { source_id: 'src_ready', document_id: 'doc_1', document_version: 'v1', status: 'ready' },
@@ -346,7 +346,23 @@ describe('MindMapPanel capability gating', () => {
     render(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
     fireEvent.click(screen.getByTestId('rdlens-mind-map-create'))
     await waitFor(() => expect(state.createMindMap).toHaveBeenCalledTimes(1))
-    expect(state.createMindMap.mock.calls[0][0].sourceIds).toEqual(['src_ready'])
+    expect(state.createMindMap.mock.calls[0][0].sourceIds).toEqual(['src_ready', 'src_stale'])
+  })
+
+  it('allows submitting a single stale source', async () => {
+    state.scope = {
+      mode: 'single',
+      sourceIds: [],
+      noteIds: [],
+      singleSourceId: 'src_stale',
+    }
+    state.sources = [
+      { source_id: 'src_stale', document_id: 'doc_3', document_version: 'v1', status: 'stale' },
+    ]
+    render(<MindMapPanel initialJobId={null} onOpenExactVersion={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('rdlens-mind-map-create'))
+    await waitFor(() => expect(state.createMindMap).toHaveBeenCalledTimes(1))
+    expect(state.createMindMap.mock.calls[0][0].sourceIds).toEqual(['src_stale'])
   })
 
   it('blocks all scope before the server when more than 200 sources are ready', () => {
