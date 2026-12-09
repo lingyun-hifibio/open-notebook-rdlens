@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderHook, act } from '@testing-library/react'
+import { renderHook, act, waitFor } from '@testing-library/react'
 import { useResearchJobs, POLL_INTERVAL_MS, PURGE_CONFIRM_DELAY_MS, readStoredJobIds } from './use-research-jobs'
 import {
   cancelJob,
   createCompare,
+  createMindMap,
   getJob,
   listJobs,
   retryCoverageJob,
@@ -24,6 +25,7 @@ const MODEL = 'm-local'
 vi.mock('@/lib/research/api', () => ({
   saveResultFromResult: vi.fn(),
   createCompare: vi.fn(),
+  createMindMap: vi.fn(),
   getJob: vi.fn(),
   // Issue #311：必须给默认空页——裸 vi.fn() 返回 undefined 会让
   // refreshList 抛 TypeError 被静默 catch 吞掉，测试假绿
@@ -1117,5 +1119,89 @@ describe('useResearchJobs RWV2-41 coverage 富化与权威对账', () => {
     })
     expect(result.current.jobs.some((j) => j.job_id === 'job_new')).toBe(true)
     expect(getJob).toHaveBeenCalledWith('proj_1', 'job_new')
+  })
+})
+
+describe('#1482 createMindMap', () => {
+  it('空来源/空模型本地拒绝，不发请求', async () => {
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    const empty = await result.current.createMindMap({
+      sourceIds: [],
+      modelId: MODEL,
+      idempotencyKey: 'ik-1',
+    })
+    expect(empty).toMatchObject({ ok: false, code: 'mind_map_no_eligible_sources' })
+    const noModel = await result.current.createMindMap({
+      sourceIds: ['src_1'],
+      modelId: '',
+      idempotencyKey: 'ik-1',
+    })
+    expect(noModel).toMatchObject({ ok: false, code: 'mind_map_model_unavailable' })
+    expect(createMindMap).not.toHaveBeenCalled()
+  })
+
+  it('去重来源、透传幂等键/语言/聚焦并登记返回 Job', async () => {
+    vi.mocked(createMindMap).mockResolvedValue({
+      request_id: 'req',
+      generation_id: 'gen',
+      job_id: 'job_mind',
+      status: 'queued',
+    })
+    vi.mocked(getJob).mockResolvedValue(job('job_mind', 'queued', { job_type: 'mind_map' }))
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    let created: Awaited<ReturnType<typeof result.current.createMindMap>> | null = null
+    await act(async () => {
+      created = await result.current.createMindMap({
+        sourceIds: ['src_1', 'src_1', ''],
+        modelId: MODEL,
+        idempotencyKey: 'ik-mind',
+        responseLanguage: 'zh',
+        focus: '  重点  ',
+      })
+    })
+    expect(created).toEqual({ ok: true, jobId: 'job_mind' })
+    expect(createMindMap).toHaveBeenCalledWith(
+      'proj_1',
+      {
+        source_ids: ['src_1'],
+        model_id: MODEL,
+        response_language: 'zh',
+        focus: '重点',
+      },
+      { idempotencyKey: 'ik-mind' },
+    )
+    expect(readStoredJobIds('proj_1')).toContain('job_mind')
+    await waitFor(() => expect(getJob).toHaveBeenCalledWith('proj_1', 'job_mind'))
+  })
+
+  it('服务端失败/缺 job_id 回传错误且不登记', async () => {
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    vi.mocked(createMindMap).mockRejectedValueOnce(
+      Object.assign(new Error('budget'), {
+        isAxiosError: true,
+        response: { status: 422, data: { detail: { code: 'mind_map_budget_invalid' } } },
+      }),
+    )
+    let failed: Awaited<ReturnType<typeof result.current.createMindMap>> | null = null
+    await act(async () => {
+      failed = await result.current.createMindMap({
+        sourceIds: ['src_1'],
+        modelId: MODEL,
+        idempotencyKey: 'ik-2',
+      })
+    })
+    expect(failed).toMatchObject({ ok: false, code: 'mind_map_budget_invalid' })
+
+    vi.mocked(createMindMap).mockResolvedValueOnce({} as never)
+    let malformed: Awaited<ReturnType<typeof result.current.createMindMap>> | null = null
+    await act(async () => {
+      malformed = await result.current.createMindMap({
+        sourceIds: ['src_1'],
+        modelId: MODEL,
+        idempotencyKey: 'ik-3',
+      })
+    })
+    expect(malformed).toMatchObject({ ok: false, code: 'mind_map_invalid_response' })
+    expect(readStoredJobIds('proj_1')).not.toContain(undefined)
   })
 })

@@ -164,7 +164,9 @@ export function TargetReaderFocus({
   const downloadFailed = media.file.status === 'error'
   // §2.4：仅 `file_available === true` 且详情就绪时才提供原文件下载（不伪造入口）。
   const fileAvailable =
-    media.detailStatus === 'ready' && media.detail?.file_available === true
+    media.canDownload !== false &&
+    media.detailStatus === 'ready' &&
+    media.detail?.file_available === true
   const downloadUnavailableReason = fileAvailable
     ? null
     : t('research.target.reader.downloadUnavailable')
