@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
 import { ResearchScopeProvider } from '@/lib/research/scope'
@@ -344,5 +344,34 @@ describe('ResearchActivityCenter（RWV2-41）', () => {
     expect(screen.queryByTestId('job-detail-coverage')).toBeNull()
     // 拒绝后不停读重试（不再重复回源的判定在 hook 层用例覆盖）
     expect(screen.queryByTestId('job-detail-retry')).toBeNull()
+  })
+
+  it('#1502 P7：详情 500 是终态——重渲染不自动重发，仅显式重试回源', async () => {
+    setJobs([coverageJobWithDetails('job_cov_500')])
+    vi.mocked(api.getJob).mockRejectedValue(
+      Object.assign(new Error('server error'), {
+        isAxiosError: true,
+        response: { status: 500 },
+      }),
+    )
+    const { rerender } = render(<ResearchActivityCenter />, { wrapper: wrapper('owner') })
+    await waitFor(() =>
+      expect(screen.getByTestId('job-detail-error')).toBeInTheDocument(),
+    )
+    const calls = () =>
+      vi.mocked(api.getJob).mock.calls.filter(([, id]) => id === 'job_cov_500')
+    // 详情失败后 render 重入不得再发请求（否则 error→setState→render 循环）
+    expect(calls()).toHaveLength(1)
+    rerender(<ResearchActivityCenter />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(calls()).toHaveLength(1)
+    // 显式重试（卡内按钮）是唯一允许的回源入口
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('job-detail-retry'))
+      await Promise.resolve()
+    })
+    expect(calls()).toHaveLength(2)
   })
 })

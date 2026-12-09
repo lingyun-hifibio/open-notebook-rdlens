@@ -186,7 +186,10 @@ export interface UseResearchJobsResult {
    * - 404 → 视同已 purge（摘卡 + 墓碑）；
    * - 同一 Job 的并发请求合并（in-flight 去重）并按请求序号丢弃过期响应。
    */
-  ensureJobDetails: (jobIds: readonly string[]) => Promise<void>
+  ensureJobDetails: (
+    jobIds: readonly string[],
+    opts?: { retryFailed?: boolean },
+  ) => Promise<void>
   /** #1502 P7：详情投影（`denied` 时 `job=null`，不得回退展示旧详情）。 */
   jobDetails: ResearchJobDetails
   /**
@@ -303,6 +306,9 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     incoming: ResearchJob,
     opts?: { bypassTerminalLock?: boolean },
   ) => {
+    // #1502 P7：授权拒绝后不再接受**任何路径**的快照合并（列表刷新/轮询/
+    // purge 确认定时器/详情迟到响应），否则受限段会被迟到的 200 复活。
+    if (deniedIdsRef.current.has(incoming.job_id)) return
     setJobs((prev) => {
       if (removedIdsRef.current.has(incoming.job_id)) {
         // purge 墓碑：拒绝迟到/非权威响应复活幽灵
@@ -592,7 +598,10 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
    * 详情是**用户可见的显式读取**：授权拒绝必须清数据并停读，404 直接按
    * purge 落定；响应按 per-job 序号落地，过期/墓碑/拒绝后的响应一律丢弃。
    */
-  const ensureJobDetails = useCallback(async (jobIds: readonly string[]): Promise<void> => {
+  const ensureJobDetails = useCallback(async (
+    jobIds: readonly string[],
+    opts?: { retryFailed?: boolean },
+  ): Promise<void> => {
     const pid = projectId
     const targets = [...new Set(jobIds)].filter((jobId) => {
       if (jobId.length === 0) return false
@@ -601,6 +610,12 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
       if (detailInFlightRef.current.has(jobId)) return false
       // 详情一期一次：ready 后短路，不再因轮询/状态推进重复回源
       if (detailStatusRef.current.get(jobId) === 'ready') return false
+      // 失败（5xx/网络）是终态：仅显式重试（用户展开/点重试）才回源，
+      // 否则 render 重入会形成「error → setState → render → 再取」循环。
+      if (
+        detailStatusRef.current.get(jobId) === 'error'
+        && opts?.retryFailed !== true
+      ) return false
       return true
     })
     if (targets.length === 0) return

@@ -11,7 +11,7 @@ import type { UseResearchSessionsResult } from '@/lib/hooks/use-research-session
 import { formatResearchTimestamp } from '@/lib/research/format'
 import type { ResearchJob } from '@/lib/research/types'
 import type { ResearchJobDetails } from '@/lib/hooks/use-research-jobs'
-import { jobTypeLabelKey, resolveJobStage } from '@/lib/research/jobs'
+import { resolveJobStage } from '@/lib/research/jobs'
 import type { ResearchSessionRef } from '@/lib/research/session-contract'
 import { sessionRefEquals } from '@/lib/research/session-contract'
 import type { ResearchSource } from '@/lib/types/research'
@@ -95,7 +95,10 @@ export function TargetRightPane({
    */
   jobDetails?: ResearchJobDetails
   /** #1502 P7：按需详情回源（授权拒绝时清详情并停读）。 */
-  onEnsureJobDetails?: (jobIds: readonly string[]) => Promise<void>
+  onEnsureJobDetails?: (
+    jobIds: readonly string[],
+    opts?: { retryFailed?: boolean },
+  ) => Promise<void>
   /** 单篇 pin 只能绑定到当前活动会话（BEH-02/F3） */
   canPinSingleSource: boolean
   /** W2 #1077：D1-E 阅读能力就绪（fail-closed：非严格 true = 不可用） */
@@ -651,7 +654,10 @@ function TaskHistory({
 }: {
   jobs: readonly ResearchJob[]
   jobDetails?: ResearchJobDetails
-  onEnsureJobDetails?: (jobIds: readonly string[]) => Promise<void>
+  onEnsureJobDetails?: (
+    jobIds: readonly string[],
+    opts?: { retryFailed?: boolean },
+  ) => Promise<void>
   locale: string
   mindMapReadable: boolean
   onOpenMindMap?: (jobId: string) => void
@@ -680,7 +686,10 @@ function TaskHistory({
       else next.add(jobId)
       return next
     })
-    if (willOpen && onEnsureJobDetails !== undefined) void onEnsureJobDetails([jobId])
+    // 用户展开是显式动作：失败的详情允许重试一次。
+    if (willOpen && onEnsureJobDetails !== undefined) {
+      void onEnsureJobDetails([jobId], { retryFailed: true })
+    }
   }
 
   return (
@@ -702,7 +711,6 @@ function TaskHistory({
             const stage = resolveJobStage(job.stage)
             const stageText = jobStageText(stage, t)
             const detail = jobDetails?.[job.job_id]
-            const detailOpen = expanded.has(job.job_id)
             const detailView = detail?.job ?? job
             return (
               <li
@@ -751,7 +759,7 @@ function TaskHistory({
                     onRetry={
                       onEnsureJobDetails === undefined
                         ? undefined
-                        : (jobId) => void onEnsureJobDetails([jobId])
+                        : (jobId) => void onEnsureJobDetails([jobId], { retryFailed: true })
                     }
                   />
                 </details>

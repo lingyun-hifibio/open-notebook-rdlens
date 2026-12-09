@@ -117,7 +117,11 @@ export function ResearchActivityCenter({
   useEffect(() => {
     if (detailIdsKey === '') return
     void ensureJobDetails(detailIds)
-  }, [detailIds, detailIdsKey, ensureJobDetails])
+    // detailIds 是同一渲染期的派生数组（每次 render 新 identity），只按
+    // key 触发；把 identity 放进依赖会让每次 render 都重发详情请求，
+    // 详情失败时与 setJobDetails 形成 fetch 循环。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailIdsKey, ensureJobDetails])
   const lastNeedyKeyRef = useRef<string | null>(null)
   useEffect(() => {
     if (needyKey === '' || lastNeedyKeyRef.current === needyKey) return
@@ -142,7 +146,11 @@ export function ResearchActivityCenter({
         }
         onCitationJump={onCitationJump}
         detail={jobDetails?.[job.job_id]}
-        onRequestDetails={isAdminReadonly ? undefined : (jobId) => void ensureJobDetails([jobId])}
+        onRequestDetails={
+          isAdminReadonly
+            ? undefined
+            : (jobId) => void ensureJobDetails([jobId], { retryFailed: true })
+        }
       />
     ))
 
