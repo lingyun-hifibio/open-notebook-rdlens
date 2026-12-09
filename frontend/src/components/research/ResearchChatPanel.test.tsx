@@ -679,6 +679,58 @@ describe('ResearchChatPanel coverage scope（COV-09 + RWV2-11 K3）', () => {
     expect(screen.getByTestId('coverage-target-doc-2')).toHaveTextContent('document_unit_terminal')
   })
 
+  it('coverage turn（P8）：逐篇 target_units 与执行事实槽', () => {
+    const base = coverageJob()
+    const job = {
+      ...base,
+      context_execution: {
+        contract: 'context-execution-v1',
+        current: {
+          send: 'sent',
+          reason: 'completed',
+          modelCalls: 1,
+          usage: { inputTokens: 10, outputTokens: 4, estimated: false },
+          stageKey: 'per_doc_analysis',
+        },
+        task: { send: 'unknown', reason: 'unrecorded', modelCalls: null, usage: null, stageKey: null },
+      },
+      coverage: {
+        ...base.coverage!,
+        target_results: [],
+        target_units: [
+          {
+            ordinal: 0, source_id: 'src-1', document_id: 'doc-ok', document_revision: 'v1',
+            state: 'analyzed', failure_code: null, failure_reason: null, failure_detail: null,
+            citation_count: 1, evidence_state: 'citable', chunk_count: 2, token_estimate: 80,
+          },
+          {
+            ordinal: 1, source_id: 'src-2', document_id: 'doc-skip', document_revision: 'v1',
+            state: 'not_processed', failure_code: 'retrieval_not_ready', failure_reason: 'retrieval_not_ready',
+            failure_detail: null, citation_count: null, evidence_state: 'unknown', chunk_count: null, token_estimate: null,
+          },
+        ],
+        target_progress: { requested: 2, analyzed: 1, failed: 0, not_processed: 1, running: 0 },
+      },
+    } as never
+    renderPanel(
+      [
+        { ...turn({ role: 'user', content: '覆盖全部所选来源', id: 'u1' }) },
+        turn({ status: 'done', coverageJobId: 'job_cov' }),
+      ],
+      vi.fn(),
+      { coverageJobs: [job] },
+    )
+    expect(screen.getByTestId('coverage-target-doc-ok')).toHaveTextContent(
+      'research.coverage.evidence.withCitations',
+    )
+    expect(screen.getByTestId('coverage-target-doc-skip')).toHaveTextContent(
+      'research.coverage.notProcessed',
+    )
+    const slot = screen.getByTestId('coverage-execution-facts')
+    expect(slot.textContent).toContain('research.execution.send.sent')
+    expect(screen.getByTestId('coverage-chat-execution')).toBeInTheDocument()
+  })
+
   // ── #358：Coverage 能力门禁（§17.2） ──
 
   it('#358：能力关闭 → all_selected 禁用 + 能力说明（fail-closed）', () => {

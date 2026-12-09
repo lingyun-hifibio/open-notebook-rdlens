@@ -2177,6 +2177,18 @@ export function ResearchChatPanel({
                   job={coverageJobs?.find((j) => j.job_id === turn.coverageJobId)}
                   onRetry={onCoverageRetry}
                   onCitationJump={onCitationJump}
+                  // #1502 P8：Job 详情的执行事实（send/usage/stage）也在该卡
+                  // 呈现；缺段仍按「未记录」显示，不伪造已发送。
+                  executionFactsSlot={
+                    <ExecutionFacts
+                      execution={
+                        coverageJobs?.find((j) => j.job_id === turn.coverageJobId)
+                          ?.context_execution
+                      }
+                      scope="current"
+                      testId="coverage-chat-execution"
+                    />
+                  }
                 />
               ) : (
                 <>
