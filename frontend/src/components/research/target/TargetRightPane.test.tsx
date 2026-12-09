@@ -515,6 +515,36 @@ describe('TargetRightPane tasks — coverage 详情（P8）', () => {
     expect(screen.queryByTestId('coverage-target-units')).not.toBeInTheDocument()
   })
 
+  it('刷新后卡仍可用：同一详情快照 rerender 仍渲染逐篇状态', () => {
+    const job = { ...coverageDetail, coverage: undefined } as never
+    const details = { job_a: { status: 'ready', job: coverageDetail } } as never
+    const view = renderCoverageTasks({ job, jobDetails: details })
+    expect(screen.getByTestId('coverage-target-units')).toBeInTheDocument()
+    view.rerender(
+      <TargetNotesWorkspaceContext.Provider value={fakeWorkspace()}>
+        <TargetRightPane
+          kind="tasks"
+          onClose={vi.fn()}
+          citationPreview={null}
+          sourceId={null}
+          sessions={null}
+          activeRef={null}
+          onOpenSession={vi.fn()}
+          onNewSession={vi.fn()}
+          onAskThisSource={vi.fn()}
+          jobs={[job]}
+          jobDetails={details}
+          canPinSingleSource={false}
+          readerReady={false}
+          onOpenCitationOriginal={vi.fn()}
+          onOpenSourceOriginal={vi.fn()}
+        />
+      </TargetNotesWorkspaceContext.Provider>,
+    )
+    expect(screen.getByTestId('coverage-target-units')).toBeInTheDocument()
+    expect(screen.getByTestId('coverage-target-doc-ok')).toBeInTheDocument()
+  })
+
   it('详情被拒（denied）→ 不泄漏受限 coverage 段，只显示同步中', () => {
     renderCoverageTasks({
       job: { ...coverageDetail, coverage: undefined } as never,
