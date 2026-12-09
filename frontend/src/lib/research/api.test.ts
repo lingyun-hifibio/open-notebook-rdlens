@@ -951,6 +951,47 @@ describe('#1502 P6 执行事实协商头挂载点', () => {
     expect(captured.headers?.['X-Research-Context-Execution']).toBe('context-execution-v1')
     expect(captured.headers?.['X-Research-Session-Contract']).toBe('research-session-v1')
   })
+
+  // 第四轮审查（High）：详情读面此前只挂 session 头——服务端因此不下发
+  // `context_execution`，刷新回填的 user 徽标恒「未知（未记录）」。
+  it('getResearchChatSession 详情 GET 同时携带 session + 执行事实协商头', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.getResearchChatSession(P, 'sess_1', {
+        order: 'desc',
+        limit: 50,
+        sessionContract: true,
+      }),
+    )
+    expect(captured.method).toBe('GET')
+    expect(captured.url).toBe(`/v1/research/projects/${P}/chat/sessions/sess_1`)
+    expect(captured.headers?.['X-Research-Session-Contract']).toBe('research-session-v1')
+    expect(captured.headers?.['X-Research-Context-Execution']).toBe('context-execution-v1')
+  })
+
+  it('getSourceChatSession 详情 GET 同时携带 session + 执行事实协商头', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.getSourceChatSession(P, 'src_1', 'sess_1', {
+        order: 'desc',
+        limit: 50,
+        sessionContract: true,
+      }),
+    )
+    expect(captured.method).toBe('GET')
+    expect(captured.url).toBe(`/v1/research/projects/${P}/sources/src_1/chat/sessions/sess_1`)
+    expect(captured.headers?.['X-Research-Session-Contract']).toBe('research-session-v1')
+    expect(captured.headers?.['X-Research-Context-Execution']).toBe('context-execution-v1')
+  })
+
+  it('详情 GET 未声明 sessionContract（legacy）时不挂任何协商头（只增不减）', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.getResearchChatSession(P, 'sess_1', { order: 'desc', limit: 50 }),
+    )
+    expect(captured.headers?.['X-Research-Session-Contract']).toBeUndefined()
+    expect(captured.headers?.['X-Research-Context-Execution']).toBeUndefined()
+  })
 })
 
 describe('#1500 P10 查回/兑换传输', () => {

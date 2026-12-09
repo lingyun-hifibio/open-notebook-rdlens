@@ -340,6 +340,51 @@ describe('session-contract: submission_response 状态矩阵', () => {
     expect(parseSubmissionResponse({ ...base, context_execution: 'bogus' }).ok).toBe(false)
   })
 
+  it.each([
+    ['accepted', { acceptance_state: 'accepted', generation_id: 'gen_1', generation_state: 'running' }],
+    ['terminal', { acceptance_state: 'terminal', generation_id: 'gen_1', generation_state: 'completed' }],
+    [
+      'outcome_unknown',
+      { acceptance_state: 'outcome_unknown', generation_id: 'gen_1', generation_state: 'outcome_unknown' },
+    ],
+  ] as const)(
+    '第四轮审查：%s 分支 context_execution 非对象 → 整体 invalid（与 not_observed 统一）',
+    (_state, overrides) => {
+      // 回归：accepted/terminal/outcome_unknown 曾走宽松附加，非对象被静默
+      // 降级成 null（「未记录」）——同一响应形状按 acceptance_state 给出不同
+      // 结论。现四个状态共用 `parseContextExecutionSlot`。
+      const row = {
+        ...base,
+        ...overrides,
+        accepted_editor_revision: 5,
+        editor_intent_hash: HASH,
+        submitted_draft_text: 'x',
+      }
+      expect(parseSubmissionResponse(row).ok).toBe(true)
+      for (const bogus of ['bogus', 1, [], true]) {
+        expect(parseSubmissionResponse({ ...row, context_execution: bogus }).ok).toBe(false)
+      }
+      // 显式 null 仍是「未记录」，不是协议冲突。
+      const explicitNull = parseSubmissionResponse({ ...row, context_execution: null })
+      expect(explicitNull.ok).toBe(true)
+      if (explicitNull.ok) expect(explicitNull.value.contextExecution).toBeNull()
+      // 合法对象照常投影（不是把所有出现都判 invalid）。
+      const parsed = parseSubmissionResponse({
+        ...row,
+        context_execution: {
+          contract: 'context-execution-v1',
+          current: { send: 'sent', reason: 'completed', model_calls: 1, usage: null, stage_key: 'stage_1' },
+          task: { send: 'sent', reason: 'completed', model_calls: 1, usage: null },
+        },
+      })
+      expect(parsed.ok).toBe(true)
+      if (parsed.ok) {
+        expect(parsed.value.contextExecution?.current.send).toBe('sent')
+        expect(parsed.value.contextExecution?.task.stageKey).toBeNull()
+      }
+    },
+  )
+
   it('accepted：generation_state ∈ accepted/running/job_queued 且派生字段齐全', () => {
     const accepted = {
       ...base,

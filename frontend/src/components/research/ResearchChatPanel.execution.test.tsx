@@ -13,7 +13,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ResearchChatPanel, conversationTurnToTurns } from './ResearchChatPanel'
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
 import { ResearchScopeProvider } from '@/lib/research/scope'
-import type { ResearchChatTurn } from '@/lib/hooks/use-research-chat'
+import { messageRowToTurn, type ResearchChatTurn } from '@/lib/hooks/use-research-chat'
 import type { ConversationTurn } from '@/lib/research/conversation-machine'
 import { createSseState } from '@/lib/research/sse'
 import { createTurnIdentity } from '@/lib/research/conversation-machine'
@@ -219,6 +219,48 @@ describe('ResearchChatPanel：每轮执行事实徽标', () => {
     expect(badge.getAttribute('data-send')).toBe('sent')
     expect(badge.textContent).toContain('research.execution.send.sent')
     expect(badge.textContent).not.toContain('research.execution.sendUnknownValue')
+  })
+
+  it('详情行（wire context_execution）→ 回填 → user 徽标显示后端事实（刷新全链路）', () => {
+    // 起点是 GET 详情返回的持久化行（snake_case），而不是已投影的 turn：
+    // 覆盖 parseContextExecution → messageRowToTurn → backfillUserTurnExecution
+    // → 面板徽标 的完整刷新链路（第四轮审查 High 的验收面）。
+    const userRow = messageRowToTurn({
+      message_id: 'msg_u1',
+      role: 'user',
+      content: 'q1',
+    } as never)
+    const assistantRow = messageRowToTurn({
+      message_id: 'msg_a1',
+      role: 'assistant',
+      content: 'a1',
+      context_execution: {
+        contract: 'context-execution-v1',
+        current: {
+          send: 'sent',
+          reason: 'output_budget_exhausted',
+          model_calls: 1,
+          usage: { input_tokens: 10, output_tokens: 4, estimated: true },
+          stage_key: 'stage_1',
+        },
+        task: {
+          send: 'sent',
+          reason: 'completed',
+          model_calls: 3,
+          usage: { input_tokens: 30, output_tokens: 12, estimated: false },
+        },
+      },
+    } as never)
+    expect(userRow).not.toBeNull()
+    expect(assistantRow).not.toBeNull()
+    renderPanel([userRow as ResearchChatTurn, assistantRow as ResearchChatTurn])
+    const badge = screen.getByTestId('chat-turn-execution')
+    expect(badge.getAttribute('data-send')).toBe('sent')
+    expect(badge.getAttribute('data-reason')).toBe('output_budget_exhausted')
+    expect(badge.textContent).toContain('research.execution.send.sent')
+    expect(badge.textContent).toContain('research.execution.reason.output_budget_exhausted')
+    expect(badge.textContent).not.toContain('research.execution.sendUnknownValue')
+    expect(screen.getByTestId('chat-execution-usage-estimated')).not.toBeNull()
   })
 })
 

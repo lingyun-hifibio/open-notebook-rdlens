@@ -1384,7 +1384,9 @@ export async function getSourceChatSession(
     researchPath(projectId, 'sources', sourceId, 'chat', 'sessions', sessionId),
     {
       ...(Object.keys(query).length === 0 ? {} : { params: query }),
-      ...(sessionContract === true ? { headers: sessionContractHeaders } : {}),
+      // 第四轮审查（#1502 P6）：详情读面同时协商执行事实——只挂 session 头
+      // 时服务端不下发 `context_execution`，刷新回填恒为「未记录」。
+      ...(sessionContract === true ? { headers: sessionExecutionHeaders } : {}),
     },
   )
   if (onResponseMeta !== undefined) {
@@ -1508,7 +1510,9 @@ export async function getResearchChatSession(
       ...(Object.keys(query).length === 0 ? {} : { params: query }),
       // PR-5b（§6.7/§9.5）：只有新会话协议路径显式请求 session DTO 扩展；
       // legacy 调用不携带该头，返回形状/行为保持不变（Lead 裁决 D2）。
-      ...(sessionContract === true ? { headers: sessionContractHeaders } : {}),
+      // 第四轮审查（#1502 P6）：同一次详情读同时协商执行事实，否则刷新回填
+      // 的 user 徽标拿不到 `context_execution`（恒「未知（未记录）」）。
+      ...(sessionContract === true ? { headers: sessionExecutionHeaders } : {}),
     },
   )
   if (onResponseMeta !== undefined) {
@@ -2414,6 +2418,18 @@ const sessionContractHeaders = {
 } as const
 
 /**
+ * 会话读面协商头（详情 GET / 查回 GET / 兑换 POST）：session 契约 +
+ * `#1502 P6` 执行事实投影。
+ *
+ * 只挂其中一个头会让服务端不返回 `context_execution`：详情读面缺执行头时
+ * 刷新回填的 user 徽标恒为「未知（未记录）」——与本 PR 的诚实呈现目标相悖。
+ */
+const sessionExecutionHeaders = {
+  ...sessionContractHeaders,
+  [CONTEXT_EXECUTION_HEADER]: CONTEXT_EXECUTION_CONTRACT,
+} as const
+
+/**
  * `GET /v1/research/projects/{project_id}/chat/sessions`（list_query → list_response）。
  *
  * 返回**原始 JSON**：`list_response` 的严格校验由调用方经
@@ -2567,8 +2583,7 @@ export async function getChatSubmission(
     chatSubmissionPath(projectId, target, sessionId, draftToken),
     {
       headers: {
-        ...sessionContractHeaders,
-        [CONTEXT_EXECUTION_HEADER]: CONTEXT_EXECUTION_CONTRACT,
+        ...sessionExecutionHeaders,
         ...(noteContextNegotiationEnabled
           ? { [NOTE_CONTEXT_HEADER]: NOTE_CONTEXT_CONTRACT_VERSION }
           : {}),
@@ -2622,8 +2637,7 @@ export async function exchangeNoteContext(
     body,
     {
       headers: {
-        ...sessionContractHeaders,
-        [CONTEXT_EXECUTION_HEADER]: CONTEXT_EXECUTION_CONTRACT,
+        ...sessionExecutionHeaders,
         ...(noteContextNegotiationEnabled
           ? { [NOTE_CONTEXT_HEADER]: NOTE_CONTEXT_CONTRACT_VERSION }
           : {}),

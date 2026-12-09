@@ -951,9 +951,29 @@ export interface ResearchSubmissionResponseProjection {
   readonly noteContext?: ResearchNoteContextProjection
   /**
    * #1502 P6：执行事实（`context-execution-v1`）。缺失/畸形为 null（渲染层
-   * 显示「未知（未记录）」）；形状非法不反噬既有的 submission_response 语义。
+   * 显示「未知（未记录）」）；出现但非对象时整份响应 invalid（四个
+   * acceptance_state 同一判定），对象内部畸形仍按 leg 全 unknown 宽松解析。
    */
   readonly contextExecution: ContextExecution | null
+}
+
+/**
+ * #1502 P6：`context_execution` 槽位的统一判定（四个 acceptance_state 共用）。
+ *
+ * - 缺失（undefined/null）→ `null`：未记录，不是协议冲突；
+ * - 出现且能解析成对象 → 投影；
+ * - 出现但不是对象（字符串/数组/布尔…）→ **整体 invalid**：不把畸形协商
+ *   投影静默降级成「未记录」（第四轮审查把该判定从 not_observed 推广到
+ *   accepted/terminal/outcome_unknown，避免同一响应形状按状态给出不同结论）。
+ */
+function parseContextExecutionSlot(
+  value: unknown,
+): ParseResult<ContextExecution | null> {
+  const execution = parseContextExecution(value)
+  if (value !== null && value !== undefined && execution === null) {
+    return invalid('context_execution', 'context_execution must be an object when present')
+  }
+  return ok(execution)
 }
 
 /** 解析 `GET .../submissions/{draft_token}`（submission_response）。 */
@@ -999,16 +1019,10 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
   if (acceptance === 'not_observed') {
     // #1502 P6：`context_execution` 不是 not_observed 的派生字段——受理前被
     // 阻止/replay 的响应同样可能携带执行事实。它与 context_report 的严格
-    // 派生矩阵不同：缺失视为未记录（null），出现时必须是对象，否则整体
-    // invalid（不静默把畸形协商投影当成「未记录」）。
-    const contextExecution = parseContextExecution(value.context_execution)
-    if (
-      value.context_execution !== null
-      && value.context_execution !== undefined
-      && contextExecution === null
-    ) {
-      return invalid('context_execution', 'context_execution must be an object when present')
-    }
+    // 派生矩阵不同：缺失视为未记录（null），出现时必须是对象（统一判定见
+    // `parseContextExecutionSlot`）。
+    const contextExecution = parseContextExecutionSlot(value.context_execution)
+    if (!contextExecution.ok) return contextExecution
     const nullish = [
       value.generation_id,
       value.generation_state,
@@ -1031,7 +1045,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
       editorIntentHash: null,
       submittedDraftText: null,
       contextReport: null,
-      contextExecution,
+      contextExecution: contextExecution.value,
     })
   }
   if (!isNonEmptyString(value.generation_id, 256)) {
@@ -1055,8 +1069,11 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
   // C3：仅在主 DTO 通过全部既有校验后宽松附加投影；畸形 ref 整组丢弃，
   // 绝不让新扩展字段反噬旧响应语义（R10）。
   const noteContext = parseNoteContextRef(value.note_context_ref)
-  // #1502 P6：执行事实宽松投影；非法形状整块丢弃（null），不阻断响应。
-  const contextExecution = parseContextExecution(value.context_execution)
+  // #1502 P6：执行事实槽位；缺失 = 未记录，非对象 = 整体 invalid（与
+  // not_observed 同一判定；此前这里静默降级成 null，同一响应形状按状态
+  // 给出不同结论）。
+  const contextExecution = parseContextExecutionSlot(value.context_execution)
+  if (!contextExecution.ok) return contextExecution
   return ok({
     ref: ref.value,
     draftToken: value.draft_token,
@@ -1068,7 +1085,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     editorIntentHash: value.editor_intent_hash,
     submittedDraftText: value.submitted_draft_text,
     contextReport,
-    contextExecution,
+    contextExecution: contextExecution.value,
     ...(noteContext !== null ? { noteContext } : {}),
   })
 }
