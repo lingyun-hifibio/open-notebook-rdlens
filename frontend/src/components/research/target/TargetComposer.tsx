@@ -366,7 +366,7 @@ export function TargetComposer({
             size="sm"
             variant="ghost"
             className="h-8 gap-1 px-2 text-xs"
-            disabled={!mindMapAvailable || mindMapBlockedReason !== null}
+            disabled={!mindMapAvailable}
             title={mindMapBlockedReason ?? undefined}
             aria-describedby={
               mindMapBlockedReason !== null ? 'rdlens-target-mind-map-reason' : undefined

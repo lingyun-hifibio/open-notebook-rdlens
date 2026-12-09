@@ -80,25 +80,39 @@ export function MindMapCreateDialog({
   const [submitting, setSubmitting] = useState(false)
   const [errorCode, setErrorCode] = useState<string | null>(null)
   const idempotencyKeyRef = useRef(newIdempotencyKey())
+  const seededRef = useRef(false)
 
-  // 打开时按初始选材/全部可读来源初始化；关闭后不保留上一次勾选。
+  // 打开时重置表单；来源可能仍在加载，默认勾选由下面的 seed 效果在数据
+  // 首次就绪时补一次（M4：冷缓存不能永远空选）。
   useEffect(() => {
-    if (!open) return
-    const eligibleIds = eligible.map(sourceIdOf).filter((id): id is string => id !== null)
-    const wanted = (initialSourceIds ?? [])
-      .filter((id) => eligibleIds.includes(id))
-      .slice(0, MIND_MAP_MAX_SOURCES)
-    setSelectedIds(wanted.length > 0 ? wanted : eligibleIds.slice(0, MIND_MAP_MAX_SOURCES))
+    if (!open) {
+      seededRef.current = false
+      return
+    }
+    setSelectedIds([])
     setFocusText(initialFocus ?? '')
     setResponseLanguage(
       initialLanguage ?? (language.toLowerCase().startsWith('zh') ? 'zh' : 'en'),
     )
     setErrorCode(null)
     setSubmitting(false)
+    seededRef.current = false
     idempotencyKeyRef.current = newIdempotencyKey()
     // 只在打开/初始入参变化时重置。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, projectId, initialFocus, initialLanguage, initialSourceIds])
+
+  // 来源首次就绪时补默认选择；只 seed 一次，不覆盖用户后续手动勾选。
+  useEffect(() => {
+    if (!open || seededRef.current) return
+    const eligibleIds = eligible.map(sourceIdOf).filter((id): id is string => id !== null)
+    if (eligibleIds.length === 0) return
+    const wanted = (initialSourceIds ?? [])
+      .filter((id) => eligibleIds.includes(id))
+      .slice(0, MIND_MAP_MAX_SOURCES)
+    setSelectedIds(wanted.length > 0 ? wanted : eligibleIds.slice(0, MIND_MAP_MAX_SOURCES))
+    seededRef.current = true
+  }, [eligible, initialSourceIds, open])
 
   // 输入变化 = 新请求体，旧幂等键不得复用（重试同一载荷才复用）。
   useEffect(() => {

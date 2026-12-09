@@ -269,6 +269,11 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   const selectedNode = document === null ? null : findMindMapNode(document.nodes, selectedNodeId)
   const nodeChatHost = useMindMapNodeChatHostOptional()
 
+  // 切换 job / 重新生成成功：旧 job 的隐藏槽也要 abort，不能只靠节点 effect。
+  useEffect(() => {
+    nodeChatHost?.closeAll()
+  }, [nodeChatHost, selectedJobId])
+
   // PR6 follow-up：节点切换只切换 Host 内的稳定面板；关闭/切换 job 才解绑。
   useEffect(() => {
     if (nodeChatHost === null) return

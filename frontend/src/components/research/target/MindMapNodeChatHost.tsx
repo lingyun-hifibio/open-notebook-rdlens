@@ -49,7 +49,8 @@ export interface MindMapNodeChatHost {
   /** 当前激活节点 key（`jobId:nodeId`），无则 null。 */
   activeKey: string | null
   openNode: (target: MindMapNodeChatTarget) => void
-  closeNode: () => void
+  /** 关闭指定槽；无参时只关当前激活槽（不会 abort 隐藏槽的流）。 */
+  closeNode: (target?: Pick<MindMapNodeChatTarget, 'jobId' | 'nodeId'>) => void
   closeAll: () => void
   /** 宿主回调前校验：project/viewer/authGeneration/job/node 仍为当前目标。 */
   isCurrent: (target: Pick<MindMapNodeChatTarget, 'jobId' | 'nodeId'>) => boolean
@@ -160,7 +161,9 @@ export function MindMapNodeChatHostProvider({
       // 已满：只淘汰闲置实例；A/B 两条流都占用时不得 abort 任何一条。
       const idle = prev.find((surface) => isIdle(surface))
       if (idle === undefined) {
+        // 没有闲置槽：C 只排队。清空 active，避免右栏继续显示 B 却让树选中 C。
         setWaiting(next)
+        setActiveKey(null)
         return
       }
       surfacesRef.current = [...prev.filter((surface) => surface.key !== idle.key), next]
@@ -190,9 +193,28 @@ export function MindMapNodeChatHostProvider({
     setWaiting(null)
   }, [isIdle, streaming, surfaces, waiting])
 
-  const closeNode = useCallback(() => {
-    closeAll()
-  }, [closeAll])
+  const closeNode = useCallback(
+    (target?: Pick<MindMapNodeChatTarget, 'jobId' | 'nodeId'>) => {
+      const key = target === undefined ? activeKey : `${target.jobId}:${target.nodeId}`
+      if (key === null) {
+        setWaiting(null)
+        return
+      }
+      const next = surfacesRef.current.filter((surface) => surface.key !== key)
+      surfacesRef.current = next
+      setSurfaces(next)
+      setStreaming((prev) => {
+        const copy = { ...prev }
+        delete copy[key]
+        return copy
+      })
+      streamingRef.current = { ...streamingRef.current }
+      delete streamingRef.current[key]
+      setWaiting((prev) => (prev?.key === key ? null : prev))
+      setActiveKey((prev) => (prev === key ? null : prev))
+    },
+    [activeKey],
+  )
 
   const isCurrent = useCallback(
     (target: Pick<MindMapNodeChatTarget, 'jobId' | 'nodeId'>) => {
@@ -248,7 +270,7 @@ export function MindMapNodeChatHostProvider({
                       node={surface.node}
                       document={surface.document}
                       modelId={surface.document.model?.model_id ?? null}
-                      enabled
+                      enabled={role !== 'admin_readonly'}
                       onOpenExactVersion={onOpenExactVersion}
                       onStreamingChange={(value) => setStreamingFor(surface.key, value)}
                       validate={() => isCurrent(surface)}
@@ -257,14 +279,16 @@ export function MindMapNodeChatHostProvider({
                 )
               })}
               {waiting !== null ? (
-                <p
-                  className="shrink-0 px-4 py-2 text-xs"
+                <div
+                  className="flex h-full min-h-0 flex-col items-center justify-center gap-2 px-4 text-center"
                   role="status"
                   style={{ color: 'var(--rdlens-ink-muted)' }}
                   data-testid="rdlens-mind-map-node-chat-waiting"
                 >
-                  {t('research.mindMapWorkspace.nodeChat.waitingSlot')}
-                </p>
+                  <p className="text-xs">
+                    {t('research.mindMapWorkspace.nodeChat.waitingSlot')}
+                  </p>
+                </div>
               ) : null}
             </>,
             viewport,

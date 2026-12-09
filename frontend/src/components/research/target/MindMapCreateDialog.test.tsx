@@ -60,21 +60,34 @@ vi.mock('../ResearchJobsProvider', () => ({
   }),
 }))
 
-function renderDialog(
-  props: Partial<React.ComponentProps<typeof MindMapCreateDialog>> = {},
+function dialogElement(
+  props: Partial<React.ComponentProps<typeof MindMapCreateDialog>>,
+  onOpenChange: (open: boolean) => void,
+  onCreated: (jobId: string) => void,
 ) {
-  const onOpenChange = vi.fn()
-  const onCreated = vi.fn()
-  render(
+  return (
     <MindMapCreateDialog
       open
       onOpenChange={onOpenChange}
       projectId="proj_1"
       onCreated={onCreated}
       {...props}
-    />,
+    />
   )
-  return { onOpenChange, onCreated }
+}
+
+function renderDialog(
+  props: Partial<React.ComponentProps<typeof MindMapCreateDialog>> = {},
+) {
+  const onOpenChange = vi.fn()
+  const onCreated = vi.fn()
+  const utils = render(dialogElement(props, onOpenChange, onCreated))
+  return {
+    onOpenChange,
+    onCreated,
+    rerender: (next: Partial<React.ComponentProps<typeof MindMapCreateDialog>> = {}) =>
+      utils.rerender(dialogElement({ ...props, ...next }, onOpenChange, onCreated)),
+  }
 }
 
 describe('MindMapCreateDialog', () => {
@@ -106,6 +119,25 @@ describe('MindMapCreateDialog', () => {
       responseLanguage: 'zh',
     })
     expect(state.registerJob).toHaveBeenCalledWith('job_created')
+  })
+
+  it('seeds default selection once sources finish loading from a cold cache', async () => {
+    state.sourcesLoading = true
+    const { rerender } = renderDialog()
+    expect(screen.getByTestId('rdlens-mind-map-create-submit')).toHaveProperty('disabled', true)
+
+    state.sourcesLoading = false
+    rerender()
+    await waitFor(() =>
+      expect(screen.getByTestId('rdlens-mind-map-create-source-count').textContent).toContain('2'),
+    )
+    expect(screen.getByTestId('rdlens-mind-map-create-submit')).toHaveProperty('disabled', false)
+    fireEvent.click(screen.getByTestId('rdlens-mind-map-create-submit'))
+    await waitFor(() => expect(state.createMindMap).toHaveBeenCalledTimes(1))
+    expect(state.createMindMap.mock.calls[0][0]).toMatchObject({
+      sourceIds: ['src_ready', 'src_stale'],
+      modelId: 'm1',
+    })
   })
 
   it('keeps the dialog open and does no dispatch when consent is cancelled', async () => {

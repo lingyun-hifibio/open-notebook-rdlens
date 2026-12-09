@@ -245,7 +245,7 @@ function TargetShellBody({
   const jobsController = useResearchJobsController()
   const scopeApi = useResearchScope()
   const sourcesQuery = useResearchSources(projectId)
-  const { runGuarded, confirmedModelIsExternal, mindMapRead, mindMapCreate } =
+  const { runGuarded, confirmedModelIsExternal, mindMapRead } =
     useResearchGlobalModel()
   const viewportWidth = useViewportWidth()
   const isWideViewport = useMediaQuery(`(min-width: ${TARGET_THREE_COLUMN_VIEWPORT}px)`)
@@ -785,15 +785,11 @@ function TargetShellBody({
   const readerReturnAvailable =
     readerRequest !== null && readerRequest.origin === 'citation' && returnTarget !== null
 
+  // 入口只按 read 能力门控：create/模型/只读原因在面板与 Dialog 内显式阻断，
+  // 不能因为“不能新建”而挡住查看已有导图。
   const mindMapBlockedReason = !mindMapRead
     ? t('research.mindMapWorkspace.read.notFound')
-    : !mindMapCreate
-      ? t('research.mindMapWorkspace.create.disabled')
-      : isAdminReadonly
-        ? t('research.mindMapWorkspace.create.adminReadonly')
-        : !conversation.canExecute
-          ? conversation.blockedHint || t('research.mindMapWorkspace.create.modelUnavailable')
-          : null
+    : null
 
   const layoutStyle = {
     borderColor: 'var(--rdlens-line)',
