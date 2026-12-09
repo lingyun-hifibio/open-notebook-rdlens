@@ -12,6 +12,8 @@ export default defineConfig({
   // to resolve the postcss config; this bypasses it outright.
   css: { postcss: { plugins: [] } },
   test: {
+    // Playwright 验收在 e2e/ 下，不能被 Vitest 当单测收集。
+    include: ['src/**/*.{test,spec}.{ts,tsx}'],
     environment: 'jsdom',
     globals: true,
     css: false,
