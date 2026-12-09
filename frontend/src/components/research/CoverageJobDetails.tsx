@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,10 +19,14 @@ import {
 } from '@/components/ui/alert-dialog'
 import { ResearchCitationList } from './ResearchCitationList'
 import {
+  coverageReasonKey,
+  coverageStateKey,
+  coverageUnitRows,
   coverageVerificationStatus,
   isCoverageOutcomeUnknown,
   isCoverageReportAvailable,
   targetCoverageCounts,
+  type CoverageUnitRow,
 } from '@/lib/research/coverage'
 import { jobProgressPercent, jobStatusLabelKey } from '@/lib/research/jobs'
 import { useCoverageReport } from '@/lib/hooks/use-coverage-report'
@@ -89,9 +93,48 @@ export interface CoverageJobDetailsProps {
    */
   onRetry?: (jobId: string) => Promise<boolean>
   onCitationJump?: (citation: ResearchCitationDisplayItem) => void
+  /**
+   * P8：执行事实槽（Provider/目标/上下文预算）。由消费层注入既有
+   * ``ExecutionFacts``，本卡只占位；缺省（旧调用方）不渲染空段。
+   */
+  executionFactsSlot?: ReactNode
 }
 
-export function CoverageJobDetails({ job, onRetry, onCitationJump }: CoverageJobDetailsProps) {
+/**
+ * P8：逐篇展示状态。后端 ``unrecorded`` 占位（P5 不支持的旧 plan）与
+ * manifest 兜底行一样显示「未记录」，不得降级成未处理/未命中。
+ */
+function unitDisplayState(row: CoverageUnitRow): string {
+  if (row.source === 'manifest') return 'unrecorded'
+  if (row.state === 'not_processed' && row.failureReason === 'unrecorded') return 'unrecorded'
+  return row.state
+}
+
+function unitReasonText(t: (key: string, options?: Record<string, unknown>) => string, row: CoverageUnitRow): string {
+  if (!row.reasonRecorded || row.failureReason === null) {
+    return t('research.coverage.oldRecordReason')
+  }
+  const key = coverageReasonKey(row.failureReason)
+  if (key !== null) return t(key)
+  return t('research.coverage.reasonUnknown', { reason: row.failureReason })
+}
+
+function unitEvidenceText(t: (key: string, options?: Record<string, unknown>) => string, row: CoverageUnitRow): string {
+  if (row.citationCount !== null && row.citationCount > 0) {
+    return t('research.coverage.evidence.withCitations', { count: row.citationCount })
+  }
+  if (row.evidenceState === 'no_citable_evidence' && row.citationCount !== null) {
+    return t('research.coverage.evidence.noCitable')
+  }
+  return t('research.coverage.evidence.unrecorded')
+}
+
+export function CoverageJobDetails({
+  job,
+  onRetry,
+  onCitationJump,
+  executionFactsSlot,
+}: CoverageJobDetailsProps) {
   const { t } = useTranslation()
   const [retryError, setRetryError] = useState<string | null>(null)
   const [retrying, setRetrying] = useState(false)
@@ -127,7 +170,7 @@ export function CoverageJobDetails({ job, onRetry, onCitationJump }: CoverageJob
 
   const stages = view.stages ?? []
   const manifestEntries = view.manifest?.entries ?? []
-  const targetResults = view.target_results ?? []
+  const unitRows = coverageUnitRows(view)
 
   return (
     <div className="space-y-3 rounded-lg border p-3" data-testid="coverage-job-details">
@@ -171,6 +214,12 @@ export function CoverageJobDetails({ job, onRetry, onCitationJump }: CoverageJob
             {t('research.coverage.requested')}: {counts.requested} ·{' '}
             {t('research.coverage.analyzed')}: {counts.analyzed} ·{' '}
             {t('research.coverage.failed')}: {counts.failed}
+            {counts.notProcessed !== undefined && (
+              <> · {t('research.coverage.notProcessedCount', { count: counts.notProcessed })}</>
+            )}
+            {counts.running !== undefined && (
+              <> · {t('research.coverage.runningCount', { count: counts.running })}</>
+            )}
           </p>
           <Badge variant={counts.status === 'failed' ? 'destructive' : 'secondary'}>
             {t(COVERAGE_STATUS_KEYS[counts.status] ?? counts.status)}
@@ -178,28 +227,77 @@ export function CoverageJobDetails({ job, onRetry, onCitationJump }: CoverageJob
         </div>
       )}
 
-      {/* 逐文档状态（含失败原因码） */}
-      {targetResults.length > 0 && (
-        <div className="space-y-1" data-testid="coverage-target-results">
+      {/* 逐文档状态：target_units（P5）→ 旧 target_results → manifest 兜底。
+          三档来源不合并、不去重；manifest 行显式「未记录」。 */}
+      {unitRows.length > 0 && (
+        <div className="space-y-1" data-testid="coverage-target-units">
           <p className="text-xs font-medium">{t('research.coverage.perDocument')}</p>
           <ul className="space-y-1 text-xs">
-            {targetResults.map((result) => (
+            {unitRows.map((row) => {
+              const displayState = unitDisplayState(row)
+              const stateKey = coverageStateKey(displayState)
+              const stateText =
+                stateKey !== null
+                  ? t(stateKey)
+                  : t('research.coverage.stateUnknown', { state: displayState })
+              // 旧记录没有原因：整句显示「无法确认」，不包进「分析未形成：」
+              // 造成「无法确认」看起来像后端给出的原因。
+              const reasonText = !row.reasonRecorded
+                ? displayState === 'failed' || displayState === 'not_processed'
+                  ? t('research.coverage.oldRecordReason')
+                  : null
+                : displayState === 'failed'
+                  ? t('research.coverage.analysisFailed', { reason: unitReasonText(t, row) })
+                  : displayState === 'not_processed'
+                    ? t('research.coverage.notProcessed', { reason: unitReasonText(t, row) })
+                    : null
+              return (
               <li
-                key={`${result.document_id}:${result.document_revision}`}
+                key={row.key}
                 className="flex flex-wrap items-center gap-2 text-muted-foreground"
-                data-testid={`coverage-target-${result.document_id}`}
+                data-testid={`coverage-target-${row.documentId}`}
               >
-                <span className="min-w-0 flex-1 truncate">{result.document_id}</span>
-                <span className="shrink-0">{t('research.coverage.revision')}: {result.document_revision}</span>
-                <Badge variant={result.status === 'failed' ? 'destructive' : 'default'}>
-                  {result.status}
+                <span className="min-w-0 flex-1 truncate">{row.documentId}</span>
+                <span className="shrink-0">{t('research.coverage.revision')}: {row.documentRevision}</span>
+                <Badge variant={displayState === 'failed' ? 'destructive' : displayState === 'running' ? 'secondary' : 'outline'}>
+                  {stateText}
                 </Badge>
-                {result.failure_code && (
-                  <code className="shrink-0 text-[10px]">{result.failure_code}</code>
+                {displayState === 'analyzed' && (
+                  <span className="shrink-0" data-testid={`coverage-target-evidence-${row.documentId}`}>
+                    {unitEvidenceText(t, row)}
+                  </span>
+                )}
+                {reasonText !== null && (
+                  <span className="shrink-0" data-testid={`coverage-target-reason-${row.documentId}`}>
+                    {reasonText}
+                  </span>
+                )}
+                {displayState === 'unrecorded' && (
+                  <span className="shrink-0" data-testid={`coverage-target-unrecorded-${row.documentId}`}>
+                    {t('research.coverage.unrecordedHint')}
+                  </span>
+                )}
+                {row.failureCode !== null && (
+                  <code className="shrink-0 text-[10px]" title={t('research.coverage.failureCode')}>
+                    {row.failureCode}
+                  </code>
+                )}
+                {row.failureDetail !== null && (
+                  <code className="shrink-0 text-[10px]">
+                    {Object.entries(row.failureDetail).map(([key, value]) => `${key}=${value}`).join(' ')}
+                  </code>
                 )}
               </li>
-            ))}
+              )
+            })}
           </ul>
+        </div>
+      )}
+
+      {/* P8：执行事实（Provider/目标/预算）槽——由消费层注入既有 ExecutionFacts */}
+      {executionFactsSlot !== undefined && (
+        <div className="text-xs" data-testid="coverage-execution-facts">
+          {executionFactsSlot}
         </div>
       )}
 
@@ -240,7 +338,6 @@ export function CoverageJobDetails({ job, onRetry, onCitationJump }: CoverageJob
                   {t('research.coverage.retryBillingRisk')}
                 </AlertDialogDescription>
               </AlertDialogHeader>
-              {retryError && <p className="text-xs text-destructive">{retryError}</p>}
               <AlertDialogFooter>
                 <AlertDialogCancel disabled={retrying}>{t('research.coverage.retryCancel')}</AlertDialogCancel>
                 <AlertDialogAction onClick={() => void confirmRetry()} disabled={retrying} data-testid="coverage-retry-confirm">
@@ -249,6 +346,14 @@ export function CoverageJobDetails({ job, onRetry, onCitationJump }: CoverageJob
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
+          )}
+          {/* #1502 P8：重试失败必须**关闭计费确认框之后**仍可见——原先渲染在
+              AlertDialogContent 内，确认即关闭，false 结果无处显示（静默失败）。
+              移到卡片内：提示保留，失败如实呈现，不伪造成功。 */}
+          {retryError && (
+            <p className="text-xs text-destructive" data-testid="coverage-retry-error">
+              {retryError}
+            </p>
           )}
         </div>
       )}

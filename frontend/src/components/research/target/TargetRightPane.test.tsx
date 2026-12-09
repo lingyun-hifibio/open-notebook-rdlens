@@ -6,7 +6,7 @@
  * `TargetOutcomesPane.test.tsx` 与 `TargetNotesWorkspace.test.tsx` 覆盖。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import type {
   NoteCapabilities,
@@ -34,6 +34,15 @@ vi.mock('@/lib/embedded/workspace-context', () => ({
 
 vi.mock('@/lib/hooks/use-research', () => ({
   useResearchSources: () => ({ data: { items: [] }, isLoading: false, isError: false, refetch: vi.fn() }),
+}))
+
+// 目标壳卡的重试入口现在取**唯一** Jobs 控制器（context）。测试不挂真实
+// Provider，用可变 stub 模拟；默认 undefined → 不渲染入口（与旧壳 Admin 一致）。
+const jobsStub = vi.hoisted(() => ({
+  retryCoverage: undefined as undefined | ((jobId: string) => Promise<boolean>),
+}))
+vi.mock('@/components/research/ResearchJobsProvider', () => ({
+  useResearchJobsController: () => ({ retryCoverage: jobsStub.retryCoverage }),
 }))
 
 const noteD2: ResearchNoteD2 = {
@@ -408,5 +417,201 @@ describe('#1502 P7 任务历史：阶段/执行事实/按需详情', () => {
     // 显式重试必须是带 retryFailed 的独立调用，不能被挂载预取冒充。
     expect(onEnsure).toHaveBeenCalledTimes(1)
     expect(onEnsure).toHaveBeenCalledWith(['job_a'], { retryFailed: true })
+  })
+})
+
+// ── #1502 P8：research_coverage 任务卡接入 CoverageJobDetails ──
+
+describe('TargetRightPane tasks — coverage 详情（P8）', () => {
+  const baseJob = {
+    job_id: 'job_a',
+    project_id: 'proj_1',
+    job_type: 'research_coverage',
+    status: 'running',
+    stage: 'per_doc_analysis',
+    progress: 0.5,
+    model_id: 'm1',
+    generation_epoch: 1,
+    retry_count: 1,
+    last_error: null,
+    result_ref: null,
+    created_at: '2026-12-09T00:00:00Z',
+    updated_at: '2026-12-09T01:00:00Z',
+  }
+  function renderCoverageTasks(extra: {
+    job?: import('@/lib/research/types').ResearchJob
+    jobDetails?: Record<string, { status: 'idle' | 'loading' | 'ready' | 'denied' | 'error'; job: import('@/lib/research/types').ResearchJob | null }>
+    onCoverageRetry?: (jobId: string) => Promise<boolean>
+  }) {
+    const job = extra.job ?? (coverageDetail as unknown as import('@/lib/research/types').ResearchJob)
+    return render(
+      <TargetNotesWorkspaceContext.Provider value={fakeWorkspace()}>
+        <TargetRightPane
+          kind="tasks"
+          onClose={vi.fn()}
+          citationPreview={null}
+          sourceId={null}
+          sessions={null}
+          activeRef={null}
+          onOpenSession={vi.fn()}
+          onNewSession={vi.fn()}
+          onAskThisSource={vi.fn()}
+          jobs={[job]}
+          jobDetails={extra.jobDetails as never}
+          onCoverageRetry={extra.onCoverageRetry}
+          canPinSingleSource={false}
+          readerReady={false}
+          onOpenCitationOriginal={vi.fn()}
+          onOpenSourceOriginal={vi.fn()}
+        />
+      </TargetNotesWorkspaceContext.Provider>,
+    )
+  }
+
+  const coverageDetail = {
+    ...baseJob,
+    job_type: 'research_coverage',
+    status: 'running',
+    coverage: {
+      synthesis_scope: 'all_selected',
+      contract_version: 'v1',
+      execution_plan_version: 'v2',
+      prompt_bundle_version: 'v1',
+      generation_id: 'gen_1',
+      target_units: [
+        {
+          ordinal: 0, source_id: 'src-1', document_id: 'doc-ok', document_revision: 'v1',
+          state: 'analyzed', failure_code: null, failure_reason: null, failure_detail: null,
+          citation_count: 2, evidence_state: 'citable', chunk_count: 3, token_estimate: 100,
+        },
+        {
+          ordinal: 1, source_id: 'src-2', document_id: 'doc-later', document_revision: 'v1',
+          state: 'not_processed', failure_code: 'document_not_ready', failure_reason: 'document_not_ready',
+          failure_detail: null, citation_count: null, evidence_state: 'unknown', chunk_count: null, token_estimate: null,
+        },
+      ],
+      target_progress: { requested: 2, analyzed: 1, failed: 0, not_processed: 1, running: 0 },
+    },
+    context_execution: {
+      contract: 'context-execution-v1',
+      current: {
+        send: 'sent',
+        reason: 'completed',
+        modelCalls: 2,
+        usage: { inputTokens: 10, outputTokens: 4, estimated: false },
+        stageKey: 'per_doc_analysis',
+      },
+      task: { send: 'unknown', reason: 'unrecorded', modelCalls: null, usage: null, stageKey: null },
+    },
+  } as unknown as import('@/lib/research/types').ResearchJob
+
+  it('详情落地后任务卡渲染逐篇状态与执行事实槽', () => {
+    renderCoverageTasks({
+      job: { ...coverageDetail, coverage: undefined } as never,
+      jobDetails: { job_a: { status: 'ready', job: coverageDetail } },
+    })
+    expect(screen.getByTestId('coverage-job-details')).toBeInTheDocument()
+    expect(screen.getByTestId('coverage-target-doc-ok')).toHaveTextContent('research.coverage.evidence.withCitations')
+    expect(screen.getByTestId('coverage-target-doc-later')).toHaveTextContent('research.coverage.notProcessed')
+    const slot = screen.getByTestId('coverage-execution-facts')
+    expect(slot).toContainElement(screen.getByTestId('rdlens-target-task-coverage-execution'))
+    expect(slot.textContent).toContain('research.execution.send.sent')
+  })
+
+  it('详情未回源 → 渲染同步中占位，不伪造逐篇状态', () => {
+    renderCoverageTasks({
+      job: { ...coverageDetail, coverage: undefined } as never,
+    })
+    expect(screen.getByTestId('coverage-syncing')).toBeInTheDocument()
+    expect(screen.queryByTestId('coverage-target-units')).not.toBeInTheDocument()
+  })
+
+  it('刷新后卡仍可用：同一详情快照 rerender 仍渲染逐篇状态', () => {
+    const job = { ...coverageDetail, coverage: undefined } as never
+    const details = { job_a: { status: 'ready', job: coverageDetail } } as never
+    const view = renderCoverageTasks({ job, jobDetails: details })
+    expect(screen.getByTestId('coverage-target-units')).toBeInTheDocument()
+    view.rerender(
+      <TargetNotesWorkspaceContext.Provider value={fakeWorkspace()}>
+        <TargetRightPane
+          kind="tasks"
+          onClose={vi.fn()}
+          citationPreview={null}
+          sourceId={null}
+          sessions={null}
+          activeRef={null}
+          onOpenSession={vi.fn()}
+          onNewSession={vi.fn()}
+          onAskThisSource={vi.fn()}
+          jobs={[job]}
+          jobDetails={details}
+          canPinSingleSource={false}
+          readerReady={false}
+          onOpenCitationOriginal={vi.fn()}
+          onOpenSourceOriginal={vi.fn()}
+        />
+      </TargetNotesWorkspaceContext.Provider>,
+    )
+    expect(screen.getByTestId('coverage-target-units')).toBeInTheDocument()
+    expect(screen.getByTestId('coverage-target-doc-ok')).toBeInTheDocument()
+  })
+
+  it('详情被拒（denied）→ 不泄漏受限 coverage 段，只显示同步中', () => {
+    renderCoverageTasks({
+      job: { ...coverageDetail, coverage: undefined } as never,
+      jobDetails: { job_a: { status: 'denied', job: null } },
+    })
+    expect(screen.getByTestId('job-detail-denied')).toBeInTheDocument()
+    expect(screen.getByTestId('coverage-syncing')).toBeInTheDocument()
+    expect(screen.queryByTestId('coverage-target-units')).not.toBeInTheDocument()
+  })
+
+  it('非 coverage 任务不渲染 CoverageJobDetails', () => {
+    renderCoverageTasks({
+      job: { ...baseJob, job_type: 'research_long', coverage: undefined } as never,
+    })
+    expect(screen.queryByTestId('coverage-job-details')).not.toBeInTheDocument()
+  })
+
+  // #1502 P8 修复：[Med] 目标壳「重试」曾接详情回源（ready 短路且恒 true），
+  // 计费确认后实质不发 retry。这里锁定真实 retryCoverage 回调被调用，且
+  // 返回 false 时如实报错，不再静默 false→true。
+  const unknownDetail = {
+    ...coverageDetail,
+    status: 'failed',
+    coverage: {
+      ...(coverageDetail.coverage as unknown as Record<string, unknown>),
+      generation: { generation_id: 'gen_1', state: 'outcome_unknown', failure_code: null },
+    },
+  } as unknown as import('@/lib/research/types').ResearchJob
+
+  it('outcome_unknown 重试走唯一 controller 的真实 retryCoverage；false 如实报错', async () => {
+    const retry = vi.fn<(jobId: string) => Promise<boolean>>(async () => false)
+    jobsStub.retryCoverage = retry
+    try {
+      renderCoverageTasks({
+        job: { ...unknownDetail, coverage: undefined } as never,
+        jobDetails: { job_a: { status: 'ready', job: unknownDetail } },
+      })
+      fireEvent.click(screen.getByTestId('coverage-retry-trigger'))
+      fireEvent.click(await screen.findByTestId('coverage-retry-confirm'))
+      await waitFor(() => expect(retry).toHaveBeenCalledWith('job_a'))
+      // 失败提示在计费确认框关闭后仍可见（不再静默 false→true）。
+      expect(await screen.findByTestId('coverage-retry-error')).toHaveTextContent(
+        'research.coverage.retryFailed',
+      )
+    } finally {
+      jobsStub.retryCoverage = undefined
+    }
+  })
+
+  it('controller 未提供 retryCoverage（Admin 只读/未就绪）→ 不渲染重试入口', () => {
+    jobsStub.retryCoverage = undefined
+    renderCoverageTasks({
+      job: { ...unknownDetail, coverage: undefined } as never,
+      jobDetails: { job_a: { status: 'ready', job: unknownDetail } },
+    })
+    expect(screen.getByTestId('coverage-outcome-unknown')).toBeInTheDocument()
+    expect(screen.queryByTestId('coverage-retry-trigger')).not.toBeInTheDocument()
   })
 })
