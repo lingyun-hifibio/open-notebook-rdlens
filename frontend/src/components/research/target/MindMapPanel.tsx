@@ -38,13 +38,13 @@ import {
   mindMapJobFrom,
   mindMapReadFailureKey,
   mindMapReasonKey,
-  resolveMindMapScope,
 } from '@/lib/research/mind-map'
-import { newIdempotencyKey } from '@/lib/research/api'
 import { extractResearchErrorCode } from '@/lib/research/errors'
 import { formatScopeLabel, useResearchScope } from '@/lib/research/scope'
 import { MindMapTree } from './MindMapTree'
 import { MindMapNodePane } from './MindMapNodePane'
+import { MindMapCreateDialog } from './MindMapCreateDialog'
+import { useMindMapNodeChatHostOptional } from './MindMapNodeChatHost'
 import type { TargetReaderOpenRequest } from './target-reader-state'
 
 interface MindMapPanelProps {
@@ -58,14 +58,6 @@ type CreateState =
   | { status: 'creating' }
   | { status: 'created'; jobId: string }
   | { status: 'error'; code: string | null }
-
-interface FrozenRequest {
-  sourceIds: string[]
-  key: string
-  focus: string
-  language: 'zh' | 'en'
-  modelId: string
-}
 
 const MIN_SCALE = 0.6
 const MAX_SCALE = 2
@@ -85,15 +77,19 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     confirmedModelIsExternal,
     blockedReason,
     localModelUnavailableMessage,
-    runGuarded,
   } = useResearchGlobalModel()
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(initialJobId)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null)
-  const [focusText, setFocusText] = useState('')
   const [createState, setCreateState] = useState<CreateState>({ status: 'idle' })
+  const [createDialogOpen, setCreateDialogOpen] = useState(false)
+  const [dialogSeed, setDialogSeed] = useState<{
+    sourceIds: string[]
+    focus: string
+    language: 'zh' | 'en'
+  } | null>(null)
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 })
   const isNarrow = useMediaQuery('(max-width: 767px)')
   const isSheet = useMediaQuery('(max-width: 1023px)')
@@ -101,22 +97,12 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   const [watchdogAttempt, setWatchdogAttempt] = useState(0)
   const [createdWatchdogExpired, setCreatedWatchdogExpired] = useState(false)
 
-  const pendingRequestRef = useRef<FrozenRequest | null>(null)
-  const inFlightRef = useRef<Promise<boolean> | null>(null)
   const nodeRefs = useRef(new Map<string, HTMLButtonElement>())
 
   // 入口变化（任务卡/历史）→ 切换选中；用户已选历史项时不重置。
-  // 切到另一份任务即新的生成意图：上一轮失败的冻结键不得复用。
   useEffect(() => {
-    pendingRequestRef.current = null
     setSelectedJobId(initialJobId)
   }, [initialJobId])
-
-  // 执行模型/语言变化 = 新请求体：旧冻结键不得与新载荷混用（否则旧 key+新
-  // body 可能被服务端判冲突并锁死）。语言由当前 UI 语言派生。
-  useEffect(() => {
-    pendingRequestRef.current = null
-  }, [confirmedModelId, confirmedModelIsExternal, responseLanguage])
 
   const sources = useMemo(() => sourcesQuery.data?.items ?? [], [sourcesQuery.data])
   // 后端契约 `source_states: [ready, stale]`：stale 仍可读、可生成；默认
@@ -131,7 +117,6 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     [sources],
   )
   const scopeSnapshot = scopeApi.getSnapshot()
-  const scopeResolution = resolveMindMapScope(scopeSnapshot, availableSourceIds)
   const scopeLabel = formatScopeLabel(
     scopeSnapshot,
     t,
@@ -140,7 +125,6 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
           ?.source_id ?? null
       : null,
   )
-  const scopeKey = scopeResolution.ok ? scopeResolution.sourceIds.join('\u0000') : 'blocked'
 
   const historyQuery = useResearchMindMaps(projectId, { enabled: mindMapRead })
   const historyItems = useMemo(
@@ -234,13 +218,6 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     setView({ scale: 1, x: 0, y: 0 })
   }, [selectedJobId])
 
-  // 范围/关注点变化 = 新的用户意图：清掉上一轮冻结的幂等请求（成功后除外）。
-  useEffect(() => {
-    if (createState.status === 'creating' || createState.status === 'created') return
-    pendingRequestRef.current = null
-    setCreateState((current) => (current.status === 'idle' ? current : { status: 'idle' }))
-  }, [scopeKey, focusText]) // eslint-disable-line react-hooks/exhaustive-deps
-
   const modelReason = useMemo(() => {
     if (!canExecute || confirmedModelId === null) {
       return researchModelBlockedHint(blockedReason, t, localModelUnavailableMessage)
@@ -263,114 +240,26 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     if (!mindMapCreate) return t('research.mindMapWorkspace.create.disabled')
     if (isAdminReadonly) return t('research.mindMapWorkspace.create.adminReadonly')
     if (!sourcesQuery.isSuccess) return t('research.mindMapWorkspace.read.readFailed')
-    if (!scopeResolution.ok) {
-      if (scopeResolution.reason === 'empty') {
-        return t('research.mindMapWorkspace.create.noEligibleSources')
-      }
-      if (scopeResolution.reason === 'too_many') {
-        return t('research.mindMapWorkspace.create.sourceLimit')
-      }
-      return t('research.mindMapWorkspace.create.sourceInvalid')
-    }
     return modelReason.length > 0 ? modelReason : null
   }, [
     isAdminReadonly,
     mindMapCreate,
     mindMapRead,
     modelReason,
-    scopeResolution,
     sourcesQuery.isSuccess,
     t,
   ])
 
-  const submit = useCallback((): Promise<boolean> => {
-    if (inFlightRef.current !== null) return inFlightRef.current
-    if (createBlockedReason !== null || !scopeResolution.ok) return Promise.resolve(false)
-    if (createState.status === 'creating') return Promise.resolve(false)
-
-    const proposed: FrozenRequest = {
-      sourceIds: scopeResolution.sourceIds,
-      key: newIdempotencyKey(),
-      focus: focusText,
-      language: responseLanguage,
-      modelId: confirmedModelId ?? '',
-    }
-    const frozen = pendingRequestRef.current
-    const reusable =
-      frozen !== null &&
-      frozen.modelId === proposed.modelId &&
-      frozen.language === proposed.language &&
-      frozen.focus === proposed.focus &&
-      frozen.sourceIds.length === proposed.sourceIds.length &&
-      frozen.sourceIds.every((id, index) => id === proposed.sourceIds[index])
-    // 只有请求体完全一致时才复用冻结键；模型/范围/关注点/语言任一变化都换键。
-    const base: FrozenRequest = reusable && frozen !== null ? frozen : proposed
-    setCreateState({ status: 'creating' })
-
-    const promise = (async () => {
-      let sent = false
-      const result = await runGuarded(
-        async (modelId) => {
-          // 首次真正派发时冻结模型与请求体；同键重试不再改载荷。
-          // 若 guard 实际提供的模型与冻结体不一致，换新键，避免旧 key+新 body。
-          const payload: FrozenRequest =
-            base.modelId === modelId
-              ? base
-              : { ...base, modelId, key: newIdempotencyKey() }
-          pendingRequestRef.current = payload
-          sent = true
-          const created = await jobsController.createMindMap({
-            sourceIds: payload.sourceIds,
-            modelId: payload.modelId,
-            idempotencyKey: payload.key,
-            responseLanguage: payload.language,
-            focus: payload.focus,
-          })
-          if (!created.ok) {
-            setCreateState({ status: 'error', code: created.code })
-            return false
-          }
-          setSelectedJobId(created.jobId)
-          setCreateState({ status: 'created', jobId: created.jobId })
-          pendingRequestRef.current = null
-          return true
-        },
-        { scopeLabel },
-      )
-      if (result !== true) {
-        // 未真正派发（取消 consent/被门控）→ 允许下次点击换新键；
-        // 已派发失败 → 保留冻结请求，重试复用同键。
-        if (!sent) {
-          pendingRequestRef.current = null
-          setCreateState((current) =>
-            current.status === 'creating' ? { status: 'idle' } : current,
-          )
-        }
-        return false
-      }
-      return true
-    })()
-    inFlightRef.current = promise
-    void promise.finally(() => {
-      if (inFlightRef.current === promise) inFlightRef.current = null
-    })
-    return promise
-  }, [
-    confirmedModelId,
-    createBlockedReason,
-    createState.status,
-    focusText,
-    jobsController,
-    responseLanguage,
-    runGuarded,
-    scopeLabel,
-    scopeResolution,
-  ])
+  // 对话框创建成功：切到该 Job（面板本身即在 mind-map center view）。
+  const handleCreated = useCallback((jobId: string) => {
+    setSelectedJobId(jobId)
+    setCreateState({ status: 'created', jobId })
+    setCreateDialogOpen(false)
+  }, [])
 
   const selectHistory = useCallback((jobId: string) => {
     setSelectedJobId(jobId)
     setCreateState({ status: 'idle' })
-    pendingRequestRef.current = null
   }, [])
 
   const rows = useMemo(
@@ -378,6 +267,32 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     [collapsed, document],
   )
   const selectedNode = document === null ? null : findMindMapNode(document.nodes, selectedNodeId)
+  const nodeChatHost = useMindMapNodeChatHostOptional()
+
+  // 切换 job / 重新生成成功：旧 job 的隐藏槽也要 abort，不能只靠节点 effect。
+  useEffect(() => {
+    nodeChatHost?.closeAll()
+  }, [nodeChatHost, selectedJobId])
+
+  // PR6 follow-up：节点切换只切换 Host 内的稳定面板；关闭/切换 job 才解绑。
+  useEffect(() => {
+    if (nodeChatHost === null) return
+    if (mindMapNodeChat !== true) {
+      nodeChatHost.closeAll()
+      return
+    }
+    if (document === null || selectedNode === null) {
+      // 用户关闭当前节点只关这个槽，隐藏槽的流继续跑。
+      nodeChatHost.closeNode()
+      return
+    }
+    nodeChatHost.openNode({
+      jobId: document.job_id,
+      nodeId: selectedNode.node_id,
+      document,
+      node: selectedNode,
+    })
+  }, [document, mindMapNodeChat, nodeChatHost, selectedNode])
 
   // 节点键盘导航：roving tabindex + 方向键（树语义）。
   const focusNode = useCallback((nodeId: string) => {
@@ -533,37 +448,19 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
             </p>
           </div>
           <div className="flex flex-wrap items-end gap-2">
-            <label className="space-y-1 text-xs" htmlFor="rdlens-mind-map-focus">
-              <span style={{ color: 'var(--rdlens-ink-muted)' }}>
-                {t('research.mindMapWorkspace.create.focusLabel')}
-              </span>
-              <input
-                id="rdlens-mind-map-focus"
-                data-testid="rdlens-mind-map-focus"
-                className="block w-56 rounded border bg-transparent px-2 py-1 text-sm"
-                style={{ borderColor: 'var(--rdlens-line)' }}
-                value={focusText}
-                placeholder={t('research.mindMapWorkspace.create.focusPlaceholder')}
-                disabled={createState.status === 'creating'}
-                onChange={(event) => setFocusText(event.target.value)}
-              />
-            </label>
-            {mindMapCreate && !isAdminReadonly ? (
-              <Button
-                type="button"
-                size="sm"
-                data-testid="rdlens-mind-map-create"
-                disabled={
-                  createBlockedReason !== null || createState.status === 'creating'
-                }
-                title={createBlockedReason ?? undefined}
-                onClick={() => void submit()}
-              >
-                {createState.status === 'creating'
-                  ? t('research.mindMapWorkspace.create.generating')
-                  : t('research.mindMapWorkspace.create.label')}
-              </Button>
-            ) : null}
+            <Button
+              type="button"
+              size="sm"
+              data-testid="rdlens-mind-map-create"
+              disabled={createBlockedReason !== null}
+              title={createBlockedReason ?? undefined}
+              onClick={() => {
+                setDialogSeed(null)
+                setCreateDialogOpen(true)
+              }}
+            >
+              {t('research.mindMapWorkspace.create.label')}
+            </Button>
           </div>
         </div>
         {createBlockedReason !== null ? (
@@ -846,10 +743,13 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
                 size="sm"
                 variant="outline"
                 onClick={() => {
-                  // 明确的“重新生成”不是同一请求重试：丢弃冻结键/载荷。
-                  pendingRequestRef.current = null
-                  setSelectedJobId(null)
-                  setCreateState({ status: 'idle' })
+                  setDialogSeed({
+                    sourceIds: restorableSourceIds,
+                    focus: '',
+                    language:
+                      selectedJobView?.response_language === 'en' ? 'en' : responseLanguage,
+                  })
+                  setCreateDialogOpen(true)
                 }}
               >
                 {t('research.mindMapWorkspace.create.label')}
@@ -895,8 +795,11 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
               selectedNode={selectedNode}
               onOpenExactVersion={onOpenExactVersion}
               onCloseNode={() => setSelectedNodeId(null)}
+              nodeChatHost={nodeChatHost}
+              nodeChatEnabled={mindMapNodeChat === true}
               nodePane={
                 mindMapNodeChat === true &&
+                nodeChatHost === null &&
                 document !== null &&
                 selectedNode !== null ? (
                   <MindMapNodePane
@@ -914,6 +817,27 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
           )}
         </section>
       </div>
+      <MindMapCreateDialog
+        open={createDialogOpen}
+        onOpenChange={(open) => {
+          setCreateDialogOpen(open)
+          if (!open) setDialogSeed(null)
+        }}
+        projectId={projectId}
+        blockedReason={
+          !mindMapRead
+            ? t('research.mindMapWorkspace.read.notFound')
+            : !mindMapCreate
+              ? t('research.mindMapWorkspace.create.disabled')
+              : isAdminReadonly
+                ? t('research.mindMapWorkspace.create.adminReadonly')
+                : null
+        }
+        initialSourceIds={dialogSeed?.sourceIds}
+        initialFocus={dialogSeed?.focus}
+        initialLanguage={dialogSeed?.language}
+        onCreated={handleCreated}
+      />
     </div>
   )
 }

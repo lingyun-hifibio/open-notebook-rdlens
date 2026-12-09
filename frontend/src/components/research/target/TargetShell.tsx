@@ -39,6 +39,7 @@ import { projectCompareDeclaredSelection } from '../ComparePanel'
 import { TargetSecondaryView } from './TargetSecondaryView'
 import { TargetTopicOverview } from './TargetTopicOverview'
 import { MindMapPanel } from './MindMapPanel'
+import { MindMapNodeChatHostProvider } from './MindMapNodeChatHost'
 import { TargetReaderFocus } from './TargetReaderFocus'
 import { TargetEditorFocus } from './TargetEditorFocus'
 import {
@@ -784,6 +785,12 @@ function TargetShellBody({
   const readerReturnAvailable =
     readerRequest !== null && readerRequest.origin === 'citation' && returnTarget !== null
 
+  // 入口只按 read 能力门控：create/模型/只读原因在面板与 Dialog 内显式阻断，
+  // 不能因为“不能新建”而挡住查看已有导图。
+  const mindMapBlockedReason = !mindMapRead
+    ? t('research.mindMapWorkspace.read.notFound')
+    : null
+
   const layoutStyle = {
     borderColor: 'var(--rdlens-line)',
     backgroundColor: 'var(--rdlens-paper)',
@@ -792,9 +799,18 @@ function TargetShellBody({
   const paneTitle = rightPane === null ? null : t(TARGET_RIGHT_PANE_TITLE_KEYS[rightPane])
 
   return (
-    <div
-      ref={shellRef}
-      className="rdlens-target-shell flex h-full min-h-0 flex-col"
+    <MindMapNodeChatHostProvider
+      projectId={projectId}
+      viewerId={userId ?? null}
+      role={role}
+      authGeneration={authGeneration ?? 0}
+      active={centerView === 'mindmap'}
+      jobId={mindMapJobId}
+      onOpenExactVersion={startReader}
+    >
+      <div
+        ref={shellRef}
+        className="rdlens-target-shell flex h-full min-h-0 flex-col"
       style={layoutStyle}
       data-testid="rdlens-target-shell"
       data-breakpoint={breakpoint}
@@ -878,6 +894,7 @@ function TargetShellBody({
               compareAvailable={secondaryAvailable}
               onOpenMindMap={() => openMindMap(null)}
               mindMapAvailable={mindMapRead}
+              mindMapBlockedReason={mindMapBlockedReason}
               secondaryBlockedReason={scopeBlockedText}
               compactScopeChip={composerScopeLabel}
               selectionChip={selectionChip}
@@ -1075,6 +1092,7 @@ function TargetShellBody({
           viewportWidth={viewportWidth}
         />
       )}
-    </div>
+      </div>
+    </MindMapNodeChatHostProvider>
   )
 }

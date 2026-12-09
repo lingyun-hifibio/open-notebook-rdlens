@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
+  acknowledgeExternalEgressConsent,
   createChatSession,
   getResearchChatSession,
   openResearchChatStream,
@@ -62,6 +63,20 @@ export interface MindMapNodeSessionController {
   isStreaming: boolean
   sessionId: string | null
   firstTurnState: MindMapFirstTurnState | null
+  /** create + 首页历史恢复是否完成（自动首轮只允许在 ready 之后）。 */
+  initialRestore: 'idle' | 'loading' | 'ready'
+  /** 服务端 rejected：只允许按原 key 显式重试，不得自动换 key。 */
+  firstTurnRejected: boolean
+  /** 服务端 unknown：只显示「确认中/按原 key 查回」，不自动重发。 */
+  firstTurnUnknown: boolean
+  /** 409 `mind_map_consent_required`：需要重新授权模型 + 资料范围。 */
+  consentRequired: boolean
+  /** 重新授权成功后服务端返回的 scope hash（指纹）。 */
+  consentFingerprint: string | null
+  /** 确认重新授权；成功后才重放被拦截的提交（取消则零派发）。 */
+  confirmConsent: () => Promise<boolean>
+  /** 取消重新授权：保留输入，丢弃被拦截的提交。 */
+  cancelConsent: () => void
   /** 首轮失败/中断：显示「重试」，且不再自动发送。 */
   needsFirstTurnRetry: boolean
   /** 首轮 accepted 但服务端尚未 dispatch：正在用同一 key 补发。 */
@@ -233,6 +248,12 @@ export function useMindMapNodeSession(input: {
   const [isStreaming, setIsStreaming] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [firstTurnState, setFirstTurnState] = useState<MindMapFirstTurnState | null>(null)
+  const [initialRestore, setInitialRestore] = useState<'idle' | 'loading' | 'ready'>('idle')
+  const initialRestoreRef = useRef<'idle' | 'loading' | 'ready'>('idle')
+  const [firstTurnRejected, setFirstTurnRejected] = useState(false)
+  const [firstTurnUnknown, setFirstTurnUnknown] = useState(false)
+  const [consentRequired, setConsentRequired] = useState(false)
+  const [consentFingerprint, setConsentFingerprint] = useState<string | null>(null)
   const [needsFirstTurnRetry, setNeedsFirstTurnRetry] = useState(false)
   const [recoveringFirstTurn, setRecoveringFirstTurn] = useState(false)
   const [retryableTurnId, setRetryableTurnId] = useState<string | null>(null)
@@ -243,7 +264,11 @@ export function useMindMapNodeSession(input: {
   const cancelRef = useRef<(() => void) | null>(null)
   const streamingRef = useRef(false)
   const seqRef = useRef(0)
-  const autoAttemptedRef = useRef<string | null>(null)
+  const autoExplainSentRef = useRef<string | null>(null)
+  /** 用户主动输入/发送过：恢复完成后不得再自动首轮。 */
+  const userSentRef = useRef(false)
+  /** 被 consent 409 拦截的提交：确认后原样重放，取消则丢弃。 */
+  const consentPendingRef = useRef<Submission | null>(null)
   /** 自动重建按 project/job/node 作用域隔离：A 失败不得阻止 B 重建。 */
   const autoRebuildRef = useRef<{ scope: string; code: string } | null>(null)
   const terminalFirstTurnRef = useRef(false)
@@ -276,6 +301,15 @@ export function useMindMapNodeSession(input: {
     setStatus((prev) => (prev === 'ready' ? prev : 'error'))
     setErrorCode(code)
   }, [])
+
+  const markConsentRequired = useCallback(
+    (code: string | null) => {
+      if (!mountedRef.current) return
+      setConsentRequired(true)
+      markFailure(code)
+    },
+    [markFailure],
+  )
 
   const markTerminalFirstTurnFailure = useCallback((code: string | null) => {
     if (!mountedRef.current) return
@@ -600,13 +634,13 @@ export function useMindMapNodeSession(input: {
       if (isInvalidBinding(null, code)) {
         markInvalid(code)
       } else if (isConsentRequired(code)) {
-        markFailure(code)
+        markConsentRequired(code)
       } else {
         markFailure(code)
       }
       return false
     }
-  }, [markFailure, markInvalid])
+  }, [markConsentRequired, markFailure, markInvalid])
 
   const finalizeSuccess = useCallback(
     (submission: Submission) => {
@@ -652,11 +686,13 @@ export function useMindMapNodeSession(input: {
         return
       }
       if (isConsentRequired(outcome.code)) {
-        // 权限/同意问题不是绑定失效：保留会话与本地 key，交由 UI 显示原因。
+        // 权限/同意问题不是绑定失效：保留原提交（含 idempotency/首轮 key），
+        // 由 UI 弹「模型 + 资料范围」重新授权；确认后原样重放，取消零派发。
         pendingRef.current = null
+        consentPendingRef.current = submission
         setRetryableTurnId(null)
         setNeedsFirstTurnRetry(false)
-        markFailure(outcome.code)
+        markConsentRequired(outcome.code)
         return
       }
       if (submission.kind === 'first') {
@@ -683,7 +719,7 @@ export function useMindMapNodeSession(input: {
       setRetryableTurnId(null)
       setErrorCode(outcome.code)
     },
-    [markFailure, markInvalid, markTerminalFirstTurnFailure],
+    [markConsentRequired, markInvalid, markTerminalFirstTurnFailure],
   )
 
   /**
@@ -825,13 +861,21 @@ export function useMindMapNodeSession(input: {
     setRecoveringFirstTurn(false)
     setRetryableTurnId(null)
     setFirstTurnState(null)
+    setFirstTurnRejected(false)
+    setFirstTurnUnknown(false)
+    setConsentRequired(false)
+    setConsentFingerprint(null)
+    initialRestoreRef.current = 'loading'
+    setInitialRestore('loading')
     setSessionId(null)
     terminalFirstTurnRef.current = false
     setStatus('loading')
     ctxRef.current = null
     firstTurnPairRef.current = null
     pendingRef.current = null
-    autoAttemptedRef.current = null
+    consentPendingRef.current = null
+    autoExplainSentRef.current = null
+    userSentRef.current = false
 
     let cancelled = false
     const isActive = () =>
@@ -863,7 +907,7 @@ export function useMindMapNodeSession(input: {
         )
         const statusCode = (error as { response?: { status?: number } }).response?.status ?? null
         if (isConsentRequired(code)) {
-          markFailure(code)
+          markConsentRequired(code)
           return
         }
         if (isInvalidBinding(statusCode, code)) {
@@ -923,7 +967,7 @@ export function useMindMapNodeSession(input: {
         )
         const statusCode = (error as { response?: { status?: number } }).response?.status ?? null
         if (isConsentRequired(code)) {
-          markFailure(code)
+          markConsentRequired(code)
           return
         }
         if (isInvalidBinding(statusCode, code)) {
@@ -944,7 +988,10 @@ export function useMindMapNodeSession(input: {
       autoRebuildRef.current = null
 
       const detailState =
-        detail.first_turn_state === 'accepted' || detail.first_turn_state === 'not_started'
+        detail.first_turn_state === 'accepted' ||
+        detail.first_turn_state === 'not_started' ||
+        detail.first_turn_state === 'rejected' ||
+        detail.first_turn_state === 'unknown'
           ? detail.first_turn_state
           : null
       const state: MindMapFirstTurnState = detailState ?? parsed.value.binding.firstTurnState
@@ -985,9 +1032,13 @@ export function useMindMapNodeSession(input: {
         firstTurnQuery,
       }
       setFirstTurnState(state)
+      setFirstTurnRejected(state === 'rejected')
+      setFirstTurnUnknown(state === 'unknown')
       setTurns(history.map(turnFromMessage))
       setCards(historyCards)
       setStatus('ready')
+      initialRestoreRef.current = 'ready'
+      setInitialRestore('ready')
       if (firstTurnKey !== null) {
         saveNodeSession(projectId, jobId, nodeId, {
           sessionId: parsed.value.sessionId,
@@ -998,6 +1049,19 @@ export function useMindMapNodeSession(input: {
       }
 
       const hasTurns = history.length > 0
+      if (state === 'rejected') {
+        // 服务端已拒绝首轮：只允许按原 key 显式重试；localStorage 丢失时
+        // 不得生成新 key（否则会被服务端判成双标签页冲突）。
+        setNeedsFirstTurnRetry(firstTurnKey !== null)
+        setErrorCode('first_turn_rejected')
+        return
+      }
+      if (state === 'unknown') {
+        // 结果不确定：只提示确认/按原 key 查回，绝不自动重发。
+        setNeedsFirstTurnRetry(false)
+        setErrorCode('first_turn_unknown')
+        return
+      }
       if (state === 'accepted') {
         if (hasTurns) return
         // accepted 但尚无持久消息：视为 dispatch 未完成，用**同一 key**
@@ -1029,7 +1093,7 @@ export function useMindMapNodeSession(input: {
 
       if (hasTurns) return
 
-      // 首轮未完成且从未尝试：自动说明一次；已尝试过则只显示「重试」，
+      // 首轮 not_started 且从未尝试：自动说明一次；已尝试过则只显示「重试」，
       // 绝不重复自动发送。模型未确认时也不自动发送。
       if (attempted) {
         setNeedsFirstTurnRetry(true)
@@ -1037,10 +1101,19 @@ export function useMindMapNodeSession(input: {
         return
       }
       if (modelId === null) return
+      // P1-3：只有服务端明确 not_started 才自动首轮；rejected/unknown 一律
+      // 等用户显式按键，且必须沿用服务端原 key。
+      if (parsed.value.binding.firstTurnState !== 'not_started') return
 
       const marker = `${sessionKey}:${parsed.value.sessionId}`
-      if (autoAttemptedRef.current === marker) return
-      autoAttemptedRef.current = marker
+      if (
+        initialRestoreRef.current !== 'ready' ||
+        autoExplainSentRef.current === marker ||
+        userSentRef.current
+      ) {
+        return
+      }
+      autoExplainSentRef.current = marker
       const query = firstTurnQuery ?? explainQuery()
       const key = firstTurnKey ?? newFirstTurnKey()
       saveNodeSession(projectId, jobId, nodeId, {
@@ -1090,11 +1163,21 @@ export function useMindMapNodeSession(input: {
       const ctx = ctxRef.current
       if (trimmed === '' || ctx === null || streamingRef.current) return false
       if (status !== 'ready') return false
+      userSentRef.current = true
       const attempt = attemptTokenRef.current
 
       // 首轮还未受理：先用**同一 key** 补发首轮原文（不能把追问当首轮，
       // 也不能换 key）；恢复成功后才把本轮追问入列，保证解释轮在前。
       if (ctx.firstTurnState !== 'accepted') {
+        // rejected/unknown 必须使用服务端已知的原 key；无 key 时不得新造
+        // key 重发（unknown 尤其可能已被受理，换 key 会重复派发）。
+        if (
+          (ctx.firstTurnState === 'rejected' || ctx.firstTurnState === 'unknown') &&
+          ctx.firstTurnKey === null
+        ) {
+          return false
+        }
+        if (ctx.firstTurnState === 'unknown') return false
         const key = ctx.firstTurnKey ?? newFirstTurnKey()
         const firstQuery = ctx.firstTurnQuery ?? explainQuery()
         ctx.firstTurnKey = key
@@ -1164,7 +1247,15 @@ export function useMindMapNodeSession(input: {
       appConfig.jobId !== null && appConfig.nodeId !== null
         ? readNodeSession(appConfig.projectId, appConfig.jobId, appConfig.nodeId)
         : null
-    const key = ctx.firstTurnKey ?? stored?.firstTurnKey ?? newFirstTurnKey()
+    const existingKey = ctx.firstTurnKey ?? stored?.firstTurnKey ?? null
+    if (ctx.firstTurnState === 'rejected' || ctx.firstTurnState === 'unknown') {
+      // rejected/unknown 只能按服务端已知的原 key 重试；缺 key 时宁可
+      // 不派发，也不能生成新 key（会变成双标签页冲突/重复首轮）。
+      if (existingKey === null) return false
+    }
+    const key =
+      existingKey ?? (ctx.firstTurnState === 'not_started' ? newFirstTurnKey() : null)
+    if (key === null) return false
     const storedQuery =
       stored?.firstTurnKey === key && stored.firstTurnQuery !== undefined
         ? stored.firstTurnQuery
@@ -1209,6 +1300,41 @@ export function useMindMapNodeSession(input: {
     return await executeSubmission(submission, attemptTokenRef.current)
   }, [executeSubmission])
 
+  const confirmConsent = useCallback(async (): Promise<boolean> => {
+    if (!mountedRef.current) return false
+    const appConfig = configRef.current
+    const attempt = attemptTokenRef.current
+    let fingerprint: string | null = null
+    try {
+      const response = await acknowledgeExternalEgressConsent(appConfig.projectId)
+      // 确认后以服务端返回的 scope hash 为准重算指纹（不是本地猜测）。
+      fingerprint = response.consent?.scope_hash ?? response.required_scope?.scope_hash ?? null
+    } catch {
+      if (mountedRef.current) markFailure('consent_ack_failed')
+      return false
+    }
+    if (!mountedRef.current || attempt !== attemptTokenRef.current) return false
+    setConsentFingerprint(fingerprint)
+    setConsentRequired(false)
+    setErrorCode(null)
+    const submission = consentPendingRef.current
+    consentPendingRef.current = null
+    if (submission !== null) {
+      pendingRef.current = submission
+      return await executeSubmission(submission, attempt)
+    }
+    // consent 发生在 create/历史恢复阶段：确认后重新执行 create + 恢复。
+    setReloadToken((token) => token + 1)
+    return true
+  }, [executeSubmission, markFailure])
+
+  const cancelConsent = useCallback((): void => {
+    // 取消：不 POST、不移交 pending；输入框内容保持在组件内。
+    consentPendingRef.current = null
+    setConsentRequired(false)
+    setErrorCode(null)
+  }, [])
+
   const reload = useCallback(() => {
     // 显式重试允许再自动重建一次绑定。
     autoRebuildRef.current = null
@@ -1240,6 +1366,13 @@ export function useMindMapNodeSession(input: {
     isStreaming,
     sessionId,
     firstTurnState,
+    initialRestore,
+    firstTurnRejected,
+    firstTurnUnknown,
+    consentRequired,
+    consentFingerprint,
+    confirmConsent,
+    cancelConsent,
     needsFirstTurnRetry,
     recoveringFirstTurn,
     retryableTurnId,
