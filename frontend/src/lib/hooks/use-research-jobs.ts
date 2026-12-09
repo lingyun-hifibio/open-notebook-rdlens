@@ -71,6 +71,25 @@ const LIST_FETCH_LIMIT = 100
 
 export type ResearchJobListStatus = 'loading' | 'ready' | 'error'
 
+/**
+ * #1502 P7：单 Job 详情投影的状态。
+ *
+ * - `idle`：未请求（列表行只有部分形状）；
+ * - `loading`：详情回源在途（保留上一份快照）；
+ * - `ready`：详情已落地（**唯一**可展示受限详情段的状态）；
+ * - `denied`：授权被拒（401/403，详情已清空，不再重复回源）；
+ * - `error`：瞬时失败（可重试）。
+ */
+export type ResearchJobDetailStatus = 'idle' | 'loading' | 'ready' | 'denied' | 'error'
+
+export interface ResearchJobDetailView {
+  readonly status: ResearchJobDetailStatus
+  /** 详情快照；`denied`/`error` 时为 null（不得渲染受限数据） */
+  readonly job: ResearchJob | null
+}
+
+export type ResearchJobDetails = Readonly<Record<string, ResearchJobDetailView>>
+
 /** #1482：思维导图创建结果（本地校验/网络/后端稳定码都不抛到 UI 外）。 */
 export type MindMapCreateResult =
   | { ok: true; jobId: string }
@@ -110,6 +129,23 @@ function removeStoredJobId(projectId: string, jobId: string): void {
   }
 }
 
+/**
+ * #1502 P7：授权被拒后只保留公共任务字段。
+ *
+ * 详情段（coverage/compare/verification_record/mind_map/context_execution）
+ * 只在 `GET /jobs/{id}` 授权成功时才允许展示；拒绝后必须从列表行清理，
+ * 避免旧快照继续呈现受限内容。
+ */
+function restrictJobToPublicFields(job: ResearchJob): ResearchJob {
+  const next: ResearchJob = { ...job }
+  delete next.coverage
+  delete next.compare
+  delete next.verification_record
+  delete next.mind_map
+  delete next.context_execution
+  return next
+}
+
 export interface UseResearchJobsResult {
   jobs: ResearchJob[]
   isCreating: boolean
@@ -140,6 +176,22 @@ export interface UseResearchJobsResult {
   refreshActivity: () => void
   /** RWV2-41：对给定 job_id 批量回源详情（coverage 富化，去重）。 */
   ensureCoverageDetails: (jobIds: readonly string[]) => void
+  /**
+   * #1502 P7：按需取 Job 详情（目标壳任务历史 / 旧壳任务卡共用）。
+   *
+   * - 复用同一 Jobs controller，**包括无 localStorage 缓存的已终态任务**
+   *   （冷刷新后打开任务历史即可取详情）；
+   * - 401/403 → 该 Job 详情落 `denied` 并清除已缓存的受限段，且不再
+   *   重复回源（迟到响应也不得恢复）；
+   * - 404 → 视同已 purge（摘卡 + 墓碑）；
+   * - 同一 Job 的并发请求合并（in-flight 去重）并按请求序号丢弃过期响应。
+   */
+  ensureJobDetails: (
+    jobIds: readonly string[],
+    opts?: { retryFailed?: boolean },
+  ) => Promise<void>
+  /** #1502 P7：详情投影（`denied` 时 `job=null`，不得回退展示旧详情）。 */
+  jobDetails: ResearchJobDetails
   /**
    * Issue #243 §6.4：modelId 是 required——调用方必须传入调用时刻捕获的
    * confirmed 全局模型快照。本 hook 不在执行时读取执行偏好，因此后续切换
@@ -209,10 +261,22 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
   const [actionError, setActionError] = useState<string | null>(null)
   const [listStatus, setListStatus] = useState<ResearchJobListStatus>('loading')
   const [listError, setListError] = useState<string | null>(null)
+  const [jobDetails, setJobDetails] = useState<Record<string, ResearchJobDetailView>>({})
   const terminalLockedRef = useRef<Set<string>>(new Set())
   const knownIdsRef = useRef<Set<string>>(new Set())
   /** RWV2-41：purge 墓碑——merge 拒绝；仅由列表权威证活清除。 */
   const removedIdsRef = useRef<Set<string>>(new Set())
+  /**
+   * #1502 P7：详情请求序号（job_id → 最新序号）。响应只有在序号仍等于
+   * 当前值时才允许落地——授权拒绝/摘卡会把序号 +1 使在途响应过期。
+   */
+  const detailSeqRef = useRef<Map<string, number>>(new Map())
+  /** #1502 P7：详情 in-flight 去重（同一 Job 的并发请求合并）。 */
+  const detailInFlightRef = useRef<Set<string>>(new Set())
+  /** #1502 P7：授权拒绝集合——不再重复回源，也不接受迟到详情。 */
+  const deniedIdsRef = useRef<Set<string>>(new Set())
+  /** #1502 P7：详情投影当前状态镜像（供 ensure 去重读取，避免闭包旧值）。 */
+  const detailStatusRef = useRef<Map<string, ResearchJobDetailStatus>>(new Map())
   /** RWV2-41：coverage 富化去重（成功回源后记入；项目切换清空）。 */
   const enrichedIdsRef = useRef<Set<string>>(new Set())
   /** RWV2-41：purge 确认 timer（job_id → handle；单实例可取消）。 */
@@ -242,6 +306,9 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     incoming: ResearchJob,
     opts?: { bypassTerminalLock?: boolean },
   ) => {
+    // #1502 P7：授权拒绝后不再接受**任何路径**的快照合并（列表刷新/轮询/
+    // purge 确认定时器/详情迟到响应），否则受限段会被迟到的 200 复活。
+    if (deniedIdsRef.current.has(incoming.job_id)) return
     setJobs((prev) => {
       if (removedIdsRef.current.has(incoming.job_id)) {
         // purge 墓碑：拒绝迟到/非权威响应复活幽灵
@@ -272,6 +339,12 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
       ) {
         merged = { ...incoming, coverage: existing.coverage }
       }
+      // #1502 P7：详情段同理——列表行不带 context_execution，若已被按需
+      // 详情附着，则列表刷新/轮询的部分形状不得把它抹掉（否则执行状态
+      // 会随轮询闪回「未知（未记录）」）。
+      if (incoming.context_execution === undefined && existing.context_execution !== undefined) {
+        merged = { ...merged, context_execution: existing.context_execution }
+      }
       const next = [...prev]
       next[index] = merged
       return next
@@ -286,8 +359,36 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     knownIdsRef.current.delete(jobId)
     enrichedIdsRef.current.delete(jobId)
     purgeTimersRef.current.delete(jobId)
+    // #1502 P7：详情同样清空，并 +1 序号使在途详情响应过期（不复活）
+    detailSeqRef.current.set(jobId, (detailSeqRef.current.get(jobId) ?? 0) + 1)
+    detailInFlightRef.current.delete(jobId)
+    detailStatusRef.current.delete(jobId)
+    setJobDetails((prev) => {
+      if (!(jobId in prev)) return prev
+      const next = { ...prev }
+      delete next[jobId]
+      return next
+    })
     setJobs((prev) => prev.filter((j) => j.job_id !== jobId))
     removeStoredJobId(pid, jobId)
+  }, [])
+
+  /**
+   * #1502 P7（复审 Low）：显式重试同一 Job 时剥掉列表行旧的
+   * `context_execution`。
+   *
+   * 详情态已清空，但 `mergeJob` 为防轮询抹掉详情会保留既有执行段；不剥
+   * 这行就会在回源前继续渲染重试前的旧发送事实（假“已发送/未发送”）。
+   * 显式重试是权威动作：旧投影一律失效，等新详情回源后再呈现。
+   */
+  const clearJobExecution = useCallback((jobId: string) => {
+    setJobs((prev) => {
+      const index = prev.findIndex((j) => j.job_id === jobId)
+      if (index < 0 || prev[index].context_execution === undefined) return prev
+      const next = [...prev]
+      next[index] = { ...prev[index], context_execution: undefined }
+      return next
+    })
   }, [])
 
   /** purge 确认：404#1 后延时回源一次；404#2 落定，非 404 中止恢复。 */
@@ -329,10 +430,15 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     opts?: { bypassTerminalLock?: boolean },
   ): Promise<ResearchJob | null> => {
     if (removedIdsRef.current.has(jobId)) return null
+    // #1502 P7 复审 M2：授权拒绝后不得再回源，也不得让迟到成功响应复活
+    // 受限段（401/403 已由 ensureJobDetails 落 denied；这里同时挡住入口与
+    // 在途响应两条旁路）。
+    if (deniedIdsRef.current.has(jobId)) return null
     const pid = projectId
     try {
       const job = await getJob(pid, jobId)
       if (projectIdRef.current !== pid) return job
+      if (deniedIdsRef.current.has(jobId)) return null
       mergeJob(job, opts?.bypassTerminalLock ? { bypassTerminalLock: true } : undefined)
       return job
     } catch (err) {
@@ -371,6 +477,19 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
         terminalLockedRef.current.delete(job.job_id)
         knownIdsRef.current.delete(job.job_id)
         enrichedIdsRef.current.delete(job.job_id)
+        detailSeqRef.current.set(
+          job.job_id,
+          (detailSeqRef.current.get(job.job_id) ?? 0) + 1,
+        )
+        detailStatusRef.current.delete(job.job_id)
+        detailInFlightRef.current.delete(job.job_id)
+      }
+      if (dropped.length > 0) {
+        setJobDetails((prev) => {
+          const next = { ...prev }
+          for (const job of dropped) delete next[job.job_id]
+          return next
+        })
       }
       return prev.filter((j) => serverIds.has(j.job_id) || stored.has(j.job_id))
     })
@@ -471,6 +590,94 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     }
   }, [getJobSafe])
 
+  const writeDetail = useCallback((jobId: string, view: ResearchJobDetailView) => {
+    detailStatusRef.current.set(jobId, view.status)
+    setJobDetails((prev) => ({ ...prev, [jobId]: view }))
+  }, [])
+
+  /**
+   * #1502 P7：授权拒绝落地——清详情 + 清列表行受限段 + 记录拒绝 + 使
+   * 在途详情响应过期（迟到成功响应不得恢复受限数据）。
+   */
+  const applyDetailDenied = useCallback((jobId: string) => {
+    deniedIdsRef.current.add(jobId)
+    detailSeqRef.current.set(jobId, (detailSeqRef.current.get(jobId) ?? 0) + 1)
+    detailInFlightRef.current.delete(jobId)
+    writeDetail(jobId, { status: 'denied', job: null })
+    setJobs((prev) => prev.map(
+      (j) => (j.job_id === jobId ? restrictJobToPublicFields(j) : j),
+    ))
+  }, [writeDetail])
+
+  /**
+   * #1502 P7：按需详情回源（目标壳任务历史 / 旧壳任务卡）。
+   *
+   * 与 `getJobSafe`（轮询/恢复路径，保留旧快照、404 走二次确认）不同，
+   * 详情是**用户可见的显式读取**：授权拒绝必须清数据并停读，404 直接按
+   * purge 落定；响应按 per-job 序号落地，过期/墓碑/拒绝后的响应一律丢弃。
+   */
+  const ensureJobDetails = useCallback(async (
+    jobIds: readonly string[],
+    opts?: { retryFailed?: boolean },
+  ): Promise<void> => {
+    const pid = projectId
+    const targets = [...new Set(jobIds)].filter((jobId) => {
+      if (jobId.length === 0) return false
+      if (removedIdsRef.current.has(jobId)) return false
+      if (deniedIdsRef.current.has(jobId)) return false
+      if (detailInFlightRef.current.has(jobId)) return false
+      // 详情一期一次：ready 后短路，不再因轮询/状态推进重复回源
+      if (detailStatusRef.current.get(jobId) === 'ready') return false
+      // 失败（5xx/网络）是终态：仅显式重试（用户展开/点重试）才回源，
+      // 否则 render 重入会形成「error → setState → render → 再取」循环。
+      if (
+        detailStatusRef.current.get(jobId) === 'error'
+        && opts?.retryFailed !== true
+      ) return false
+      return true
+    })
+    if (targets.length === 0) return
+    await Promise.all(targets.map(async (jobId) => {
+      detailInFlightRef.current.add(jobId)
+      const seq = (detailSeqRef.current.get(jobId) ?? 0) + 1
+      detailSeqRef.current.set(jobId, seq)
+      detailStatusRef.current.set(jobId, 'loading')
+      setJobDetails((prev) => ({
+        ...prev,
+        [jobId]: { status: 'loading', job: prev[jobId]?.job ?? null },
+      }))
+      try {
+        const job = await getJob(pid, jobId)
+        if (projectIdRef.current !== pid) return
+        if (removedIdsRef.current.has(jobId)) return
+        if (deniedIdsRef.current.has(jobId)) return
+        if (detailSeqRef.current.get(jobId) !== seq) return
+        writeDetail(jobId, { status: 'ready', job })
+        // 详情段并入唯一 Job 列表。这里**不**绕过终态一次锁：详情读取是
+        // 后台回源，可能带回早于列表的过期快照，非终态响应不得把已
+        // completed 的卡片打回 running；绕过只保留给显式人工重试
+        // （`retryCoverage` 的权威回源，F2 语义）。
+        mergeJob(job)
+      } catch (err) {
+        if (projectIdRef.current !== pid) return
+        if (detailSeqRef.current.get(jobId) !== seq) return
+        const status = isAxiosError(err) ? err.response?.status : undefined
+        if (status === 401 || status === 403) {
+          applyDetailDenied(jobId)
+          return
+        }
+        if (status === 404) {
+          knownIdsRef.current.delete(jobId)
+          finalizePurge(pid, jobId)
+          return
+        }
+        writeDetail(jobId, { status: 'error', job: null })
+      } finally {
+        detailInFlightRef.current.delete(jobId)
+      }
+    }))
+  }, [applyDetailDenied, finalizePurge, mergeJob, projectId, writeDetail])
+
   useEffect(() => {
     if (!projectId) return undefined
     projectIdRef.current = projectId
@@ -482,11 +689,16 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     purgeTimers.clear()
     removedIdsRef.current = new Set()
     enrichedIdsRef.current = new Set()
+    detailSeqRef.current = new Map()
+    detailInFlightRef.current = new Set()
+    deniedIdsRef.current = new Set()
+    detailStatusRef.current = new Map()
     refreshingRef.current = false
     lastFocusPage1AtRef.current = 0
     terminalLockedRef.current = new Set()
     knownIdsRef.current = new Set(readStoredJobIds(projectId))
     setJobs([])
+    setJobDetails({})
     setListError(null)
     setListStatus('loading')
     setActionError(null)
@@ -760,6 +972,23 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
       // 同一 Job 重新 queued（契约 §10 注释：failed → queued 显式重试）：
       // 清除终态一次锁并以权威回源强制并入（审查 F2），恢复轮询可见性
       terminalLockedRef.current.delete(jobId)
+      // 旧执行事实属于重试前那一轮：详情态与列表行投影同时失效，避免
+      // 回源失败/未返回期间继续显示旧发送事实。
+      clearJobExecution(jobId)
+      // L3：释放列表锁不够——详情投影若仍是 ready，`ensureJobDetails` 的
+      // ready 短路会让展开继续显示重试前的旧 attempts。重试是显式动作，
+      // 先丢弃该 job 的详情态并 +1 序号使在途响应过期，再回源一次。
+      detailSeqRef.current.set(jobId, (detailSeqRef.current.get(jobId) ?? 0) + 1)
+      detailInFlightRef.current.delete(jobId)
+      detailStatusRef.current.delete(jobId)
+      setJobDetails((prev) => {
+        if (!(jobId in prev)) return prev
+        const next = { ...prev }
+        delete next[jobId]
+        return next
+      })
+      // 显式重试是权威动作：强制回源并入列表；详情态已删除，展开时会按
+      // 常规路径重新读取（不再被旧的 ready 短路）。
       void getJobSafe(jobId, { bypassTerminalLock: true })
       void refreshPage1()
       return true
@@ -770,7 +999,7 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
       setActionError(message)
       return false
     }
-  }, [getJobSafe, projectId, refreshPage1, registerCoverageJob])
+  }, [clearJobExecution, getJobSafe, projectId, refreshPage1, registerCoverageJob])
 
   return {
     jobs,
@@ -784,6 +1013,8 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     retryList,
     refreshActivity,
     ensureCoverageDetails,
+    ensureJobDetails,
+    jobDetails,
     createCompare: createCompareJob,
     createCompareDeclaredScope,
     createMindMap,

@@ -6,8 +6,11 @@ import {
   jobProgressPercent,
   jobStatusLabelKey,
   jobTypeLabelKey,
+  JOB_STAGE_NAMES,
   JOB_TERMINAL_STATUSES,
   partitionAndSortJobs,
+  resolveJobExecution,
+  resolveJobStage,
 } from './jobs'
 import type { ResearchJob, ResearchJobStatus } from './types'
 
@@ -115,5 +118,136 @@ describe('RWV2-41 activity helpers', () => {
     expect(jobTypeLabelKey('research_long')).toBe('research.activity.type.longResearch')
     expect(jobTypeLabelKey('research_extra_long')).toBe('research.activity.type.extraLongResearch')
     expect(jobTypeLabelKey('some_future_type')).toBe('some_future_type')
+  })
+})
+
+// ── #1502 P7：阶段与执行状态投影（目标壳任务历史 + 旧壳任务卡） ──
+
+function detailJob(overrides: Partial<ResearchJob> = {}): ResearchJob {
+  return {
+    job_id: 'job_7',
+    project_id: 'p1',
+    job_type: 'research_long',
+    status: 'running',
+    stage: null,
+    progress: 0,
+    model_id: 'm',
+    generation_epoch: 1,
+    retry_count: 0,
+    last_error: null,
+    result_ref: null,
+    created_at: '2026-12-09T02:00:00Z',
+    updated_at: '2026-12-09T02:00:00Z',
+    ...overrides,
+  }
+}
+
+describe('resolveJobStage（#1502 P7：阶段未知不猜）', () => {
+  it('已知阶段：原样保留 raw，标记 known + recorded', () => {
+    expect(resolveJobStage('per_doc_analysis')).toEqual({
+      raw: 'per_doc_analysis',
+      recorded: true,
+      known: true,
+    })
+  })
+
+  it('未记录的阶段（null/空串/undefined）：recorded=false，不猜成任何阶段', () => {
+    for (const stage of [null, '', undefined] as const) {
+      expect(resolveJobStage(stage)).toEqual({
+        raw: null,
+        recorded: false,
+        known: false,
+      })
+    }
+  })
+
+  it('未知阶段词：原样展示（recorded=true, known=false），不改写成已知阶段', () => {
+    expect(resolveJobStage('future_stage_v9')).toEqual({
+      raw: 'future_stage_v9',
+      recorded: true,
+      known: false,
+    })
+  })
+
+  it('词表覆盖四类 Job 的后端阶段（coverage/compare/hierarchy/mind_map）', () => {
+    for (const stage of [
+      'validate_manifest',
+      'retrieval',
+      'per_doc_evidence',
+      'group_compare',
+      'cross_group_merge',
+      'per_doc_analysis',
+      'group_synthesis',
+      'final_draft',
+      'verify_and_critic',
+      'final_report',
+      'render_report',
+      'extract',
+      'merge',
+      'publish',
+    ]) {
+      expect(JOB_STAGE_NAMES).toContain(stage)
+      expect(resolveJobStage(stage).known).toBe(true)
+    }
+  })
+
+  it('mind_map 三阶段（extract/merge/publish）是已知词，不再被标成未知', () => {
+    for (const stage of ['extract', 'merge', 'publish']) {
+      expect(resolveJobStage(stage)).toEqual({ raw: stage, recorded: true, known: true })
+    }
+  })
+})
+
+describe('resolveJobExecution（#1502 P7：只呈现可证明的发送事实）', () => {
+  it('Job 详情未带执行投影 → send=unknown 且 recorded=false（绝不下未发送结论）', () => {
+    const view = resolveJobExecution(detailJob())
+    expect(view.send).toBe('unknown')
+    expect(view.recorded).toBe(false)
+    expect(view.sendLabelKey).toBe('research.execution.send.unknown')
+    expect(view.reason).toBe('unrecorded')
+    expect(view.reasonLabelKey).toBe('research.execution.reason.unrecorded')
+    expect(view.modelCalls).toBeNull()
+    expect(view.usage).toBeNull()
+  })
+
+  it('投影缺失但 job.stage 有值 → stageKey 回退到 job.stage（阶段仍可展示）', () => {
+    expect(resolveJobExecution(detailJob({ stage: 'group_synthesis' })).stageKey).toBe(
+      'group_synthesis',
+    )
+  })
+
+  it('携带 current 投影 → 逐字段呈现 sent/reason/calls/usage', () => {
+    const view = resolveJobExecution({
+      ...detailJob({ stage: 'per_doc_analysis' }),
+      context_execution: {
+        contract: 'context-execution-v1',
+        current: {
+          send: 'sent',
+          reason: 'provider_rejected',
+          model_calls: 2,
+          usage: { input_tokens: 10, output_tokens: 4 },
+          stage_key: 'per_doc_analysis',
+        },
+      },
+    } as unknown as ResearchJob)
+    expect(view.send).toBe('sent')
+    expect(view.recorded).toBe(true)
+    expect(view.sendLabelKey).toBe('research.execution.send.sent')
+    expect(view.reason).toBe('provider_rejected')
+    expect(view.isKnownReason).toBe(true)
+    expect(view.modelCalls).toBe(2)
+    expect(view.usage).toEqual({ inputTokens: 10, outputTokens: 4, estimated: false })
+    expect(view.stageKey).toBe('per_doc_analysis')
+  })
+
+  it('畸形投影（字符串/数字/空对象/外来契约）：按未记录处理，不抛出', () => {
+    for (const bad of ['nope', 42, {}, { contract: 'other-contract', current: {} }]) {
+      const view = resolveJobExecution({
+        stage: null,
+        context_execution: bad,
+      })
+      expect(view.send).toBe('unknown')
+      expect(view.recorded).toBe(false)
+    }
   })
 })

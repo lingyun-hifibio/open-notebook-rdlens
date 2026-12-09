@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -10,6 +10,8 @@ import { useResearchSources } from '@/lib/hooks/use-research'
 import type { UseResearchSessionsResult } from '@/lib/hooks/use-research-sessions'
 import { formatResearchTimestamp } from '@/lib/research/format'
 import type { ResearchJob } from '@/lib/research/types'
+import type { ResearchJobDetails } from '@/lib/hooks/use-research-jobs'
+import { resolveJobStage } from '@/lib/research/jobs'
 import type { ResearchSessionRef } from '@/lib/research/session-contract'
 import { sessionRefEquals } from '@/lib/research/session-contract'
 import type { ResearchSource } from '@/lib/types/research'
@@ -18,6 +20,7 @@ import {
 } from '../ResearchSessionSwitcher'
 import { translateOrFallback } from '@/lib/locales/translate-or-fallback'
 import { TargetOutcomesPane } from './TargetOutcomesPane'
+import { ExecutionFacts, ResearchJobDetailFacts, jobStageText } from '../ResearchJobList'
 import {
   TARGET_RIGHT_PANE_TITLE_KEYS,
   type TargetCitationPreview,
@@ -67,6 +70,8 @@ export function TargetRightPane({
   onNewSession,
   onAskThisSource,
   jobs,
+  jobDetails,
+  onEnsureJobDetails,
   canPinSingleSource,
   readerReady,
   onOpenCitationOriginal,
@@ -84,6 +89,16 @@ export function TargetRightPane({
   onNewSession: () => void
   onAskThisSource: (sourceId: string) => void
   jobs: readonly ResearchJob[]
+  /**
+   * #1502 P7：按需取回的单 Job 详情投影。目标壳任务历史不并读详情——列表
+   * 行自足，展开某条任务时才回源，冷刷新后的终态任务同样可取。
+   */
+  jobDetails?: ResearchJobDetails
+  /** #1502 P7：按需详情回源（授权拒绝时清详情并停读）。 */
+  onEnsureJobDetails?: (
+    jobIds: readonly string[],
+    opts?: { retryFailed?: boolean },
+  ) => Promise<void>
   /** 单篇 pin 只能绑定到当前活动会话（BEH-02/F3） */
   canPinSingleSource: boolean
   /** W2 #1077：D1-E 阅读能力就绪（fail-closed：非严格 true = 不可用） */
@@ -214,6 +229,8 @@ export function TargetRightPane({
         {kind === 'tasks' && (
           <TaskHistory
             jobs={jobs}
+            jobDetails={jobDetails}
+            onEnsureJobDetails={onEnsureJobDetails}
             locale={language}
             mindMapReadable={mindMapReadable}
             onOpenMindMap={onOpenMindMap}
@@ -616,18 +633,65 @@ function ConversationHistory({
   )
 }
 
+const MAX_TASK_DETAIL_ROWS = 20
+
+/**
+ * #1502 P7：目标壳任务历史。
+ *
+ * 列表行只渲染自足字段（job_id / 状态 / 阶段 / 执行事实摘要），**不**在
+ * 挂载时逐行并读详情（避免 N+1 与冷刷新抖动）；可见行首屏最多
+ * `MAX_TASK_DETAIL_ROWS` 条按需取详情，展开某条时再确保其详情在位。
+ * 三次呈现都遵守同一诚实规则：阶段未记录 = 「未知（未记录）」，发送事实
+ * 缺段 = 未知，绝不猜测为「未发送」。
+ */
 function TaskHistory({
   jobs,
+  jobDetails,
+  onEnsureJobDetails,
   locale,
   mindMapReadable,
   onOpenMindMap,
 }: {
   jobs: readonly ResearchJob[]
+  jobDetails?: ResearchJobDetails
+  onEnsureJobDetails?: (
+    jobIds: readonly string[],
+    opts?: { retryFailed?: boolean },
+  ) => Promise<void>
   locale: string
   mindMapReadable: boolean
   onOpenMindMap?: (jobId: string) => void
 }) {
   const { t } = useTranslation()
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const visibleIdsKey = jobs
+    .slice(0, MAX_TASK_DETAIL_ROWS)
+    .map((job) => job.job_id)
+    .join(',')
+
+  // 可见行按需取详情（含 localStorage 无缓存的终态任务）。依赖集合化后
+  // 的 key，避免每次轮询渲染触发重复回源。
+  useEffect(() => {
+    if (onEnsureJobDetails === undefined) return
+    const ids = visibleIdsKey.split(',').filter((id) => id.length > 0)
+    if (ids.length === 0) return
+    void onEnsureJobDetails(ids)
+  }, [onEnsureJobDetails, visibleIdsKey])
+
+  const toggleDetail = (jobId: string): void => {
+    const willOpen = !expanded.has(jobId)
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(jobId)) next.delete(jobId)
+      else next.add(jobId)
+      return next
+    })
+    // 用户展开是显式动作：失败的详情允许重试一次。
+    if (willOpen && onEnsureJobDetails !== undefined) {
+      void onEnsureJobDetails([jobId], { retryFailed: true })
+    }
+  }
+
   return (
     <div className="space-y-3 px-5 py-4" data-testid="rdlens-target-tasks-panel">
       {jobs.length === 0 ? (
@@ -644,12 +708,17 @@ function TaskHistory({
               JOB_STATUS_KEYS[job.status],
               job.status,
             )
+            const stage = resolveJobStage(job.stage)
+            const stageText = jobStageText(stage, t)
+            const detail = jobDetails?.[job.job_id]
+            const detailView = detail?.job ?? job
             return (
               <li
                 key={job.job_id}
                 className="min-w-0 space-y-0.5 rounded px-1 py-1"
                 data-testid="rdlens-target-task-item"
                 data-task-status={job.status}
+                data-detail-status={detail?.status ?? 'idle'}
               >
                 <p className="truncate text-sm" title={job.job_id}>
                   {job.job_id}
@@ -660,6 +729,39 @@ function TaskHistory({
                   {created !== null && ` · ${t('research.target.rightPane.taskCreated')}: ${created}`}
                   {job.model_id !== null && ` · ${t('research.target.rightPane.taskModel')}: ${job.model_id}`}
                 </p>
+                <p
+                  className="text-xs"
+                  style={{ color: 'var(--rdlens-ink-muted)' }}
+                  data-testid="rdlens-target-task-stage"
+                >
+                  {t('research.jobsStage')}: {stageText}
+                </p>
+                <ExecutionFacts
+                  job={job}
+                  testId="rdlens-target-task-execution"
+                />
+                <details
+                  className="text-xs"
+                  onToggle={(event) => {
+                    if (event.currentTarget.open) toggleDetail(job.job_id)
+                    else if (expanded.has(job.job_id)) toggleDetail(job.job_id)
+                  }}
+                  data-testid="rdlens-target-task-details"
+                >
+                  <summary className="cursor-pointer text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
+                    {t('research.target.rightPane.taskDetailsOpen')}
+                  </summary>
+                  <ResearchJobDetailFacts
+                    job={detailView}
+                    detail={detail}
+                    locale={locale}
+                    onRetry={
+                      onEnsureJobDetails === undefined
+                        ? undefined
+                        : (jobId) => void onEnsureJobDetails([jobId], { retryFailed: true })
+                    }
+                  />
+                </details>
                 {mindMapReadable &&
                 job.job_type === 'mind_map' &&
                 onOpenMindMap !== undefined ? (
@@ -678,9 +780,6 @@ function TaskHistory({
           })}
         </ul>
       )}
-      <p className="text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
-        {t('research.target.rightPane.tasksUnavailable')}
-      </p>
     </div>
   )
 }

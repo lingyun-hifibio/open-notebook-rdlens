@@ -1009,6 +1009,10 @@ export async function createCompare(
 export async function getJob(projectId: string, jobId: string): Promise<ResearchJob> {
   const response = await apiClient.get<ResearchJob>(
     researchPath(projectId, 'jobs', jobId),
+    // #1502 P7（复审 Med）：Job 详情是执行事实的第二读面——不挂协商头时
+    // 后端按「未记录」返回，Job 卡会恒显示「未知（未记录）」。只挂执行
+    // 事实头，不借用 session 头（Job 不是会话读面）。
+    { headers: executionFactsHeaders },
   )
   return response.data
 }
@@ -2456,6 +2460,17 @@ const sessionContractHeaders = {
 } as const
 
 /**
+ * 执行事实协商头（#1502 P6）：只声明 `context-execution-v1`，不携带
+ * session 契约。
+ *
+ * Job 详情不是会话读面，不能复用 `sessionExecutionHeaders`（会多挂
+ * `X-Research-Session-Contract`，把 Job GET 误标成会话请求）。
+ */
+const executionFactsHeaders = {
+  [CONTEXT_EXECUTION_HEADER]: CONTEXT_EXECUTION_CONTRACT,
+} as const
+
+/**
  * 会话读面协商头（详情 GET / 查回 GET / 兑换 POST）：session 契约 +
  * `#1502 P6` 执行事实投影。
  *
@@ -2464,7 +2479,7 @@ const sessionContractHeaders = {
  */
 const sessionExecutionHeaders = {
   ...sessionContractHeaders,
-  [CONTEXT_EXECUTION_HEADER]: CONTEXT_EXECUTION_CONTRACT,
+  ...executionFactsHeaders,
 } as const
 
 /** #1482 PR4：思维导图节点绑定会话协议头。 */

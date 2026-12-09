@@ -195,6 +195,12 @@ export interface ResearchJob {
    * 不含树/正文）。缺失或畸形一律按无可展示信息处理（fail-closed）。
    */
   mind_map?: ResearchMindMapJobView
+  /**
+   * #1502 P7：Job 详情的执行事实投影（`context-execution-v1`，P1 冻结的
+   * 加性 wire 契约）。列表行不携带；缺失/畸形/外来契约一律按「未记录」
+   * 呈现（`send=unknown`），不得据此推断未发送。
+   */
+  context_execution?: ContextExecution
 }
 
 /** #1482：mind_map Artifact 的完成态（`complete` 或来源覆盖不全的 `partial`）。 */

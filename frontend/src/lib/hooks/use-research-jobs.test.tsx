@@ -1141,6 +1141,120 @@ describe('useResearchJobs RWV2-41 coverage 富化与权威对账', () => {
     expect(result.current.jobs.some((j) => j.job_id === 'job_new')).toBe(true)
     expect(getJob).toHaveBeenCalledWith('proj_1', 'job_new')
   })
+
+  it('L3 回归：同一 Job 重试后丢弃旧详情态，展开详情不得停留在旧 attempts', async () => {
+    const failedCov = coverageJob('job_cov', {
+      status: 'failed',
+      retry_count: 1,
+      last_error: 'outcome unknown',
+      progress: 0.8,
+      coverage: {
+        synthesis_scope: 'all_selected',
+        contract_version: null,
+        execution_plan_version: null,
+        prompt_bundle_version: null,
+        generation_id: 'gen_old',
+      },
+    })
+    vi.mocked(listJobs).mockResolvedValue({ items: [failedCov], next_cursor: null })
+    vi.mocked(getJob).mockResolvedValue(failedCov)
+
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_cov'])
+    })
+    expect(result.current.jobDetails.job_cov.job?.retry_count).toBe(1)
+
+    // 重试受理：同一 Job 回到 queued，attempts 递增到 2
+    const requeued = coverageJob('job_cov', {
+      status: 'queued',
+      retry_count: 2,
+      progress: 0,
+      coverage: {
+        synthesis_scope: 'all_selected',
+        contract_version: null,
+        execution_plan_version: null,
+        prompt_bundle_version: null,
+        generation_id: 'gen_new',
+      },
+    })
+    vi.mocked(listJobs).mockResolvedValue({ items: [requeued], next_cursor: null })
+    vi.mocked(getJob).mockResolvedValue(requeued)
+    vi.mocked(retryCoverageJob).mockResolvedValue({
+      job_id: 'job_cov',
+      status: 'queued',
+      generation_id: 'gen_new',
+      session_id: 's1',
+    })
+
+    let ok = false
+    await act(async () => {
+      ok = await result.current.retryCoverage('job_cov')
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(ok).toBe(true)
+    // 旧的 ready 详情已丢弃：展开会重新回源，而不是继续显示重试前的 attempts
+    expect(result.current.jobDetails.job_cov).toBeUndefined()
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_cov'])
+    })
+    expect(result.current.jobDetails.job_cov).toMatchObject({ status: 'ready' })
+    expect(result.current.jobDetails.job_cov.job?.retry_count).toBe(2)
+  })
+
+  it('重试残留回归：同一 Job 重试时剥离列表行旧 context_execution（旧发送事实不残留）', async () => {
+    const failedCov = coverageJob('job_cov', {
+      status: 'failed',
+      last_error: 'outcome unknown',
+      progress: 0.8,
+    })
+    const execution = {
+      contract: 'context-execution-v1' as const,
+      current: {
+        send: 'sent' as const,
+        reason: 'provider_rejected' as const,
+        modelCalls: 1,
+        usage: { inputTokens: 5, outputTokens: 2, estimated: false },
+        stageKey: 'final_report',
+      },
+      task: { send: 'unknown' as const, reason: 'unrecorded' as const, modelCalls: null, usage: null, stageKey: null },
+    }
+    vi.mocked(listJobs).mockResolvedValue({ items: [failedCov], next_cursor: null })
+    vi.mocked(getJob).mockResolvedValue({ ...failedCov, context_execution: execution })
+
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    // 详情回源把执行事实附着到列表行（后续轮询的部分形状会保留它）
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_cov'])
+    })
+    expect(result.current.jobs[0].context_execution).toBeDefined()
+
+    // 重试受理后权威回源失败（网络）：旧执行事实不得继续残留
+    vi.mocked(retryCoverageJob).mockResolvedValue({
+      job_id: 'job_cov',
+      status: 'queued',
+      generation_id: 'gen_new',
+      session_id: 's1',
+    })
+    vi.mocked(getJob).mockRejectedValue(new Error('network down'))
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [{ ...failedCov, status: 'queued', progress: 0 }],
+      next_cursor: null,
+    })
+    let ok = false
+    await act(async () => {
+      ok = await result.current.retryCoverage('job_cov')
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(ok).toBe(true)
+    expect(result.current.jobs[0].context_execution).toBeUndefined()
+  })
 })
 
 describe('#1482 createMindMap', () => {
@@ -1224,5 +1338,396 @@ describe('#1482 createMindMap', () => {
     })
     expect(malformed).toMatchObject({ ok: false, code: 'mind_map_invalid_response' })
     expect(readStoredJobIds('proj_1')).not.toContain(undefined)
+  })
+})
+
+// ── #1502 P7：Job 详情控制器（按需取详情 / 授权拒绝清详情 / 顺序保护） ──
+
+function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void } {
+  let resolve!: (v: T) => void
+  let reject!: (e: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+describe('useResearchJobs 详情控制器（#1502 P7）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.clearAllMocks()
+  })
+
+  // ── #1502 P7：Job 详情控制器（按需取详情 / 授权拒绝清详情 / 顺序保护） ──
+
+  it('冷刷新（无 localStorage）：不预取列表行详情；按需 ensureJobDetails 才回源终态任务', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_cold', 'completed', { result_ref: 'art_cold', progress: 1 })],
+      next_cursor: null,
+    })
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.jobs.map((j) => j.job_id)).toEqual(['job_cold'])
+    // 无本地缓存 + 无按需请求 → 不逐行拉详情（避免 N+1）
+    expect(getJob).not.toHaveBeenCalled()
+
+    vi.mocked(getJob).mockResolvedValue(
+      job('job_cold', 'completed', {
+        result_ref: 'art_cold',
+        progress: 1,
+        stage: 'final_report',
+        context_execution: {
+          contract: 'context-execution-v1',
+          current: {
+            send: 'sent',
+            reason: 'provider_rejected',
+            modelCalls: 1,
+            usage: { inputTokens: 5, outputTokens: 2, estimated: false },
+            stageKey: 'final_report',
+          },
+          task: { send: 'unknown', reason: 'unrecorded', modelCalls: null, usage: null, stageKey: null },
+        },
+      }),
+    )
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_cold'])
+    })
+    expect(getJob).toHaveBeenCalledWith('proj_1', 'job_cold')
+    expect(result.current.jobs[0].context_execution).toMatchObject({
+      contract: 'context-execution-v1',
+    })
+    expect(result.current.jobDetails.job_cold).toMatchObject({ status: 'ready' })
+    expect(result.current.jobDetails.job_cold.job?.stage).toBe('final_report')
+  })
+
+  it('终态任务详情：终态一次锁不挡显式详情回源（列表行缺 coverage 也不抹已附着段）', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_t', 'failed', { last_error: 'boom' })],
+      next_cursor: null,
+    })
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    vi.mocked(getJob).mockResolvedValue(
+      job('job_t', 'failed', {
+        last_error: 'boom',
+        coverage: { requested: 3, analyzed: 1 } as never,
+        context_execution: {
+          contract: 'context-execution-v1',
+          current: {
+            send: 'unknown',
+            reason: 'provider_rejected',
+            modelCalls: null,
+            usage: null,
+            stageKey: null,
+          },
+          task: { send: 'unknown', reason: 'unrecorded', modelCalls: null, usage: null, stageKey: null },
+        },
+      }),
+    )
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_t'])
+    })
+    expect(result.current.jobs[0].status).toBe('failed')
+    expect(result.current.jobs[0].coverage).toBeDefined()
+    expect(result.current.jobs[0].context_execution).toMatchObject({
+      current: { send: 'unknown' },
+    })
+  })
+
+  it('L4 回归：迟到的非终态详情快照不得把 completed 列表行打回 running', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_done', 'completed', { progress: 1 })],
+      next_cursor: null,
+    })
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.jobs[0].status).toBe('completed')
+
+    // 详情回源带回早于列表的过期非终态快照
+    vi.mocked(getJob).mockResolvedValue(job('job_done', 'running', { progress: 0.4 }))
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_done'])
+    })
+    expect(result.current.jobDetails.job_done).toMatchObject({ status: 'ready' })
+    // 终态一次：后台详情读取不是显式重试，不得覆盖 completed
+    expect(result.current.jobs[0].status).toBe('completed')
+  })
+
+  it('授权拒绝（403）：清详情与受限段，落 denied（不显示为可读）', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_auth', 'completed', { progress: 1 })],
+      next_cursor: null,
+    })
+    vi.mocked(getJob).mockRejectedValue(
+      Object.assign(new Error('forbidden'), {
+        isAxiosError: true,
+        response: { status: 403, data: { detail: { code: 'forbidden' } } },
+      }),
+    )
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_auth'])
+    })
+    expect(result.current.jobDetails.job_auth).toEqual({ status: 'denied', job: null })
+    // 拒绝后不再重复回源（避免打点风暴）
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_auth'])
+    })
+    expect(vi.mocked(getJob).mock.calls.filter(([, id]) => id === 'job_auth')).toHaveLength(1)
+  })
+
+  it('授权拒绝（401）：同样落 denied 并清受限段（与 403 同一处置）', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_401', 'completed', { progress: 1 })],
+      next_cursor: null,
+    })
+    vi.mocked(getJob).mockRejectedValue(
+      Object.assign(new Error('unauthorized'), {
+        isAxiosError: true,
+        response: { status: 401, data: { detail: { code: 'unauthorized' } } },
+      }),
+    )
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_401'])
+    })
+    expect(result.current.jobDetails.job_401).toEqual({ status: 'denied', job: null })
+  })
+
+  it('403 后迟到成功 200：403 前已发出的在途 200 落地不得复活受限段（await 后守卫）', async () => {
+    const restricted = {
+      coverage: { requested: 3, analyzed: 1 } as never,
+      context_execution: {
+        contract: 'context-execution-v1' as const,
+        current: {
+          send: 'sent' as const,
+          reason: 'completed' as const,
+          modelCalls: 1,
+          usage: { inputTokens: 5, outputTokens: 2, estimated: false },
+          stageKey: 'final_report',
+        },
+        task: { send: 'unknown' as const, reason: 'unrecorded' as const, modelCalls: null, usage: null, stageKey: null },
+      },
+    }
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_late200', 'completed', { progress: 1, ...restricted })],
+      next_cursor: null,
+    })
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // 403 之前已发出的读取（coverage 富化 → getJobSafe）仍在途
+    const inFlight = deferred<ResearchJob>()
+    vi.mocked(getJob).mockImplementationOnce(() => inFlight.promise)
+    act(() => {
+      result.current.ensureCoverageDetails(['job_late200'])
+    })
+    expect(vi.mocked(getJob).mock.calls.filter(([, id]) => id === 'job_late200')).toHaveLength(1)
+
+    // 详情请求先回 403 → 落 denied 并清受限段
+    vi.mocked(getJob).mockRejectedValueOnce(
+      Object.assign(new Error('forbidden'), {
+        isAxiosError: true,
+        response: { status: 403, data: { detail: { code: 'forbidden' } } },
+      }),
+    )
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_late200'])
+    })
+    expect(result.current.jobDetails.job_late200).toEqual({ status: 'denied', job: null })
+    expect(result.current.jobs[0].coverage).toBeUndefined()
+    expect(result.current.jobs[0].context_execution).toBeUndefined()
+
+    // 在途 200 现在才落地（含受限段）——await 后守卫 + mergeJob 收口都必须丢弃
+    await act(async () => {
+      inFlight.resolve(job('job_late200', 'completed', { progress: 1, ...restricted }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.jobs[0].coverage).toBeUndefined()
+    expect(result.current.jobs[0].context_execution).toBeUndefined()
+    expect(result.current.jobDetails.job_late200).toEqual({ status: 'denied', job: null })
+
+    // 撤权后服务端迟到返回 200（含受限段）：轮询也不得再回源/合并
+    vi.mocked(getJob).mockResolvedValue(
+      job('job_late200', 'completed', { progress: 1, ...restricted }),
+    )
+    const deniedCalls = vi.mocked(getJob).mock.calls.filter(([, id]) => id === 'job_late200')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS + 10)
+    })
+    expect(vi.mocked(getJob).mock.calls.filter(([, id]) => id === 'job_late200')).toHaveLength(
+      deniedCalls.length,
+    )
+    expect(result.current.jobs[0].coverage).toBeUndefined()
+    expect(result.current.jobs[0].context_execution).toBeUndefined()
+  })
+
+  it('403 后迟到成功 200：coverage 富化不得复活受限段（coverage 路径）', async () => {
+    const restricted = {
+      coverage: { requested: 3, analyzed: 1 } as never,
+      context_execution: {
+        contract: 'context-execution-v1' as const,
+        current: {
+          send: 'sent' as const,
+          reason: 'completed' as const,
+          modelCalls: 1,
+          usage: { inputTokens: 5, outputTokens: 2, estimated: false },
+          stageKey: 'final_report',
+        },
+        task: { send: 'unknown' as const, reason: 'unrecorded' as const, modelCalls: null, usage: null, stageKey: null },
+      },
+    }
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_cov_late', 'completed', { progress: 1, ...restricted })],
+      next_cursor: null,
+    })
+    vi.mocked(getJob).mockRejectedValue(
+      Object.assign(new Error('forbidden'), {
+        isAxiosError: true,
+        response: { status: 403, data: { detail: { code: 'forbidden' } } },
+      }),
+    )
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_cov_late'])
+    })
+    expect(result.current.jobs[0].coverage).toBeUndefined()
+    expect(result.current.jobs[0].context_execution).toBeUndefined()
+
+    const deniedCalls = vi.mocked(getJob).mock.calls.filter(([, id]) => id === 'job_cov_late')
+    // 撤权后 coverage 富化被调用，即便服务端此刻已能返回 200 也不得回源
+    vi.mocked(getJob).mockResolvedValue(
+      job('job_cov_late', 'completed', { progress: 1, ...restricted }),
+    )
+    act(() => {
+      result.current.ensureCoverageDetails(['job_cov_late'])
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(vi.mocked(getJob).mock.calls.filter(([, id]) => id === 'job_cov_late')).toHaveLength(
+      deniedCalls.length,
+    )
+    expect(result.current.jobs[0].coverage).toBeUndefined()
+    expect(result.current.jobs[0].context_execution).toBeUndefined()
+  })
+
+  it('denied 后 404 确认定时器回 200：不得复活受限段（mergeJob 收口）', async () => {
+    const restricted = {
+      coverage: { requested: 3, analyzed: 1 } as never,
+      context_execution: {
+        contract: 'context-execution-v1' as const,
+        current: {
+          send: 'sent' as const,
+          reason: 'completed' as const,
+          modelCalls: 1,
+          usage: { inputTokens: 5, outputTokens: 2, estimated: false },
+          stageKey: 'final_report',
+        },
+        task: { send: 'unknown' as const, reason: 'unrecorded' as const, modelCalls: null, usage: null, stageKey: null },
+      },
+    }
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_denied_purge', 'completed', { progress: 1 })],
+      next_cursor: null,
+    })
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // 404 → 起 purge 确认定时器（尚不摘卡）
+    vi.mocked(getJob).mockRejectedValueOnce(
+      Object.assign(new Error('gone'), { isAxiosError: true, response: { status: 404 } }),
+    )
+    act(() => {
+      result.current.ensureCoverageDetails(['job_denied_purge'])
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // 随后详情回 403 → denied + 清受限段
+    vi.mocked(getJob).mockRejectedValueOnce(
+      Object.assign(new Error('forbidden'), {
+        isAxiosError: true,
+        response: { status: 403, data: { detail: { code: 'forbidden' } } },
+      }),
+    )
+    await act(async () => {
+      await result.current.ensureJobDetails(['job_denied_purge'])
+    })
+    expect(result.current.jobDetails.job_denied_purge).toEqual({ status: 'denied', job: null })
+
+    // 确认定时器回源拿到 200（含受限段）：mergeJob 必须拒绝，不得复活
+    vi.mocked(getJob).mockResolvedValueOnce(
+      job('job_denied_purge', 'completed', { progress: 1, ...restricted }),
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PURGE_CONFIRM_DELAY_MS + 10)
+    })
+    expect(result.current.jobs).toHaveLength(1)
+    expect(result.current.jobs[0].coverage).toBeUndefined()
+    expect(result.current.jobs[0].context_execution).toBeUndefined()
+    expect(result.current.jobDetails.job_denied_purge).toEqual({ status: 'denied', job: null })
+  })
+
+  it('详情在途时行被权威摘除：迟到详情不得复活幽灵行或写回详情（顺序保护）', async () => {
+    vi.mocked(listJobs).mockResolvedValue({
+      items: [job('job_late', 'running')],
+      next_cursor: null,
+    })
+    let resolveLate: ((value: unknown) => void) | null = null
+    vi.mocked(getJob).mockImplementation(
+      () => new Promise((resolve) => { resolveLate = resolve }) as never,
+    )
+    const { result } = renderHook(() => useResearchJobs({ projectId: 'proj_1' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    let pending: Promise<void> | null = null
+    act(() => {
+      pending = result.current.ensureJobDetails(['job_late'])
+    })
+    // 服务端已无该 Job（首轮 404 → 确认窗口）→ 权威摘除后墓碑生效
+    vi.mocked(listJobs).mockResolvedValue({ items: [], next_cursor: null })
+    vi.mocked(getJob).mockRejectedValue(
+      Object.assign(new Error('gone'), { isAxiosError: true, response: { status: 404 } }),
+    )
+    await act(async () => {
+      await result.current.retryList()
+      await vi.advanceTimersByTimeAsync(PURGE_CONFIRM_DELAY_MS + 10)
+    })
+    expect(result.current.jobs).toHaveLength(0)
+
+    // 迟到详情（在途请求）返回成功 → 不得复活行，也不得写回详情
+    vi.mocked(getJob).mockResolvedValue(job('job_late', 'running', { stage: 'per_doc_analysis' }))
+    await act(async () => {
+      resolveLate?.(job('job_late', 'running', { stage: 'per_doc_analysis' }))
+      await pending
+    })
+    expect(result.current.jobs).toHaveLength(0)
+    expect(result.current.jobDetails.job_late).toBeUndefined()
   })
 })

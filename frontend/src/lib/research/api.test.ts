@@ -935,6 +935,17 @@ describe('#1502 P6 执行事实协商头挂载点', () => {
     expect(captured.headers?.['X-Research-Session-Contract']).toBe('research-session-v1')
   })
 
+  // 第四轮审查（Med）：Job 详情读面未挂执行头 → 后端不投影执行事实，
+  // Job 卡恒「未记录」。Job 不是会话读面，只挂执行头，不挂 session 头。
+  it('getJob 详情 GET 携带执行事实协商头，但不携带 session 契约头', async () => {
+    installAdapter()
+    const captured = await capture(() => researchApi.getJob(P, 'job_1'))
+    expect(captured.method).toBe('GET')
+    expect(captured.url).toBe(`/v1/research/projects/${P}/jobs/job_1`)
+    expect(captured.headers?.['X-Research-Context-Execution']).toBe('context-execution-v1')
+    expect(captured.headers?.['X-Research-Session-Contract']).toBeUndefined()
+  })
+
   it('exchangeNoteContext 提交携带执行事实协商头', async () => {
     installAdapter()
     const captured = await capture(() =>
