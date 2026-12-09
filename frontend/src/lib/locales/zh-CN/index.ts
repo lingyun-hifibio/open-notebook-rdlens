@@ -1675,6 +1675,7 @@ export const zhCN = {
       },
       reason: {
         completed: "本轮已完成",
+        completedTask: "最近一轮已完成",
         pre_accept_blocked: "受理前被阻止",
         pre_send_blocked: "发送前被阻止",
         unrecorded: "未记录",
@@ -1687,7 +1688,7 @@ export const zhCN = {
       modelCallsUnknown: "模型调用未知",
       modelCallsCurrentCalled: "已调用",
       modelCallsCurrentNotCalled: "未调用",
-      usage: "用量 {{input}} in / {{output}} out",
+      usage: "用量 {{input}} 输入 / {{output}} 输出",
       usageUnknown: "用量未知",
       sendUnknownValue: "未知（未记录）",
     },

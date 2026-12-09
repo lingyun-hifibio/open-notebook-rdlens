@@ -1676,6 +1676,7 @@ export const caES = {
       },
       reason: {
         completed: "this round completed",
+        completedTask: "latest turn completed",
         pre_accept_blocked: "blocked before acceptance",
         pre_send_blocked: "blocked before send",
         unrecorded: "unrecorded",

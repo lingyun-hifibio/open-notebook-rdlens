@@ -7,10 +7,12 @@
 
 import { describe, expect, it } from 'vitest'
 import {
+  backfillUserTurnExecution,
   CONTEXT_EXECUTION_CONTRACT,
   parseContextExecution,
   resolveExecutionTaskView,
   resolveExecutionView,
+  type TurnWithExecutionFacts,
 } from './execution-state'
 
 const SENDS = ['sent', 'not_sent', 'unknown'] as const
@@ -81,7 +83,7 @@ describe('execution-state：3×7 矩阵', () => {
         expect(view.isKnownReason).toBe(true)
         expect(view.recorded).toBe(true)
         expect(view.modelCalls).toBe(2)
-        expect(view.usage).toEqual({ inputTokens: 10, outputTokens: 5 })
+    expect(view.usage).toEqual({ inputTokens: 10, outputTokens: 5, estimated: false })
       })
     }
   }
@@ -136,7 +138,7 @@ describe('execution-state：current 与 task 分开呈现', () => {
     expect(current.usage).toBeNull()
     expect(task.send).toBe('sent')
     expect(task.modelCalls).toBe(7)
-    expect(task.usage).toEqual({ inputTokens: 70, outputTokens: 30 })
+    expect(task.usage).toEqual({ inputTokens: 70, outputTokens: 30, estimated: false })
   })
 
   it('task 缺 stage_key 时 stageKey 为 null（current 有值）', () => {
@@ -232,12 +234,62 @@ describe('execution-state：缺失与畸形输入（诚实回退）', () => {
       }),
     })))
     expect(view.modelCalls).toBe(0)
-    expect(view.usage).toEqual({ inputTokens: 0, outputTokens: 0 })
+    expect(view.usage).toEqual({ inputTokens: 0, outputTokens: 0, estimated: false })
   })
 
   it('已投影形状再次解析幂等（camelCase 回灌不丢失事实）', () => {
     const once = parseContextExecution(wire())
     const twice = parseContextExecution(once as unknown)
     expect(twice).toEqual(once)
+  })
+})
+
+describe('execution-state：estimated 用量标记', () => {
+  it('wire 显式 estimated:true 保留；缺失/非布尔值一律视为非估算', () => {
+    const estimated = resolveExecutionView(parseContextExecution(wire({
+      current: leg('sent', 'completed', {
+        usage: { input_tokens: 10, output_tokens: 5, estimated: true },
+      }),
+    })))
+    expect(estimated.usage).toEqual({ inputTokens: 10, outputTokens: 5, estimated: true })
+    for (const value of [undefined, false, 'true', 1, null]) {
+      const view = resolveExecutionView(parseContextExecution(wire({
+        current: leg('sent', 'completed', {
+          usage: { input_tokens: 10, output_tokens: 5, estimated: value },
+        }),
+      })))
+      expect(view.usage).toEqual({ inputTokens: 10, outputTokens: 5, estimated: false })
+    }
+  })
+})
+
+describe('execution-state：durable 刷新回填执行事实', () => {
+  const facts = parseContextExecution(wire())
+
+  it('user 缺事实、相邻 assistant 有事实 → 回填给该 user 轮', () => {
+    const backfilled = backfillUserTurnExecution([
+      { role: 'user' as const, contextExecution: null },
+      { role: 'assistant' as const, contextExecution: facts },
+      { role: 'user' as const, contextExecution: undefined },
+      { role: 'assistant' as const, contextExecution: null },
+    ])
+    expect(backfilled[0].contextExecution).toBe(facts)
+    // 相邻 assistant 自身没有事实时不猜、不伪造。
+    expect(backfilled[2].contextExecution).toBeUndefined()
+  })
+
+  it('user 已有事实不覆盖；后面不是 assistant 行不回填；不修改原数组', () => {
+    const own = parseContextExecution(wire({ current: leg('not_sent', 'pre_accept_blocked') }))
+    const rows: TurnWithExecutionFacts[] = [
+      { role: 'user', contextExecution: own },
+      { role: 'assistant', contextExecution: facts },
+      { role: 'user' },
+      { role: 'user' },
+    ]
+    const backfilled = backfillUserTurnExecution(rows)
+    expect(backfilled[0].contextExecution).toBe(own)
+    expect(backfilled[2].contextExecution).toBeUndefined()
+    expect(backfilled[3].contextExecution).toBeUndefined()
+    expect(rows[0].contextExecution).toBe(own)
   })
 })

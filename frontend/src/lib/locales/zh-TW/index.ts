@@ -1676,6 +1676,7 @@ export const zhTW = {
       },
       reason: {
         completed: "本輪已完成",
+        completedTask: "最近一輪已完成",
         pre_accept_blocked: "受理前被阻止",
         pre_send_blocked: "傳送前被阻止",
         unrecorded: "未記錄",

@@ -33,7 +33,7 @@ function leg(
     send,
     reason,
     modelCalls: 2,
-    usage: { inputTokens: 10, outputTokens: 5 },
+    usage: { inputTokens: 10, outputTokens: 5, estimated: false },
     stageKey: 'stage_1',
     ...over,
   }
@@ -50,7 +50,7 @@ function execution(
     current: leg(send, reason, currentOverrides),
     task: leg('sent', taskReason, {
       modelCalls: 7,
-      usage: { inputTokens: 70, outputTokens: 30 },
+      usage: { inputTokens: 70, outputTokens: 30, estimated: false },
       stageKey: null,
     }),
   }
@@ -185,6 +185,41 @@ describe('ResearchChatPanel：每轮执行事实徽标', () => {
     )
     expect(screen.getByTestId('chat-streaming')).not.toBeNull()
   })
+
+  it('send=unknown + model_calls=0 → 「模型调用未知」，不断言未调用', () => {
+    renderPanel([
+      turn({ contextExecution: execution('unknown', 'completed', 'completed', { modelCalls: 0 }) }),
+    ])
+    const badge = screen.getByTestId('chat-turn-execution')
+    expect(badge.textContent).toContain('research.execution.modelCallsUnknown')
+    expect(badge.textContent).not.toContain('research.execution.modelCallsCurrentNotCalled')
+    expect(badge.textContent).not.toContain('research.execution.modelCallsCurrentCalled')
+  })
+
+  it('usage.estimated=true 显示估算徽标；false 不显示', () => {
+    const { unmount } = renderPanel([
+      turn({
+        contextExecution: execution('sent', 'completed', 'completed', {
+          usage: { inputTokens: 10, outputTokens: 5, estimated: true },
+        }),
+      }),
+    ])
+    expect(screen.getByTestId('chat-execution-usage-estimated')).not.toBeNull()
+    unmount()
+    renderPanel([turn({ contextExecution: execution() })])
+    expect(screen.queryByTestId('chat-execution-usage-estimated')).toBeNull()
+  })
+
+  it('durable 刷新：assistant 行的事实回填给相邻 user 轮', () => {
+    renderPanel([
+      turn({ id: 'u1', role: 'user', contextExecution: undefined }),
+      turn({ id: 'a1', role: 'assistant', content: 'a1', contextExecution: execution() }),
+    ])
+    const badge = screen.getByTestId('chat-turn-execution')
+    expect(badge.getAttribute('data-send')).toBe('sent')
+    expect(badge.textContent).toContain('research.execution.send.sent')
+    expect(badge.textContent).not.toContain('research.execution.sendUnknownValue')
+  })
 })
 
 describe('ResearchChatPanel：状态区会话级执行摘要', () => {
@@ -213,6 +248,12 @@ describe('ResearchChatPanel：状态区会话级执行摘要', () => {
     expect(summary.textContent).toContain('research.execution.sendUnknownValue')
     expect(summary.textContent).toContain('research.execution.modelCallsUnknown')
     expect(summary.textContent).toContain('research.execution.usageUnknown')
+  })
+
+  it('task 域 completed 使用「最近一轮已完成」专文文案', () => {
+    renderPanel([turn({ contextExecution: execution('sent', 'completed', 'completed') })])
+    const summary = screen.getByTestId('chat-execution-summary')
+    expect(summary.textContent).toContain('research.execution.reason.completedTask')
   })
 
   it('空会话不渲染摘要', () => {

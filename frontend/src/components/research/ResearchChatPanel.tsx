@@ -33,6 +33,7 @@ import type {
 import type { ConversationTurn } from '@/lib/research/conversation-machine'
 import type { ResearchCitation } from '@/lib/research/types'
 import {
+  backfillUserTurnExecution,
   resolveExecutionTaskView,
   resolveExecutionView,
   type ContextExecution,
@@ -304,12 +305,19 @@ function ExecutionFacts({
     : t('research.execution.sendUnknownValue')
   const reason = !view.recorded || view.reason === 'unrecorded'
     ? t('research.execution.reason.unrecorded')
-    : view.isKnownReason
-      ? t(view.reasonLabelKey)
-      : t(view.reasonLabelKey, { reason: view.reason })
+    : scope === 'task' && view.reason === 'completed'
+      // #1502 P6（复审修复）：task 是整段会话的汇总，「本轮已完成」会让人
+      // 误读成当前轮；会话摘要单给「最近一轮已完成」文案。
+      ? t('research.execution.reason.completedTask')
+      : view.isKnownReason
+        ? t(view.reasonLabelKey)
+        : t(view.reasonLabelKey, { reason: view.reason })
   // #1502 P6（复审修复）：current 的 model_calls 是 0/1 存在性，只回答
   // 「本轮是否调用过模型」；次数语义只属于 task 汇总，不能把 1 当次数展示。
+  // send=unknown 时 model_calls=0 不能证明「未调用」——只报「模型调用未知」，
+  // 只有 send 已确认（sent/not_sent）才允许 0/1 的已调用/未调用文案。
   const modelCalls = view.modelCalls === null
+    || (scope === 'current' && view.send === 'unknown')
     ? t('research.execution.modelCallsUnknown')
     : scope === 'current'
       ? t(
@@ -320,10 +328,19 @@ function ExecutionFacts({
       : t('research.execution.modelCalls', { count: view.modelCalls })
   const usage = view.usage === null
     ? t('research.execution.usageUnknown')
-    : t('research.execution.usage', {
-        input: view.usage.inputTokens,
-        output: view.usage.outputTokens,
-      })
+    : (
+        <>
+          {t('research.execution.usage', {
+            input: view.usage.inputTokens,
+            output: view.usage.outputTokens,
+          })}
+          {view.usage.estimated === true && (
+            <span className="ml-1" data-testid="chat-execution-usage-estimated">
+              ({t('research.usageEstimatedBadge')})
+            </span>
+          )}
+        </>
+      )
   return (
     <span
       className={className ?? 'text-xs text-muted-foreground'}
@@ -1108,6 +1125,11 @@ export function ResearchChatPanel({
     phase: 'idle',
   }
   /** PR-5b（Codex P1-#6）：controller 快照 = history（已归档旧轮）+ 当前轮。 */
+  // #1502 P6（复审修复）：durable 行只有 assistant 行带 `context_execution`，
+  // 逐行映射后刷新回来的 user 轮没有任何事实，徽标会恒为「未知（未记录）」。
+  // 渲染前按阅读顺序把该轮 assistant 的事实回填给相邻 user 轮（live 轮已有
+  // 事实则不覆盖；后面不是 assistant 行则不猜）。
+  const durableTurns = backfillUserTurnExecution(turns)
   const controllerTurns: ResearchChatTurn[] = (() => {
     if (!sessionWired || liveSnapshot === null) return []
     // Lead 定向复核 / Codex 复核 P1：热恢复时 durable detail 行与 controller
@@ -1116,7 +1138,7 @@ export function ResearchChatPanel({
     // 身份：durable 已有该 generation 时跳过 controller 重复轮（durable 行
     // 原样保留；只跳过 controller 副本，不删 durable user）。
     const durableGenerations = new Set(
-      turns
+      durableTurns
         .map((row) => row.generationId)
         .filter((id): id is string => id !== null && id !== ''),
     )
@@ -1136,20 +1158,20 @@ export function ResearchChatPanel({
     return rows
   })()
   const renderedTurns: ResearchChatTurn[] = (() => {
-    if (!sessionWired) return turns
+    if (!sessionWired) return durableTurns
     // Lead 定向复核 P1：**durable user 行永不得按正文删除**。
     // 只有可证明身份匹配才去重：durable 与 controller 行 serverMessageId 相等
     // （controller 投影仅在 external 场景可带 message_id，而 external 已不投影）。
     // 不能确定时保留两行（宁可多一条历史，不猜配对）。
     const durableMessageIds = new Set(
-      turns
+      durableTurns
         .map((turn) => turn.serverMessageId)
         .filter((id): id is string => id !== null && id !== ''),
     )
     const controllerRows = controllerTurns.filter(
       (turn) => turn.serverMessageId === null || !durableMessageIds.has(turn.serverMessageId),
     )
-    return [...turns, ...controllerRows]
+    return [...durableTurns, ...controllerRows]
   })()
   // #1502 P6：状态区会话级执行事实（task 汇总）。乐观 pending 只影响
   // 「进行中」指示；是否真的发送/完成以执行事实为准（not_sent 时不显示

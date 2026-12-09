@@ -2585,6 +2585,48 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
     expect(screen.getAllByText('第一轮答案')).toHaveLength(1)
     expect(document.querySelector('[data-message-id="msg_u_real"]')).not.toBeNull()
   })
+
+  it('#1502 P6（复审修复）：刷新回填——assistant 行的执行事实回填到 durable user 徽标', () => {
+    // 后端只给 assistant 行注入 context_execution；durable 回放逐行映射后
+    // user 轮没有事实，渲染层必须从相邻 assistant 轮回填，而不是恒「未记录」。
+    const wireFacts = {
+      contract: 'context-execution-v1',
+      current: {
+        send: 'sent',
+        reason: 'completed',
+        model_calls: 1,
+        usage: { input_tokens: 3, output_tokens: 2 },
+      },
+      task: {
+        send: 'sent',
+        reason: 'completed',
+        model_calls: 1,
+        usage: { input_tokens: 3, output_tokens: 2 },
+      },
+    }
+    const durableUser = messageRowToTurn({
+      message_id: 'msg_u_backfill',
+      role: 'user',
+      content: '回填问题',
+    } as never)
+    const durableAssistant = messageRowToTurn({
+      message_id: `msg_${'b'.repeat(32)}_assistant`,
+      role: 'assistant',
+      content: '回填答案',
+      context_execution: wireFacts,
+    } as never)
+    expect(durableUser?.contextExecution).toBeUndefined()
+    expect(durableAssistant?.contextExecution).not.toBeNull()
+    renderSessionPanel({
+      turns: [durableUser!, durableAssistant!],
+      conversation: conversationStub(null, []),
+    })
+    const badge = screen.getByTestId('chat-turn-execution')
+    expect(badge.getAttribute('data-send')).toBe('sent')
+    expect(badge.textContent).toContain('research.execution.send.sent')
+    expect(badge.textContent).not.toContain('research.execution.sendUnknownValue')
+    expect(badge.textContent).not.toContain('research.execution.reason.unrecorded')
+  })
 })
 // PR-6（3E）：布局结构（§8.4）、切换后焦点（§8.2）、锚点不抢焦点（§8.3）。
 describe('ResearchChatPanel · PR-6 布局与切换焦点（§8.2/§8.3/§8.4）', () => {

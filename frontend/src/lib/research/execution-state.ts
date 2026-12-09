@@ -45,6 +45,11 @@ export type ContextExecutionReason =
 export interface ContextExecutionUsage {
   readonly inputTokens: number
   readonly outputTokens: number
+  /**
+   * 用量是否为估算值（wire `estimated`）。只有明确 `estimated: true` 才是
+   * 估算；缺失/非法一律按未估算（false）处理，渲染层据此追加「估算」徽标。
+   */
+  readonly estimated: boolean
 }
 
 /** 单条执行事实（current 或 task）。 */
@@ -154,7 +159,9 @@ function parseUsage(value: unknown): ContextExecutionUsage | null {
   const output = parseCount(value.output_tokens ?? value.outputTokens)
   // 两键必须同时合法才接受整组；半截 usage 视为未知（不猜另一个数）。
   if (input === null || output === null) return null
-  return { inputTokens: input, outputTokens: output }
+  // estimated 只在 wire 明确 true 时保留；缺失/非布尔一律按非估算（false），
+  // 绝不用「未标注」冒充「已估算」或反之。
+  return { inputTokens: input, outputTokens: output, estimated: value.estimated === true }
 }
 
 function parseReason(value: unknown): string {
@@ -186,7 +193,8 @@ function parseLeg(value: unknown): ContextExecutionLeg {
  *
  * - 非对象（缺失、null、字符串、数组）→ `null`（调用方显示「未知（未记录）」）。
  * - 对象存在但 `current`/`task` 缺失或畸形 → 对应 leg 全 unknown（不伪造）。
- * - 已解析的 `ContextExecution` 再次传入时幂等（直接返回，防双重投影）。
+ * - 已解析的 `ContextExecution` 再次传入时按键名兼容（camelCase）重新解析，
+ *   结果等价（幂等；不做短路返回，避免把「看起来像投影对象」当作可信输入）。
  */
 export function parseContextExecution(value: unknown): ContextExecution | null {
   if (value === null || value === undefined) return null
@@ -241,4 +249,35 @@ export function resolveExecutionView(execution: ContextExecution | null): Execut
 export function resolveExecutionTaskView(execution: ContextExecution | null): ExecutionView {
   if (execution === null) return legView(EMPTY_LEG, false)
   return legView(execution.task, true)
+}
+
+/** 可回填执行事实的最小 turn 形状（面板 turn / durable 恢复轮共用）。 */
+export interface TurnWithExecutionFacts {
+  readonly role: 'user' | 'assistant'
+  readonly contextExecution?: ContextExecution | null
+}
+
+/**
+ * #1502 P6（复审修复）：后端持久化消息行只给 **assistant 行**注入
+ * `context_execution`；逐行映射后 durable user 轮刷新回来没有任何事实，
+ * 徽标会恒为「未知（未记录）」。这里按阅读顺序把**紧邻在本轮之后的
+ * assistant 轮**执行事实回填给 user 轮：
+ *
+ * - user 轮已有事实（live/controller 轮）→ 原样保留，绝不覆盖；
+ * - 后面不是 assistant 行（缺行/顺序异常）→ 不猜，保持「未记录」；
+ * - 只做相邻配对，不跨轮猜测归属。
+ */
+export function backfillUserTurnExecution<T extends TurnWithExecutionFacts>(
+  turns: readonly T[],
+): T[] {
+  return turns.map((turn, index) => {
+    if (turn.role !== 'user') return turn
+    if ((turn.contextExecution ?? null) !== null) return turn
+    const next = turns[index + 1]
+    const execution = next !== undefined && next.role === 'assistant'
+      ? next.contextExecution ?? null
+      : null
+    if (execution === null) return turn
+    return { ...turn, contextExecution: execution }
+  })
 }

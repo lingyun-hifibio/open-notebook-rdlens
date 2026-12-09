@@ -61,7 +61,11 @@ describe('sse：context_execution 状态承接', () => {
     }))
     expect(state.terminal).toBe('done')
     expect(state.contextExecution?.current.send).toBe('sent')
-    expect(state.contextExecution?.current.usage).toEqual({ inputTokens: 3, outputTokens: 2 })
+    expect(state.contextExecution?.current.usage).toEqual({
+      inputTokens: 3,
+      outputTokens: 2,
+      estimated: false,
+    })
   })
 
   it('无执行事实的事件不阻断其他字段，且不伪造 0 值', () => {
