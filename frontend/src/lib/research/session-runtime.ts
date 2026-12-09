@@ -1825,6 +1825,7 @@ export function createConversationController(input: {
       editorIntentHash: value.editorIntentHash,
       submittedDraftText: value.submittedDraftText,
       noteContext: value.noteContext ?? null,
+      contextExecution: value.contextExecution,
     }
   }
 

@@ -33,6 +33,13 @@ import type {
 import type { ConversationTurn } from '@/lib/research/conversation-machine'
 import type { ResearchCitation } from '@/lib/research/types'
 import {
+  backfillUserTurnExecution,
+  resolveExecutionTaskView,
+  resolveExecutionView,
+  type ContextExecution,
+  type ExecutionView,
+} from '@/lib/research/execution-state'
+import {
   projectSessionVisibility,
   sessionKey,
   type ResearchContextReportProjection,
@@ -163,7 +170,7 @@ function selectionFromEditorSnapshot(snapshot: EditorSnapshot): ResearchChatSele
  * 同一个投影同时用于 `history`（已被新轮归档的旧轮）与 live turn，保证新一轮
  * 开始后上一轮问答不会从界面消失。
  */
-function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTurn[] {
+export function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTurn[] {
   // Lead 定向复核 P1：external（冷启动查回）turn 不在消息流投影——历史问答
   // 由 durable detail 行原样呈现（保留 message_id 与旧问答配对）；外部 turn
   // 只用于提交状态卡/查回，不得生成空 assistant 占位。
@@ -205,6 +212,9 @@ function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTurn[] {
     scopeSnapshot: null,
     serverMessageId: null,
     generationId,
+    // #1502 P6：执行事实旁挂 user 行（「本轮是否真的发给模型」），
+    // 与 assistant 行同源；缺失 = 未知（未记录）。
+    contextExecution: turn.contextExecution ?? null,
   }
   // 空 answer 的非 error turn 不投影 assistant 行（避免“暂无答案”空占位；
   // 流式进度由面板 streaming 指示器承担）。error 保留行以渲染错误卡——
@@ -252,8 +262,106 @@ function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTurn[] {
     submittedQuery: turn.query,
     // #1500 P11：交接状态旁挂在同一 turn 上，历史/live 投影都保留。
     noteContext: turn.noteContext,
+    contextExecution: turn.contextExecution ?? null,
   }
   return [userTurn, assistantTurn]
+}
+
+/** 最近一条带执行事实的 turn（用于面板状态区的会话级摘要）。 */
+function latestExecution(turns: readonly ResearchChatTurn[]): ContextExecution | null {
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const execution = turns[index]?.contextExecution ?? null
+    if (execution !== null) return execution
+  }
+  return null
+}
+
+/**
+ * #1502 P6：执行事实证明徽标。
+ *
+ * 诚实呈现（优先级：真实事实 > 乐观状态）：
+ * - `send` 只有 sent/not_sent/unknown；响应缺段 → 「未知（未记录）」，
+ *   绝不显示成已发送或未发送；
+ * - reason 已记录但未知 → 「未知（<原文>）」，与整段未记录的「未记录」区分；
+ * - `usage` 缺失显示「未知」，不显示 0；`current.model_calls` 只表示本轮
+ *   是否调用过模型（已调用/未调用），`task.model_calls` 才是次数。
+ */
+function ExecutionFacts({
+  execution,
+  scope,
+  testId,
+  className,
+}: {
+  execution: ContextExecution | null | undefined
+  scope: 'current' | 'task'
+  testId: string
+  className?: string
+}) {
+  const { t } = useTranslation()
+  const view: ExecutionView =
+    scope === 'task' ? resolveExecutionTaskView(execution ?? null) : resolveExecutionView(execution ?? null)
+  const send = view.recorded
+    ? t(view.sendLabelKey)
+    : t('research.execution.sendUnknownValue')
+  const reason = !view.recorded || view.reason === 'unrecorded'
+    ? t('research.execution.reason.unrecorded')
+    : scope === 'task' && view.reason === 'completed'
+      // #1502 P6（复审修复）：task 是整段会话的汇总，「本轮已完成」会让人
+      // 误读成当前轮；会话摘要单给「最近一轮已完成」文案。
+      ? t('research.execution.reason.completedTask')
+      : view.isKnownReason
+        ? t(view.reasonLabelKey)
+        : t(view.reasonLabelKey, { reason: view.reason })
+  // #1502 P6（复审修复）：current 的 model_calls 是 0/1 存在性，只回答
+  // 「本轮是否调用过模型」；次数语义只属于 task 汇总，不能把 1 当次数展示。
+  // send=unknown 时 model_calls=0 不能证明「未调用」——只报「模型调用未知」，
+  // 只有 send 已确认（sent/not_sent）才允许 0/1 的已调用/未调用文案。
+  // task 同理：会话级 send 未确认时 0 也不能断言「0 次模型调用」。
+  const modelCalls = view.modelCalls === null
+    || view.send === 'unknown'
+    ? t('research.execution.modelCallsUnknown')
+    : scope === 'current'
+      ? t(
+          view.modelCalls > 0
+            ? 'research.execution.modelCallsCurrentCalled'
+            : 'research.execution.modelCallsCurrentNotCalled',
+        )
+      : t('research.execution.modelCalls', { count: view.modelCalls })
+  const usage = view.usage === null
+    ? t('research.execution.usageUnknown')
+    : (
+        <>
+          {t('research.execution.usage', {
+            input: view.usage.inputTokens,
+            output: view.usage.outputTokens,
+          })}
+          {view.usage.estimated === true && (
+            <span className="ml-1" data-testid="chat-execution-usage-estimated">
+              ({t('research.usageEstimatedBadge')})
+            </span>
+          )}
+        </>
+      )
+  return (
+    <span
+      className={className ?? 'text-xs text-muted-foreground'}
+      data-testid={testId}
+      data-send={view.send}
+      data-reason={view.reason}
+    >
+      {scope === 'task'
+        ? t('research.execution.sessionLabel')
+        : t('research.execution.currentLabel')}
+      {' · '}
+      {send}
+      {' · '}
+      {reason}
+      {' · '}
+      {modelCalls}
+      {' · '}
+      {usage}
+    </span>
+  )
 }
 
 /**
@@ -1018,6 +1126,11 @@ export function ResearchChatPanel({
     phase: 'idle',
   }
   /** PR-5b（Codex P1-#6）：controller 快照 = history（已归档旧轮）+ 当前轮。 */
+  // #1502 P6（复审修复）：durable 行只有 assistant 行带 `context_execution`，
+  // 逐行映射后刷新回来的 user 轮没有任何事实，徽标会恒为「未知（未记录）」。
+  // 渲染前按阅读顺序把该轮 assistant 的事实回填给相邻 user 轮（live 轮已有
+  // 事实则不覆盖；后面不是 assistant 行则不猜）。
+  const durableTurns = backfillUserTurnExecution(turns)
   const controllerTurns: ResearchChatTurn[] = (() => {
     if (!sessionWired || liveSnapshot === null) return []
     // Lead 定向复核 / Codex 复核 P1：热恢复时 durable detail 行与 controller
@@ -1026,7 +1139,7 @@ export function ResearchChatPanel({
     // 身份：durable 已有该 generation 时跳过 controller 重复轮（durable 行
     // 原样保留；只跳过 controller 副本，不删 durable user）。
     const durableGenerations = new Set(
-      turns
+      durableTurns
         .map((row) => row.generationId)
         .filter((id): id is string => id !== null && id !== ''),
     )
@@ -1046,21 +1159,43 @@ export function ResearchChatPanel({
     return rows
   })()
   const renderedTurns: ResearchChatTurn[] = (() => {
-    if (!sessionWired) return turns
+    if (!sessionWired) return durableTurns
     // Lead 定向复核 P1：**durable user 行永不得按正文删除**。
     // 只有可证明身份匹配才去重：durable 与 controller 行 serverMessageId 相等
     // （controller 投影仅在 external 场景可带 message_id，而 external 已不投影）。
     // 不能确定时保留两行（宁可多一条历史，不猜配对）。
     const durableMessageIds = new Set(
-      turns
+      durableTurns
         .map((turn) => turn.serverMessageId)
         .filter((id): id is string => id !== null && id !== ''),
     )
     const controllerRows = controllerTurns.filter(
       (turn) => turn.serverMessageId === null || !durableMessageIds.has(turn.serverMessageId),
     )
-    return [...turns, ...controllerRows]
+    return [...durableTurns, ...controllerRows]
   })()
+  // #1502 P6：状态区会话级执行事实（task 汇总）。乐观 pending 只影响
+  // 「进行中」指示；是否真的发送/完成以执行事实为准（not_sent 时不显示
+  // 进行中，避免把「未发送」呈现成「正在生成」）。
+  const sessionExecution = latestExecution(renderedTurns)
+  // #1502 P6（复审修复）：进行中判定只认**正在流式的那一轮**的执行事实。
+  // 会话级「最近一条带事实的 turn」会在「上一轮 not_sent + 新一轮刚开始
+  // 流式（尚无事实）」时落到上一轮，把本轮进行中误隐藏。命中正在流式的
+  // 一轮即停，即使它还没有执行事实也不得回落到更早轮次。
+  const streamingExecution: ContextExecution | null = (() => {
+    const live = liveSnapshot?.turn ?? null
+    if (live !== null && live.state !== 'terminal' && live.state !== 'idle') {
+      return live.contextExecution ?? null
+    }
+    for (let index = renderedTurns.length - 1; index >= 0; index -= 1) {
+      const row = renderedTurns[index]
+      if (row !== undefined && (row.status === 'streaming' || row.status === 'reconnecting')) {
+        return row.contextExecution ?? null
+      }
+    }
+    return null
+  })()
+  const streamingExecutionView = resolveExecutionView(streamingExecution)
 
   // Issue #1013（D1-E-2）§2.10：返回原回答滚动——目标不在已加载页时按既有
   // 游标继续取（最多 10 页 / 1000 条）；仍找不到 → position_unavailable 文案
@@ -1957,6 +2092,16 @@ export function ResearchChatPanel({
               : ''}
           </p>
         )}
+        {/* #1502 P6：面板状态区的会话级执行事实（整段 task 汇总）。
+            无记录时如实显示「未知（未记录）」，不以 0 或「已完成」填充。 */}
+        {renderedTurns.length > 0 && (
+          <ExecutionFacts
+            execution={sessionExecution}
+            scope="task"
+            testId="chat-execution-summary"
+            className="text-xs text-muted-foreground"
+          />
+        )}
         {renderedTurns.map((turn) =>
           turn.role === 'user' ? (
             <div
@@ -2004,6 +2149,12 @@ export function ResearchChatPanel({
                   {t('research.scopeDetails.turnScopeUnavailable')}
                 </span>
               )}
+              {/* #1502 P6：用户消息附近的执行事实（本轮是否真的发送给模型）。 */}
+              <ExecutionFacts
+                execution={turn.contextExecution}
+                scope="current"
+                testId="chat-turn-execution"
+              />
             </div>
           ) : turn.recordVisibility === 'restricted' ? (
             <div
@@ -2363,7 +2514,7 @@ export function ResearchChatPanel({
                 )}
               </div>
             ))}
-        {isStreaming && (
+        {isStreaming && streamingExecutionView.send !== 'not_sent' && (
           <p className="text-xs text-muted-foreground" data-testid="chat-streaming">
             {t('research.chatStreaming')}
           </p>

@@ -19,6 +19,7 @@ import {
   type WorkPurposeReadProjection,
 } from './types'
 import type { ResearchNoteContextRefWire } from './types'
+import { parseContextExecution, type ContextExecution } from './execution-state'
 
 /** 新协议请求头（02 §2）。 */
 export const SESSION_CONTRACT_HEADER = 'X-Research-Session-Contract' as const
@@ -32,6 +33,13 @@ export const NOTE_CONTEXT_HEADER = 'X-Research-Note-Context' as const
 
 /** 协商头值 / 投影内契约标识（同一字面量 `note-context-v1`）。 */
 export const NOTE_CONTEXT_CONTRACT_VERSION = 'note-context-v1' as const
+
+// RDLens #1502 P6：对话执行事实协商（可选 `context_execution` 投影）。
+/**
+ * 协商头名。服务端读到该头且值匹配时才在响应里附加 `context_execution`；
+ * 值复用 `execution-state.CONTEXT_EXECUTION_CONTRACT`，本文件不重复字面量。
+ */
+export const CONTEXT_EXECUTION_HEADER = 'X-Research-Context-Execution' as const
 
 /** handoff ref 形状：`nch_` + 64 位小写十六进制。 */
 export const NOTE_CONTEXT_REF_PATTERN = /^nch_[0-9a-f]{64}$/
@@ -941,6 +949,31 @@ export interface ResearchSubmissionResponseProjection {
   readonly contextReport: ResearchContextReportProjection | null
   /** 仅当 `note_context_ref` 合法时存在；缺省 = 不出现，不是 null。 */
   readonly noteContext?: ResearchNoteContextProjection
+  /**
+   * #1502 P6：执行事实（`context-execution-v1`）。缺失/畸形为 null（渲染层
+   * 显示「未知（未记录）」）；出现但非对象时整份响应 invalid（四个
+   * acceptance_state 同一判定），对象内部畸形仍按 leg 全 unknown 宽松解析。
+   */
+  readonly contextExecution: ContextExecution | null
+}
+
+/**
+ * #1502 P6：`context_execution` 槽位的统一判定（四个 acceptance_state 共用）。
+ *
+ * - 缺失（undefined/null）→ `null`：未记录，不是协议冲突；
+ * - 出现且能解析成对象 → 投影；
+ * - 出现但不是对象（字符串/数组/布尔…）→ **整体 invalid**：不把畸形协商
+ *   投影静默降级成「未记录」（第四轮审查把该判定从 not_observed 推广到
+ *   accepted/terminal/outcome_unknown，避免同一响应形状按状态给出不同结论）。
+ */
+function parseContextExecutionSlot(
+  value: unknown,
+): ParseResult<ContextExecution | null> {
+  const execution = parseContextExecution(value)
+  if (value !== null && value !== undefined && execution === null) {
+    return invalid('context_execution', 'context_execution must be an object when present')
+  }
+  return ok(execution)
 }
 
 /** 解析 `GET .../submissions/{draft_token}`（submission_response）。 */
@@ -958,6 +991,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     'submitted_draft_text',
     'context_report',
     'note_context_ref',
+    'context_execution',
   ] as const
   if (!hasOnlyKeys(value, keys)) return invalid('', 'submission response has unexpected fields')
   const ref = parseSessionRef(value.session_ref)
@@ -983,6 +1017,12 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     return invalid('generation_state', `generation_state is not consistent with acceptance_state=${acceptance}`)
   }
   if (acceptance === 'not_observed') {
+    // #1502 P6：`context_execution` 不是 not_observed 的派生字段——受理前被
+    // 阻止/replay 的响应同样可能携带执行事实。它与 context_report 的严格
+    // 派生矩阵不同：缺失视为未记录（null），出现时必须是对象（统一判定见
+    // `parseContextExecutionSlot`）。
+    const contextExecution = parseContextExecutionSlot(value.context_execution)
+    if (!contextExecution.ok) return contextExecution
     const nullish = [
       value.generation_id,
       value.generation_state,
@@ -1005,6 +1045,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
       editorIntentHash: null,
       submittedDraftText: null,
       contextReport: null,
+      contextExecution: contextExecution.value,
     })
   }
   if (!isNonEmptyString(value.generation_id, 256)) {
@@ -1028,6 +1069,11 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
   // C3：仅在主 DTO 通过全部既有校验后宽松附加投影；畸形 ref 整组丢弃，
   // 绝不让新扩展字段反噬旧响应语义（R10）。
   const noteContext = parseNoteContextRef(value.note_context_ref)
+  // #1502 P6：执行事实槽位；缺失 = 未记录，非对象 = 整体 invalid（与
+  // not_observed 同一判定；此前这里静默降级成 null，同一响应形状按状态
+  // 给出不同结论）。
+  const contextExecution = parseContextExecutionSlot(value.context_execution)
+  if (!contextExecution.ok) return contextExecution
   return ok({
     ref: ref.value,
     draftToken: value.draft_token,
@@ -1039,6 +1085,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     editorIntentHash: value.editor_intent_hash,
     submittedDraftText: value.submitted_draft_text,
     contextReport,
+    contextExecution: contextExecution.value,
     ...(noteContext !== null ? { noteContext } : {}),
   })
 }

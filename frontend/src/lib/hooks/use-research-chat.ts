@@ -37,6 +37,7 @@ import {
   type ResearchAcceptedReceipt,
   type ResearchSseState,
 } from '@/lib/research/sse'
+import { parseContextExecution, type ContextExecution } from '@/lib/research/execution-state'
 import {
   sessionKey,
   parseSubmissionResponse,
@@ -486,6 +487,12 @@ export interface ResearchChatTurn {
    * controller 上行携带；durable 旧行缺失或显式 null → 卡片零 DOM。
    */
   noteContext?: NoteContextHandoffState | null
+  /**
+   * #1502 P6：执行事实（`context-execution-v1`）。live 轮来自 SSE/查回，
+   * durable 轮来自消息行 `context_execution`；缺失 = 未知（未记录），
+   * 不伪造 sent/not_sent，也不清零 usage/model_calls。
+   */
+  contextExecution?: ContextExecution | null
 }
 
 /** 持久化消息行 + PR-5a 扩展（服务端可选下发；缺失按 null 处理）。 */
@@ -496,6 +503,8 @@ type DurableMessageRow = ResearchGlobalChatMessage & {
   /** #1106（W1 PR-B）：D1-C 版本化投影的 purpose 两键（15 键 legacy 不含）。 */
   work_purpose?: unknown
   work_purpose_source?: unknown
+  /** #1502 P6：执行事实（`context-execution-v1`，服务端可选下发）。 */
+  context_execution?: unknown
 }
 
 /**
@@ -562,7 +571,10 @@ export function messageRowToTurn(
     serverMessageId: null,
     generationId: null,
   }
-  const extensions: Pick<ResearchChatTurn, 'contextReport' | 'contextCoverage' | 'recordVisibility'> = {}
+  const extensions: Pick<
+    ResearchChatTurn,
+    'contextReport' | 'contextCoverage' | 'recordVisibility' | 'contextExecution'
+  > = {}
   const reportWire = parseContextReportWire(row.context_report)
   if (reportWire !== null) {
     extensions.contextReport = projectContextReport(reportWire)
@@ -573,6 +585,11 @@ export function messageRowToTurn(
   }
   if (row.record_visibility !== undefined && row.record_visibility !== null) {
     extensions.recordVisibility = row.record_visibility
+  }
+  // #1502 P6：执行事实只从行原样解析；缺失/畸形保持「未知（未记录）」。
+  const contextExecution = parseContextExecution(row.context_execution)
+  if (contextExecution !== null) {
+    extensions.contextExecution = contextExecution
   }
   if (row.role === 'user') {
     // PR-5b（Lead 定向复核）：真实 mapper 的 user 行也必须保留持久 message_id
@@ -823,6 +840,8 @@ export interface ResearchSubmissionLookupSnapshot {
   readonly submittedDraftText: string | null
   readonly contextReport: ResearchContextReportProjection | null
   readonly lookupFailed: boolean
+  /** #1502 P6：查回携带的执行事实（缺省 = 未记录）。 */
+  readonly contextExecution?: ContextExecution | null
 }
 
 /**
@@ -1524,6 +1543,7 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
           generationState: null,
           submittedDraftText: null,
           contextReport: null,
+          contextExecution: null,
           lookupFailed: true,
         })
         return
@@ -1536,6 +1556,7 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
         generationState: projection.generationState,
         submittedDraftText: projection.submittedDraftText,
         contextReport: projection.contextReport,
+        contextExecution: projection.contextExecution,
         lookupFailed: false,
       })
     }
@@ -2280,6 +2301,8 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
           citations: sse.citations,
           usage: sse.usage,
           resolvedMode: sse.resolvedMode,
+          // #1502 P6：执行事实随事件写入；无该键的后续事件不清空已收值。
+          contextExecution: sse.contextExecution ?? undefined,
         }
         if (sse.terminal === 'done') {
           patch.status = 'done'
