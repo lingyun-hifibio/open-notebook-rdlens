@@ -316,8 +316,9 @@ function ExecutionFacts({
   // 「本轮是否调用过模型」；次数语义只属于 task 汇总，不能把 1 当次数展示。
   // send=unknown 时 model_calls=0 不能证明「未调用」——只报「模型调用未知」，
   // 只有 send 已确认（sent/not_sent）才允许 0/1 的已调用/未调用文案。
+  // task 同理：会话级 send 未确认时 0 也不能断言「0 次模型调用」。
   const modelCalls = view.modelCalls === null
-    || (scope === 'current' && view.send === 'unknown')
+    || view.send === 'unknown'
     ? t('research.execution.modelCallsUnknown')
     : scope === 'current'
       ? t(

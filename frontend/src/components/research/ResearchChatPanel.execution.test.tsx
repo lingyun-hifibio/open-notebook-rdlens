@@ -256,6 +256,22 @@ describe('ResearchChatPanel：状态区会话级执行摘要', () => {
     expect(summary.textContent).toContain('research.execution.reason.completedTask')
   })
 
+  it('task 域 send=unknown + model_calls=0 → 「模型调用未知」，不显示 0 次调用', () => {
+    // 回归：task 汇总曾只在 current 域应用 send=unknown 拦截，导致会话级
+    // send 未确认时仍把 model_calls=0 渲染成「0 次模型调用」。
+    const base = execution('sent', 'completed', 'completed')
+    const unknownTask: ContextExecution = {
+      ...base,
+      task: leg('unknown', 'unrecorded', { modelCalls: 0 }),
+    }
+    renderPanel([turn({ contextExecution: unknownTask })])
+    const summary = screen.getByTestId('chat-execution-summary')
+    expect(summary.getAttribute('data-send')).toBe('unknown')
+    expect(summary.textContent).toContain('research.execution.modelCallsUnknown')
+    // 不得回落到「{{count}} 次模型调用」文案（t mock 只回 key 本身）
+    expect(summary.textContent ?? '').not.toMatch(/research\.execution\.modelCalls(?!Unknown)/)
+  })
+
   it('空会话不渲染摘要', () => {
     renderPanel([])
     expect(screen.queryByTestId('chat-execution-summary')).toBeNull()

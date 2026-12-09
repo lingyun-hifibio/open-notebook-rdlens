@@ -290,6 +290,56 @@ describe('session-contract: submission_response 状态矩阵', () => {
     expect(parseSubmissionResponse(base).ok).toBe(true)
   })
 
+  it('not_observed 携带 context_execution：整体合法且投影正确（#1502 P6 第三轮审查）', () => {
+    // 回归：context_execution 曾被并入 not_observed 的 nullish 派生矩阵，
+    // 携带执行事实的 not_observed 响应会把整份 submission_response 判成
+    // invalid。它不是该矩阵的派生字段（受理前被阻止/replay 也带事实）。
+    const contextExecution = {
+      contract: 'context-execution-v1',
+      current: {
+        send: 'unknown',
+        reason: 'pre_accept_blocked',
+        model_calls: 0,
+        usage: null,
+        stage_key: 'stage_1',
+      },
+      task: {
+        send: 'unknown',
+        reason: 'pre_accept_blocked',
+        model_calls: 0,
+        usage: null,
+      },
+    }
+    const parsed = parseSubmissionResponse({ ...base, context_execution: contextExecution })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value.acceptanceState).toBe('not_observed')
+    expect(parsed.value.generationId).toBeNull()
+    expect(parsed.value.contextExecution).toEqual({
+      contract: 'context-execution-v1',
+      current: {
+        send: 'unknown',
+        reason: 'pre_accept_blocked',
+        modelCalls: 0,
+        usage: null,
+        stageKey: 'stage_1',
+      },
+      task: {
+        send: 'unknown',
+        reason: 'pre_accept_blocked',
+        modelCalls: 0,
+        usage: null,
+        stageKey: null,
+      },
+    })
+    // 缺失仍是「未记录」（null），不算协议冲突。
+    const missing = parseSubmissionResponse(base)
+    expect(missing.ok).toBe(true)
+    if (missing.ok) expect(missing.value.contextExecution).toBeNull()
+    // 出现但非对象：整体 invalid，不静默降级成「未记录」。
+    expect(parseSubmissionResponse({ ...base, context_execution: 'bogus' }).ok).toBe(false)
+  })
+
   it('accepted：generation_state ∈ accepted/running/job_queued 且派生字段齐全', () => {
     const accepted = {
       ...base,

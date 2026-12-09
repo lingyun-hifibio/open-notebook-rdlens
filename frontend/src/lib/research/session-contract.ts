@@ -34,6 +34,13 @@ export const NOTE_CONTEXT_HEADER = 'X-Research-Note-Context' as const
 /** 协商头值 / 投影内契约标识（同一字面量 `note-context-v1`）。 */
 export const NOTE_CONTEXT_CONTRACT_VERSION = 'note-context-v1' as const
 
+// RDLens #1502 P6：对话执行事实协商（可选 `context_execution` 投影）。
+/**
+ * 协商头名。服务端读到该头且值匹配时才在响应里附加 `context_execution`；
+ * 值复用 `execution-state.CONTEXT_EXECUTION_CONTRACT`，本文件不重复字面量。
+ */
+export const CONTEXT_EXECUTION_HEADER = 'X-Research-Context-Execution' as const
+
 /** handoff ref 形状：`nch_` + 64 位小写十六进制。 */
 export const NOTE_CONTEXT_REF_PATTERN = /^nch_[0-9a-f]{64}$/
 
@@ -990,6 +997,18 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     return invalid('generation_state', `generation_state is not consistent with acceptance_state=${acceptance}`)
   }
   if (acceptance === 'not_observed') {
+    // #1502 P6：`context_execution` 不是 not_observed 的派生字段——受理前被
+    // 阻止/replay 的响应同样可能携带执行事实。它与 context_report 的严格
+    // 派生矩阵不同：缺失视为未记录（null），出现时必须是对象，否则整体
+    // invalid（不静默把畸形协商投影当成「未记录」）。
+    const contextExecution = parseContextExecution(value.context_execution)
+    if (
+      value.context_execution !== null
+      && value.context_execution !== undefined
+      && contextExecution === null
+    ) {
+      return invalid('context_execution', 'context_execution must be an object when present')
+    }
     const nullish = [
       value.generation_id,
       value.generation_state,
@@ -997,8 +1016,6 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
       value.editor_intent_hash,
       value.submitted_draft_text,
       value.context_report,
-      // #1502 P6：旧响应可能整键缺失 → 视为未记录（null），不算协议冲突。
-      value.context_execution ?? null,
     ]
     if (nullish.some((entry) => entry !== null)) {
       return invalid('acceptance_state', 'not_observed requires all derived fields to be null')
@@ -1014,7 +1031,7 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
       editorIntentHash: null,
       submittedDraftText: null,
       contextReport: null,
-      contextExecution: null,
+      contextExecution,
     })
   }
   if (!isNonEmptyString(value.generation_id, 256)) {

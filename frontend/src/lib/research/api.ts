@@ -84,6 +84,7 @@ import type {
 } from '@/lib/types/research'
 import { saveIdempotencyKey } from './save-idempotency'
 import {
+  CONTEXT_EXECUTION_HEADER,
   NOTE_CONTEXT_CONTRACT_VERSION,
   NOTE_CONTEXT_HEADER,
   SESSION_CONTRACT_HEADER,
@@ -92,6 +93,7 @@ import {
   type NoteContextSynthesisScope,
   type ResearchSessionRef,
 } from './session-contract'
+import { CONTEXT_EXECUTION_CONTRACT } from './execution-state'
 import type { WritingSubmissionRequest } from './notes/writing-types'
 import { isNoteContextHandoffEnabled } from './note-context-handoff'
 
@@ -1996,6 +1998,11 @@ function openResearchStreamImpl(
     // #1500 P10（D1=A）：协商头只挂在会话提交 POST；legacy/写作变体不挂。
     headers[NOTE_CONTEXT_HEADER] = NOTE_CONTEXT_CONTRACT_VERSION
   }
+  if (sessionOptions !== null) {
+    // #1502 P6：会话提交（含 PR-7 attach 重连）协商执行事实投影；
+    // legacy 与写作变体不挂（它们不消费 `context_execution`）。
+    headers[CONTEXT_EXECUTION_HEADER] = CONTEXT_EXECUTION_CONTRACT
+  }
   if (token) {
     headers.Authorization = `Bearer ${token}`
   }
@@ -2561,6 +2568,7 @@ export async function getChatSubmission(
     {
       headers: {
         ...sessionContractHeaders,
+        [CONTEXT_EXECUTION_HEADER]: CONTEXT_EXECUTION_CONTRACT,
         ...(noteContextNegotiationEnabled
           ? { [NOTE_CONTEXT_HEADER]: NOTE_CONTEXT_CONTRACT_VERSION }
           : {}),
@@ -2615,6 +2623,7 @@ export async function exchangeNoteContext(
     {
       headers: {
         ...sessionContractHeaders,
+        [CONTEXT_EXECUTION_HEADER]: CONTEXT_EXECUTION_CONTRACT,
         ...(noteContextNegotiationEnabled
           ? { [NOTE_CONTEXT_HEADER]: NOTE_CONTEXT_CONTRACT_VERSION }
           : {}),
