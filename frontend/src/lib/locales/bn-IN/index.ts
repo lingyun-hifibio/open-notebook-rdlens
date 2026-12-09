@@ -1497,6 +1497,7 @@ export const bnIN = {
         cancelGeneration: "Cancel generation",
         adminReadonly: "Admins have read-only access and cannot generate mind maps.",
         restoreSelection: "Restore original source selection",
+        cancelFailed: "Cancel failed: {{message}}",
         restoreDropped: "Not restored (no longer readable):",
         jobUnavailable: "The generation was accepted, but its job is not visible yet.",
         modelUnavailable: "Select an available external model to generate a mind map.",

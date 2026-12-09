@@ -1495,6 +1495,7 @@ export const zhCN = {
         cancelGeneration: "取消生成",
         adminReadonly: "管理员为只读权限，不能生成思维导图。",
         restoreSelection: "恢复原选材",
+        cancelFailed: "取消失败：{{message}}",
         restoreDropped: "未恢复（已不可读）：",
         jobUnavailable: "生成请求已受理，但任务暂不可见。",
         modelUnavailable: "请选择可用的外部模型后再生成思维导图。",

@@ -761,7 +761,9 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
                   data-testid="rdlens-mind-map-cancel-error"
                   style={{ color: 'var(--rdlens-warning)' }}
                 >
-                  {jobsController.actionError}
+                  {t('research.mindMapWorkspace.create.cancelFailed', {
+                    message: jobsController.actionError,
+                  })}
                 </p>
               ) : null}
             </div>
