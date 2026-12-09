@@ -111,6 +111,36 @@ interface SubmitOutcome {
   code: string | null
   /** 传输/协议失败但服务端可能已受理（不可据此自动重发）。 */
   uncertain: boolean
+  /** 服务端显式 retryable；null 表示响应未声明。 */
+  retryable: boolean | null
+}
+
+function extractErrorRetryable(body: unknown): boolean | null {
+  if (body === null || typeof body !== 'object') return null
+  const top = (body as { retryable?: unknown }).retryable
+  if (typeof top === 'boolean') return top
+  const detail = (body as { detail?: unknown }).detail
+  if (detail !== null && typeof detail === 'object') {
+    const nested = (detail as { retryable?: unknown }).retryable
+    if (typeof nested === 'boolean') return nested
+  }
+  return null
+}
+
+/** 首轮确定性失败：换 key/重发都不会成功，必须终态，不得进入重试。 */
+const NON_RETRYABLE_FIRST_TURN_CODES = new Set([
+  'mind_map_first_turn_conflict',
+  'mind_map_model_unavailable',
+  'model_unavailable',
+  'model_required',
+])
+
+function isDeterministicFirstTurnFailure(outcome: SubmitOutcome): boolean {
+  if (outcome.uncertain || outcome.ok) return false
+  if (outcome.code !== null && NON_RETRYABLE_FIRST_TURN_CODES.has(outcome.code)) return true
+  // 服务端显式 retryable=false 的 409 一律终态；只有 retryable=true
+  // 的 first_turn_not_started / session_context_changed 才允许恢复。
+  return outcome.status === 409 && outcome.retryable === false
 }
 
 const INVALID_BINDING_CODES = new Set([
@@ -214,7 +244,9 @@ export function useMindMapNodeSession(input: {
   const streamingRef = useRef(false)
   const seqRef = useRef(0)
   const autoAttemptedRef = useRef<string | null>(null)
-  const autoRebuildRef = useRef<string | null>(null)
+  /** 自动重建按 project/job/node 作用域隔离：A 失败不得阻止 B 重建。 */
+  const autoRebuildRef = useRef<{ scope: string; code: string } | null>(null)
+  const terminalFirstTurnRef = useRef(false)
   /** 当前节点浏览的 attempt token：切节点后旧的 async 结果一律丢弃。 */
   const attemptTokenRef = useRef(0)
   const firstTurnPairRef = useRef<TurnPair | null>(null)
@@ -243,6 +275,16 @@ export function useMindMapNodeSession(input: {
     if (!mountedRef.current) return
     setStatus((prev) => (prev === 'ready' ? prev : 'error'))
     setErrorCode(code)
+  }, [])
+
+  const markTerminalFirstTurnFailure = useCallback((code: string | null) => {
+    if (!mountedRef.current) return
+    terminalFirstTurnRef.current = true
+    pendingRef.current = null
+    setStatus('error')
+    setErrorCode(code)
+    setNeedsFirstTurnRetry(false)
+    setRetryableTurnId(null)
   }, [])
 
   const explainQuery = useCallback((): string => {
@@ -325,7 +367,7 @@ export function useMindMapNodeSession(input: {
           errorCode: 'model_required',
           errorMessage: appConfig.t('research.mindMapWorkspace.nodeChat.modelMissing'),
         }))
-        return { ok: false, status: null, code: 'model_required', uncertain: false }
+        return { ok: false, status: null, code: 'model_required', uncertain: false, retryable: null }
       }
       const ref: ResearchSessionRef = {
         domain: SESSION_DOMAIN,
@@ -404,7 +446,7 @@ export function useMindMapNodeSession(input: {
                     ? { resolvedMode: event.resolved_mode }
                     : {}),
                 }))
-                settle({ ok: true, status: 200, code: null, uncertain: false })
+                settle({ ok: true, status: 200, code: null, uncertain: false, retryable: null })
                 return
               }
               if (event.type === 'error') {
@@ -426,24 +468,23 @@ export function useMindMapNodeSession(input: {
                     code !== 'first_turn_not_started' &&
                     code !== 'session_context_changed' &&
                     code !== 'model_required',
+                  retryable: null,
                 })
               }
             },
             onHttpError: (statusCode, body) => {
               const code = extractMindMapErrorCode(body)
-              const retryable =
-                body !== null &&
-                typeof body === 'object' &&
-                (body as { retryable?: unknown }).retryable === true
+              const retryable = extractErrorRetryable(body)
               updateAssistant(submission.assistantId, (turn) => ({
                 ...turn,
                 status: 'error',
                 errorCode: code ?? `http_${statusCode}`,
-                errorMessage: retryable
-                  ? appConfig.t('research.mindMapWorkspace.nodeChat.retryHint')
-                  : appConfig.t('research.mindMapWorkspace.nodeChat.sendFailed'),
+                errorMessage:
+                  retryable === true
+                    ? appConfig.t('research.mindMapWorkspace.nodeChat.retryHint')
+                    : appConfig.t('research.mindMapWorkspace.nodeChat.sendFailed'),
               }))
-              settle({ ok: false, status: statusCode, code, uncertain: false })
+              settle({ ok: false, status: statusCode, code, uncertain: false, retryable })
             },
             onNetworkError: () => {
               updateAssistant(submission.assistantId, (turn) => ({
@@ -452,7 +493,7 @@ export function useMindMapNodeSession(input: {
                 errorCode: 'network',
                 errorMessage: appConfig.t('research.mindMapWorkspace.nodeChat.retrySameTurn'),
               }))
-              settle({ ok: false, status: null, code: 'network', uncertain: true })
+              settle({ ok: false, status: null, code: 'network', uncertain: true, retryable: null })
             },
             onProtocolError: () => {
               updateAssistant(submission.assistantId, (turn) => ({
@@ -466,6 +507,7 @@ export function useMindMapNodeSession(input: {
                 status: null,
                 code: 'stream_protocol_error',
                 uncertain: true,
+                retryable: null,
               })
             },
             onIdleTimeout: () => {
@@ -480,6 +522,7 @@ export function useMindMapNodeSession(input: {
                 status: null,
                 code: 'stream_idle_timeout',
                 uncertain: true,
+                retryable: null,
               })
             },
             onEnd: () => {
@@ -487,7 +530,7 @@ export function useMindMapNodeSession(input: {
               updateAssistant(submission.assistantId, (turn) =>
                 turn.status === 'error' ? turn : { ...turn, status: 'done' },
               )
-              settle({ ok: true, status: 200, code: null, uncertain: false })
+              settle({ ok: true, status: 200, code: null, uncertain: false, retryable: null })
             },
           })
         } catch {
@@ -503,6 +546,7 @@ export function useMindMapNodeSession(input: {
             status: null,
             code: 'stream_start_failed',
             uncertain: false,
+            retryable: null,
           })
         }
       })
@@ -616,6 +660,12 @@ export function useMindMapNodeSession(input: {
         return
       }
       if (submission.kind === 'first') {
+        if (isDeterministicFirstTurnFailure(outcome)) {
+          // 双标签页/丢 key 后服务端已受理另一 key：换 key 重发仍 409。
+          // 终态错误，不显示重试、不再 POST（H1 回归修复）。
+          markTerminalFirstTurnFailure(outcome.code)
+          return
+        }
         setNeedsFirstTurnRetry(true)
         setErrorCode(outcome.code)
         pendingRef.current = outcome.uncertain ? submission : null
@@ -633,7 +683,7 @@ export function useMindMapNodeSession(input: {
       setRetryableTurnId(null)
       setErrorCode(outcome.code)
     },
-    [markFailure, markInvalid],
+    [markFailure, markInvalid, markTerminalFirstTurnFailure],
   )
 
   /**
@@ -684,6 +734,7 @@ export function useMindMapNodeSession(input: {
               status: null,
               code: outcome.code,
               uncertain: false,
+              retryable: null,
             })
             return false
           }
@@ -775,6 +826,7 @@ export function useMindMapNodeSession(input: {
     setRetryableTurnId(null)
     setFirstTurnState(null)
     setSessionId(null)
+    terminalFirstTurnRef.current = false
     setStatus('loading')
     ctxRef.current = null
     firstTurnPairRef.current = null
@@ -817,8 +869,8 @@ export function useMindMapNodeSession(input: {
         if (isInvalidBinding(statusCode, code)) {
           clearNodeSession(projectId, jobId, nodeId)
           // H4：404/410/deleted binding 只自动重建一次；再次失败即终态。
-          if (autoRebuildRef.current === null) {
-            autoRebuildRef.current = code ?? 'invalid'
+          if (autoRebuildRef.current?.scope !== sessionKey) {
+            autoRebuildRef.current = { scope: sessionKey, code: code ?? 'invalid' }
             setReloadToken((token) => token + 1)
             return
           }
@@ -876,8 +928,8 @@ export function useMindMapNodeSession(input: {
         }
         if (isInvalidBinding(statusCode, code)) {
           clearNodeSession(projectId, jobId, nodeId)
-          if (autoRebuildRef.current === null) {
-            autoRebuildRef.current = code ?? 'invalid'
+          if (autoRebuildRef.current?.scope !== sessionKey) {
+            autoRebuildRef.current = { scope: sessionKey, code: code ?? 'invalid' }
             setReloadToken((token) => token + 1)
             return
           }
@@ -971,7 +1023,7 @@ export function useMindMapNodeSession(input: {
         const recovered = await executeSubmission(submission, attempt)
         if (!isActive()) return
         setRecoveringFirstTurn(false)
-        if (!recovered) setNeedsFirstTurnRetry(true)
+        if (!recovered && !terminalFirstTurnRef.current) setNeedsFirstTurnRetry(true)
         return
       }
 
@@ -1011,7 +1063,7 @@ export function useMindMapNodeSession(input: {
       pendingRef.current = submission
       const ok = await executeSubmission(submission, attempt)
       if (!isActive()) return
-      if (!ok) setNeedsFirstTurnRetry(true)
+      if (!ok && !terminalFirstTurnRef.current) setNeedsFirstTurnRetry(true)
     }
 
     void run()
@@ -1103,6 +1155,7 @@ export function useMindMapNodeSession(input: {
   )
 
   const retryFirstTurn = useCallback(async (): Promise<boolean> => {
+    if (terminalFirstTurnRef.current) return false
     const ctx = ctxRef.current
     if (ctx === null || streamingRef.current) return false
     const attempt = attemptTokenRef.current
@@ -1144,7 +1197,7 @@ export function useMindMapNodeSession(input: {
           })
     pendingRef.current = submission
     const ok = await executeSubmission(submission, attempt)
-    if (mountedRef.current) setNeedsFirstTurnRetry(!ok)
+    if (mountedRef.current && !terminalFirstTurnRef.current) setNeedsFirstTurnRetry(!ok)
     return ok
   }, [ensureFirstTurnPair, executeSubmission, explainQuery, makeSubmission])
 
@@ -1159,6 +1212,7 @@ export function useMindMapNodeSession(input: {
   const reload = useCallback(() => {
     // 显式重试允许再自动重建一次绑定。
     autoRebuildRef.current = null
+    terminalFirstTurnRef.current = false
     setReloadToken((token) => token + 1)
   }, [])
 

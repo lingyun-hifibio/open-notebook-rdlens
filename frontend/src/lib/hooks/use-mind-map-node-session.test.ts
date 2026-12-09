@@ -410,6 +410,13 @@ describe('useMindMapNodeSession', () => {
     expect(retry.request.first_turn_idempotency_key).toBeUndefined()
     expect(retry.request.query).toBe('follow up')
     expect(result.current.needsFirstTurnRetry).toBe(false)
+    // H2/M2：恢复解释轮在前，追问轮在后，且只有一对追问 turn。
+    expect(result.current.turns.map((turn) => `${turn.role}:${turn.content}`)).toEqual([
+      'user:explain',
+      'assistant:answer',
+      'user:follow up',
+      'assistant:',
+    ])
   })
 
   it('settles the original follow-up when silent first-turn recovery fails', async () => {
@@ -727,6 +734,86 @@ describe('useMindMapNodeSession', () => {
       resolveA(createPayload())
     })
     expect(result.current.sessionId).toBe('sess_87654321-1234-4234-8234-123456789012')
+  })
+
+
+  it.each([
+    ['mind_map_first_turn_conflict', 409],
+    ['mind_map_model_unavailable', 409],
+    ['research_scope_mismatch', 409],
+  ])('fails closed on deterministic first-turn failure %s without retry', async (code, status) => {
+    setup()
+    streamMock.mockImplementation((options) => {
+      ;(options as unknown as StreamOptions).onHttpError(status, {
+        detail: { code, retryable: false },
+      })
+      return vi.fn()
+    })
+
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('error'))
+
+    expect(result.current.errorCode).toBe(code)
+    expect(result.current.needsFirstTurnRetry).toBe(false)
+    expect(result.current.retryableTurnId).toBeNull()
+    expect(result.current.canSend).toBe(false)
+    expect(streamMock).toHaveBeenCalledTimes(1)
+
+    let retried = true
+    await act(async () => {
+      retried = await result.current.retryFirstTurn()
+    })
+    expect(retried).toBe(false)
+    expect(streamMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('auto-rebuilds after a history detail 404 before failing closed', async () => {
+    createMock.mockResolvedValue(createPayload() as never)
+    historyMock
+      .mockRejectedValueOnce({
+        response: { status: 404, data: { detail: { code: 'mind_map_binding_not_found' } } },
+      })
+      .mockResolvedValue(detail({ firstTurnState: 'accepted', key: KEY }) as never)
+    streamMock.mockImplementation((options) => {
+      done(options as unknown as StreamOptions)
+      return vi.fn()
+    })
+
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    expect(createMock).toHaveBeenCalledTimes(2)
+    expect(result.current.errorCode).toBeNull()
+  })
+
+  it('allows node B to auto-rebuild after node A auto-rebuild failed', async () => {
+    createMock.mockRejectedValue({
+      response: { status: 404, data: { detail: { code: 'mind_map_binding_not_found' } } },
+    })
+    const nodeB = { ...node, node_id: 'node_2', title: 'Other' } as ResearchMindMapNode
+
+    const { result, rerender } = renderHook(
+      ({ target }: { target: ResearchMindMapNode }) =>
+        useMindMapNodeSession({
+          enabled: true,
+          projectId: 'proj_1',
+          jobId: JOB,
+          node: target,
+          document,
+          modelId: 'model-1',
+          t: (key: string) => key,
+        }),
+      { initialProps: { target: node } },
+    )
+    await waitFor(() => expect(result.current.status).toBe('invalid'))
+    const callsFor = (nodeId: string) =>
+      createMock.mock.calls.filter((call) => call[1].mindMap?.nodeId === nodeId)
+    expect(callsFor(NODE)).toHaveLength(2)
+
+    rerender({ target: nodeB })
+    await waitFor(() => expect(result.current.status).toBe('invalid'))
+    // B 的第一次 404 必须自动重建，不能被 A 的 autoRebuildRef 拦截。
+    expect(callsFor('node_2')).toHaveLength(2)
   })
 
   it('streams answer/thinking/citation deltas into the live turn', async () => {
