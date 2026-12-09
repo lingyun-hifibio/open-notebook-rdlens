@@ -12,13 +12,252 @@ import {
   resolveJobStage,
 } from '@/lib/research/jobs'
 import type { ResearchJobDetailView } from '@/lib/hooks/use-research-jobs'
-import { ExecutionFacts } from './ResearchExecutionFacts'
-import { ResearchJobDetailFacts } from './ResearchJobDetailFacts'
+import {
+  resolveExecutionTaskView,
+  resolveExecutionView,
+  type ContextExecution,
+  type ExecutionView,
+} from '@/lib/research/execution-state'
+import { translateOrFallback } from '@/lib/locales/translate-or-fallback'
 import { formatResearchTimestamp } from '@/lib/research/format'
 import { CoverageJobDetails } from './CoverageJobDetails'
 import { CompareReportView } from './CompareReportView'
 import { ResearchLongReportView } from './ResearchLongReportView'
 import type { ResearchCitationDisplayItem, ResearchJob } from '@/lib/research/types'
+
+/**
+ * #1502 P7：执行事实徽标（任务历史/任务卡共用）。
+ *
+ * 与 `ResearchChatPanel` 的会话流徽标同一套诚实规则（P6 语义）：
+ * - `send` 只有 sent/not_sent/unknown；响应缺段 → 「未知（未记录）」，
+ *   绝不显示成已发送或未发送；
+ * - reason 已记录但未知 → 「未知（<原文>）」，与整段未记录的「未记录」区分；
+ * - `usage` 缺失显示「未知」，不显示 0；`current.model_calls` 只表示本轮
+ *   是否调用过模型（已调用/未调用），`task.model_calls` 才是次数。
+ */
+export function ExecutionFacts({
+  execution,
+  scope,
+  testId,
+  className,
+}: {
+  execution: ContextExecution | null | undefined
+  scope: 'current' | 'task'
+  testId: string
+  className?: string
+}) {
+  const { t } = useTranslation()
+  const view: ExecutionView =
+    scope === 'task' ? resolveExecutionTaskView(execution ?? null) : resolveExecutionView(execution ?? null)
+  const send = view.recorded
+    ? t(view.sendLabelKey)
+    : t('research.execution.sendUnknownValue')
+  const reason = !view.recorded || view.reason === 'unrecorded'
+    ? t('research.execution.reason.unrecorded')
+    : scope === 'task' && view.reason === 'completed'
+      // #1502 P6（复审修复）：task 是整段会话的汇总，「本轮已完成」会让人
+      // 误读成当前轮；会话摘要单给「最近一轮已完成」文案。
+      ? t('research.execution.reason.completedTask')
+      : view.isKnownReason
+        ? t(view.reasonLabelKey)
+        : t(view.reasonLabelKey, { reason: view.reason })
+  // #1502 P6（复审修复）：current 的 model_calls 是 0/1 存在性，只回答
+  // 「本轮是否调用过模型」；次数语义只属于 task 汇总，不能把 1 当次数展示。
+  // send=unknown 时 model_calls=0 不能证明「未调用」——只报「模型调用未知」，
+  // 只有 send 已确认（sent/not_sent）才允许 0/1 的已调用/未调用文案。
+  // task 同理：会话级 send 未确认时 0 也不能断言「0 次模型调用」。
+  const modelCalls = view.modelCalls === null
+    || view.send === 'unknown'
+    ? t('research.execution.modelCallsUnknown')
+    : scope === 'current'
+      ? t(
+          view.modelCalls > 0
+            ? 'research.execution.modelCallsCurrentCalled'
+            : 'research.execution.modelCallsCurrentNotCalled',
+        )
+      : t('research.execution.modelCalls', { count: view.modelCalls })
+  const usage = view.usage === null
+    ? t('research.execution.usageUnknown')
+    : (
+        <>
+          {t('research.execution.usage', {
+            input: view.usage.inputTokens,
+            output: view.usage.outputTokens,
+          })}
+          {view.usage.estimated === true && (
+            <span className="ml-1" data-testid="chat-execution-usage-estimated">
+              ({t('research.usageEstimatedBadge')})
+            </span>
+          )}
+        </>
+      )
+  return (
+    <span
+      className={className ?? 'text-xs text-muted-foreground'}
+      data-testid={testId}
+      data-send={view.send}
+      data-reason={view.reason}
+    >
+      {scope === 'task'
+        ? t('research.execution.sessionLabel')
+        : t('research.execution.currentLabel')}
+      {' · '}
+      {send}
+      {' · '}
+      {reason}
+      {' · '}
+      {modelCalls}
+      {' · '}
+      {usage}
+    </span>
+  )
+}
+
+/**
+ * #1502 P7：Job 详情的只读事实表（目标壳任务历史 / 旧壳任务卡共用）。
+ *
+ * 详情只来自 `GET /jobs/{id}`（列表行是部分形状）：
+ * - `loading`：保留上一份快照，不把缺失当空值；
+ * - `denied`：清空一切受限段后只报「不可用」，**不回退**旧详情；
+ * - `error`：可重试，仍只展示公共字段。
+ * 阶段/执行事实同样走「未记录 = 未知」规则，绝不反推「未发送」。
+ */
+export function ResearchJobDetailFacts({
+  job,
+  detail,
+  locale,
+  onRetry,
+  showErrorText = true,
+}: {
+  /** 公共字段取详情快照（未落地时即列表行）；受限段只在 `detail.job` 上。 */
+  job: ResearchJob
+  detail: ResearchJobDetailView | undefined
+  locale: string
+  onRetry?: (jobId: string) => void
+  /** 卡片已在正文展示 `last_error` 时置 false，避免同一句错误出现两次。 */
+  showErrorText?: boolean
+}) {
+  const { t } = useTranslation()
+  const detailed = detail?.job ?? job
+  const stage = resolveJobStage(detailed.stage)
+  const stageText = stage.recorded
+    ? (stage.raw ?? detailed.stage ?? '')
+    : t('research.target.rightPane.stageNotRecorded')
+  return (
+    <dl className="mt-1 space-y-0.5" data-testid="job-details-body">
+      <div className="flex gap-1">
+        <dt style={{ color: 'var(--rdlens-ink-muted)' }}>
+          {t('research.target.rightPane.taskTypeLabel')}:
+        </dt>
+        <dd className="min-w-0 break-words" data-testid="job-detail-type">
+          {translateOrFallback(t, jobTypeLabelKey(detailed.job_type), detailed.job_type)}
+        </dd>
+      </div>
+      <div className="flex gap-1">
+        <dt style={{ color: 'var(--rdlens-ink-muted)' }}>
+          {t('research.jobsStage')}:
+        </dt>
+        <dd className="min-w-0 break-words" data-testid="job-detail-stage">
+          {stageText}
+        </dd>
+      </div>
+      <div className="flex gap-1">
+        <dt style={{ color: 'var(--rdlens-ink-muted)' }}>
+          {t('research.target.rightPane.taskAttemptsLabel')}:
+        </dt>
+        <dd data-testid="job-detail-attempts">{detailed.retry_count}</dd>
+      </div>
+      <div className="flex gap-1">
+        <dt style={{ color: 'var(--rdlens-ink-muted)' }}>
+          {t('research.target.rightPane.taskUpdatedLabel')}:
+        </dt>
+        <dd data-testid="job-detail-updated">
+          {formatResearchTimestamp(detailed.updated_at, { lang: locale }) ?? '—'}
+        </dd>
+      </div>
+      {detail?.status === 'loading' && (
+        <p data-testid="job-detail-loading">
+          {t('research.target.rightPane.taskDetailsLoading')}
+        </p>
+      )}
+      {detail?.status === 'denied' && (
+        <p className="text-destructive" data-testid="job-detail-denied">
+          {t('research.target.rightPane.taskDetailsDenied')}
+        </p>
+      )}
+      {detail?.status === 'error' && (
+        <p className="space-x-2" data-testid="job-detail-error">
+          <span>{t('research.target.rightPane.taskDetailsError')}</span>
+          {onRetry !== undefined && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onRetry(detailed.job_id)}
+              data-testid="job-detail-retry"
+            >
+              {t('research.target.rightPane.taskDetailsRetry')}
+            </Button>
+          )}
+        </p>
+      )}
+      {showErrorText && detailed.last_error !== null && (
+        <div className="flex gap-1">
+          <dt style={{ color: 'var(--rdlens-ink-muted)' }}>
+            {t('research.target.rightPane.taskErrorLabel')}:
+          </dt>
+          <dd
+            className="min-w-0 break-words text-destructive"
+            data-testid="job-detail-error-text"
+          >
+            {detailed.last_error}
+          </dd>
+        </div>
+      )}
+      {detailed.result_ref !== null && (
+        <div className="flex gap-1">
+          <dt style={{ color: 'var(--rdlens-ink-muted)' }}>
+            {t('research.jobsResultRef')}:
+          </dt>
+          <dd className="min-w-0 break-all" data-testid="job-detail-result">
+            <code>{detailed.result_ref}</code>
+          </dd>
+        </div>
+      )}
+      {detailed.verification_record !== undefined && (
+        <div className="flex gap-1">
+          <dt style={{ color: 'var(--rdlens-ink-muted)' }}>
+            {t('research.coverage.verificationLabel')}:
+          </dt>
+          <dd className="min-w-0 break-words" data-testid="job-detail-verification">
+            {String(detailed.verification_record.status)}
+          </dd>
+        </div>
+      )}
+      {detailed.coverage?.target_coverage !== undefined && (
+        <div className="flex gap-1">
+          <dt style={{ color: 'var(--rdlens-ink-muted)' }}>
+            {t('research.coverage.targetCoverage')}:
+          </dt>
+          <dd data-testid="job-detail-coverage">
+            {detailed.coverage.target_coverage.analyzed}
+            {' / '}
+            {detailed.coverage.target_coverage.requested}
+          </dd>
+        </div>
+      )}
+      {detailed.context_execution !== undefined && (
+        <div className="min-w-0">
+          <ExecutionFacts
+            execution={detailed.context_execution}
+            scope="current"
+            testId="job-detail-execution"
+          />
+        </div>
+      )}
+    </dl>
+  )
+}
 
 /**
  * 单张 Job 卡（UI-03 契约 §10；RWV2-41 Activity Center 复用）。

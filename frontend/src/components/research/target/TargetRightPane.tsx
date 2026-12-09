@@ -20,8 +20,7 @@ import {
 } from '../ResearchSessionSwitcher'
 import { translateOrFallback } from '@/lib/locales/translate-or-fallback'
 import { TargetOutcomesPane } from './TargetOutcomesPane'
-import { ExecutionFacts } from '../ResearchExecutionFacts'
-import { ResearchJobDetailFacts } from '../ResearchJobDetailFacts'
+import { ExecutionFacts, ResearchJobDetailFacts } from '../ResearchJobList'
 import {
   TARGET_RIGHT_PANE_TITLE_KEYS,
   type TargetCitationPreview,
