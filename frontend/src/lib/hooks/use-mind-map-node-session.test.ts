@@ -1,0 +1,455 @@
+/**
+ * #1482 PR4：节点会话 hook（create/首轮/409 恢复/历史/SSE）测试。
+ */
+
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  createChatSession,
+  getResearchChatSession,
+  openResearchChatStream,
+} from '@/lib/research/api'
+import {
+  clearAllNodeSessions,
+  MIND_MAP_NODE_SESSION_STORAGE_KEY,
+  newNodeSessionId,
+  readNodeSession,
+  saveNodeSession,
+} from '@/lib/research/mind-map-node-session'
+import type { ResearchMindMapDocument, ResearchMindMapNode } from '@/lib/research/types'
+import { useMindMapNodeSession } from './use-mind-map-node-session'
+
+vi.mock('@/lib/research/api', () => ({
+  createChatSession: vi.fn(),
+  getResearchChatSession: vi.fn(),
+  openResearchChatStream: vi.fn(),
+}))
+
+const createMock = vi.mocked(createChatSession)
+const historyMock = vi.mocked(getResearchChatSession)
+const streamMock = vi.mocked(openResearchChatStream)
+
+const JOB = 'mmjob_1'
+const NODE = 'node_1'
+const SESSION = 'sess_12345678-1234-4234-8234-123456789012'
+const KEY = '12345678-1234-4234-8234-123456789012'
+
+const node = {
+  node_id: NODE,
+  title: 'Theme',
+  summary: 'Summary',
+  depth: 0,
+  children_order: [],
+  source_deps: [],
+  available: true,
+} as unknown as ResearchMindMapNode
+
+const document = {
+  job_id: JOB,
+  status: 'completed',
+  sources: [{ source_id: 'src_1', doc_id: 'doc_1', title: 'Doc 1' }],
+  coverage: { selected_sources: 1, processed_sources: 1, partial_sources: 0 },
+  root_node_id: NODE,
+  nodes: [node],
+  citations: [],
+} as unknown as ResearchMindMapDocument
+
+function createPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    session_ref: { domain: 'research', kind: 'global', project_id: 'proj_1', session_id: SESSION, source_id: null },
+    editor_revision: 3,
+    editor_state: {},
+    state_warnings: [],
+    created: true,
+    editor_intent_hash: 'hash-1',
+    mind_map_job_id: JOB,
+    mind_map_node_id: NODE,
+    mind_map_artifact_id: 'artifact_1',
+    first_turn_state: 'not_started',
+    first_turn_idempotency_key: null,
+    ...overrides,
+  }
+}
+
+function detail(options: {
+  messages?: unknown[]
+  firstTurnState?: 'accepted' | 'not_started'
+  key?: string | null
+} = {}) {
+  return {
+    session: { session_id: SESSION, title: null },
+    messages: options.messages ?? [],
+    cards: [],
+    next_cursor: null,
+    first_turn_state: options.firstTurnState ?? 'not_started',
+    first_turn_idempotency_key: options.key ?? null,
+  } as never
+}
+
+const userMessage = (id: string, content: string) => ({
+  message_id: id,
+  role: 'user',
+  content,
+})
+const assistantMessage = (id: string, content: string, citations: unknown[] = []) => ({
+  message_id: id,
+  role: 'assistant',
+  content,
+  citations,
+})
+
+type StreamOptions = {
+  request: Record<string, unknown>
+  mindMap?: boolean
+  contextLevel?: string
+  onEvent: (event: Record<string, unknown>) => void
+  onHttpError: (status: number, body: unknown) => void
+}
+
+function done(target: StreamOptions) {
+  target.onEvent({ event_id: 1, type: 'done', usage: { input_tokens: 3, output_tokens: 4 } })
+}
+
+function setup(overrides: { detail?: unknown; create?: unknown } = {}) {
+  createMock.mockResolvedValue(overrides.create ?? createPayload())
+  historyMock.mockResolvedValue((overrides.detail ?? detail()) as never)
+  const controller = { cancel: vi.fn() }
+  streamMock.mockReturnValue(controller.cancel)
+  return controller
+}
+
+const mount = () =>
+  renderHook(() =>
+    useMindMapNodeSession({
+      enabled: true,
+      projectId: 'proj_1',
+      jobId: JOB,
+      node,
+      document,
+      modelId: 'model-1',
+      t: (key: string) => key,
+    }),
+  )
+
+describe('useMindMapNodeSession', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    clearAllNodeSessions()
+    vi.clearAllMocks()
+  })
+
+  it('creates a bound session, loads history, and auto-sends one idempotent first turn', async () => {
+    setup()
+    streamMock.mockImplementation((options) => {
+      done(options as unknown as StreamOptions)
+      return vi.fn()
+    })
+
+    const { result } = mount()
+
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    await waitFor(() => expect(streamMock).toHaveBeenCalledTimes(1))
+
+    const created = createMock.mock.calls[0]
+    expect(created[0]).toBe('proj_1')
+    expect(created[1]).toMatchObject({ kind: 'global', mindMap: { jobId: JOB, nodeId: NODE } })
+    expect(created[1].sessionId).toMatch(/^sess_/)
+    expect(created[1].sessionId.startsWith('mm_')).toBe(false)
+
+    expect(historyMock).toHaveBeenCalledWith('proj_1', SESSION, {
+      sessionContract: true,
+      mindMap: true,
+      order: 'desc',
+      limit: 50,
+    })
+
+    const options = streamMock.mock.calls[0][0] as unknown as StreamOptions
+    expect(options.mindMap).toBe(true)
+    expect(options.contextLevel).toBe('focused')
+    expect(options.request).toMatchObject({
+      model_id: 'model-1',
+      source_scope: { mode: 'selected', source_ids: [], single_source_id: null },
+    })
+    const key = options.request.first_turn_idempotency_key
+    expect(typeof key).toBe('string')
+    expect(readNodeSession('proj_1', JOB, NODE)).toMatchObject({
+      sessionId: SESSION,
+      firstTurnAttempted: true,
+      firstTurnKey: key,
+    })
+    await waitFor(() => expect(result.current.firstTurnState).toBe('accepted'))
+    expect(result.current.needsFirstTurnRetry).toBe(false)
+  })
+
+  it('surfaces a synchronous stream startup failure and retries without hanging', async () => {
+    setup()
+    streamMock.mockImplementationOnce(() => {
+      throw new Error('gateway missing')
+    })
+
+    const { result } = mount()
+
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    await waitFor(() => expect(result.current.needsFirstTurnRetry).toBe(true))
+    expect(result.current.isStreaming).toBe(false)
+    expect(result.current.turns.at(-1)).toMatchObject({
+      status: 'error',
+      errorCode: 'stream_start_failed',
+    })
+
+    streamMock.mockImplementation((options) => {
+      done(options as unknown as StreamOptions)
+      return vi.fn()
+    })
+    await act(async () => {
+      await result.current.retryFirstTurn()
+    })
+    await waitFor(() => expect(result.current.firstTurnState).toBe('accepted'))
+    expect(result.current.needsFirstTurnRetry).toBe(false)
+  })
+
+  it('reuses the persisted session id when the node is reopened', async () => {
+    setup({ detail: detail({ firstTurnState: 'accepted', key: KEY }) })
+    saveNodeSession('proj_1', JOB, NODE, {
+      sessionId: SESSION,
+      firstTurnAttempted: true,
+      firstTurnKey: KEY,
+    })
+
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    expect(createMock.mock.calls[0][1].sessionId).toBe(SESSION)
+    // accepted + empty history recovers with the same key exactly once.
+    await waitFor(() => expect(streamMock).toHaveBeenCalledTimes(1))
+    const options = streamMock.mock.calls[0][0] as unknown as StreamOptions
+    expect(options.request.first_turn_idempotency_key).toBe(KEY)
+  })
+
+  it('retries a 409 first_turn_not_started with the same key while the first turn is being sent', async () => {
+    setup()
+    let attempt = 0
+    streamMock.mockImplementation((options) => {
+      attempt += 1
+      const target = options as unknown as StreamOptions
+      if (attempt === 1) {
+        target.onHttpError(409, { code: 'first_turn_not_started', retryable: true })
+      } else {
+        done(target)
+      }
+      return vi.fn()
+    })
+
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    await waitFor(() => expect(result.current.firstTurnState).toBe('accepted'))
+    expect(streamMock).toHaveBeenCalledTimes(2)
+    const firstKey = (streamMock.mock.calls[0][0] as unknown as StreamOptions).request
+      .first_turn_idempotency_key
+    const retryKey = (streamMock.mock.calls[1][0] as unknown as StreamOptions).request
+      .first_turn_idempotency_key
+    expect(retryKey).toBe(firstKey)
+    expect(result.current.needsFirstTurnRetry).toBe(false)
+    expect(result.current.recoveringFirstTurn).toBe(false)
+  })
+
+  it('does not auto-resend after a failed first turn; retry reuses the same key', async () => {
+    setup()
+    streamMock.mockImplementation((options) => {
+      ;(options as unknown as StreamOptions).onHttpError(500, {
+        detail: { code: 'internal' },
+      })
+      return vi.fn()
+    })
+
+    const first = mount()
+    await waitFor(() => expect(first.result.current.needsFirstTurnRetry).toBe(true))
+    const key = readNodeSession('proj_1', JOB, NODE)?.firstTurnKey
+    expect(typeof key).toBe('string')
+    first.unmount()
+
+    streamMock.mockClear()
+    historyMock.mockResolvedValue(detail({ key }) as never)
+    const second = mount()
+    await waitFor(() => expect(second.result.current.status).toBe('ready'))
+    await waitFor(() => expect(second.result.current.needsFirstTurnRetry).toBe(true))
+    expect(streamMock).not.toHaveBeenCalled()
+
+    streamMock.mockImplementation((options) => {
+      done(options as unknown as StreamOptions)
+      return vi.fn()
+    })
+    await act(async () => {
+      await second.result.current.retryFirstTurn()
+    })
+    const retried = streamMock.mock.calls.at(-1)?.[0] as unknown as StreamOptions
+    expect(retried.request.first_turn_idempotency_key).toBe(key)
+  })
+
+  it('sends the persisted first-turn query before a follow-up when the first turn never started', async () => {
+    setup({ detail: detail({ firstTurnState: 'not_started', key: KEY }) })
+    saveNodeSession('proj_1', JOB, NODE, {
+      sessionId: SESSION,
+      firstTurnAttempted: true,
+      firstTurnKey: KEY,
+      firstTurnQuery: 'explain',
+    })
+    streamMock.mockImplementation((options) => {
+      done(options as unknown as StreamOptions)
+      return vi.fn()
+    })
+
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    await waitFor(() => expect(result.current.needsFirstTurnRetry).toBe(true))
+    // No automatic resend after the persisted attempt.
+    expect(streamMock).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await result.current.send('follow up')
+    })
+
+    expect(streamMock).toHaveBeenCalledTimes(2)
+    const first = streamMock.mock.calls[0][0] as unknown as StreamOptions
+    expect(first.request.query).toBe('explain')
+    expect(first.request.first_turn_idempotency_key).toBe(KEY)
+    const followUp = streamMock.mock.calls[1][0] as unknown as StreamOptions
+    expect(followUp.request.query).toBe('follow up')
+    expect(followUp.request.first_turn_idempotency_key).toBeUndefined()
+  })
+
+  it('recovers 409 first_turn_not_started with the same key, then retries the follow-up', async () => {
+    setup({
+      detail: detail({
+        messages: [userMessage('m1', 'explain'), assistantMessage('m2', 'answer')],
+        firstTurnState: 'accepted',
+        key: KEY,
+      }),
+    })
+    saveNodeSession('proj_1', JOB, NODE, {
+      sessionId: SESSION,
+      firstTurnAttempted: true,
+      firstTurnKey: KEY,
+      firstTurnQuery: 'explain',
+    })
+    let followUpCalls = 0
+    streamMock.mockImplementation((options) => {
+      const opts = options as unknown as StreamOptions
+      if (opts.request.first_turn_idempotency_key !== undefined) {
+        done(opts)
+      } else {
+        followUpCalls += 1
+        if (followUpCalls === 1) {
+          opts.onHttpError(409, {
+            detail: { code: 'first_turn_not_started', retryable: true },
+          })
+        } else {
+          done(opts)
+        }
+      }
+      return vi.fn()
+    })
+
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    let ok = false
+    await act(async () => {
+      ok = await result.current.send('follow up')
+    })
+
+    expect(ok).toBe(true)
+    expect(streamMock).toHaveBeenCalledTimes(3)
+    const recovery = streamMock.mock.calls[1][0] as unknown as StreamOptions
+    expect(recovery.request.first_turn_idempotency_key).toBe(KEY)
+    expect(recovery.request.query).toBe('explain')
+    const retry = streamMock.mock.calls[2][0] as unknown as StreamOptions
+    expect(retry.request.first_turn_idempotency_key).toBeUndefined()
+    expect(retry.request.query).toBe('follow up')
+    expect(result.current.needsFirstTurnRetry).toBe(false)
+  })
+
+  it('restores persisted history with citations and exact document versions', async () => {
+    setup({
+      detail: detail({
+        messages: [
+          userMessage('m1', 'question'),
+          assistantMessage('m2', 'answer', [
+            {
+              citation_id: 'c1',
+              claim: 'claim',
+              doc_id: 'doc_1',
+              doc_version: 'v3',
+              page_idx: 2,
+              confidence: 'high',
+            },
+          ]),
+        ],
+        firstTurnState: 'accepted',
+        key: KEY,
+      }),
+    })
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    expect(result.current.turns.map((turn) => turn.content)).toEqual(['question', 'answer'])
+    expect(result.current.turns[1].citations[0]).toMatchObject({
+      citation_id: 'c1',
+      doc_id: 'doc_1',
+      doc_version: 'v3',
+      page_idx: 2,
+    })
+  })
+
+  it('fails closed to invalid when the binding is gone', async () => {
+    createMock.mockRejectedValue({ response: { data: { detail: { code: 'mind_map_binding_not_found' } } } })
+    historyMock.mockResolvedValue(detail() as never)
+
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('invalid'))
+    expect(result.current.errorCode).toBe('mind_map_binding_not_found')
+    expect(result.current.canSend).toBe(false)
+  })
+
+  it('streams answer/thinking/citation deltas into the live turn', async () => {
+    setup({
+      detail: detail({
+        messages: [userMessage('m1', 'explain'), assistantMessage('m2', 'answer')],
+        firstTurnState: 'accepted',
+        key: KEY,
+      }),
+    })
+    streamMock.mockImplementation((options) => {
+      const opts = options as unknown as StreamOptions
+      opts.onEvent({ event_id: 1, type: 'thinking', delta: 'plan' })
+      opts.onEvent({ event_id: 2, type: 'answer', delta: 'hello' })
+      opts.onEvent({
+        event_id: 3,
+        type: 'citation',
+        citations: [{ citation_id: 'c1', claim: 'x', doc_id: 'doc_1', doc_version: 'v1', page_idx: 0, confidence: 'high' }],
+      })
+      opts.onEvent({ event_id: 4, type: 'done' })
+      return vi.fn()
+    })
+
+    const { result } = mount()
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    await act(async () => {
+      await result.current.send('follow')
+    })
+
+    await waitFor(() => {
+      const live = result.current.turns.at(-1)
+      expect(live?.thinking).toBe('plan')
+      expect(live?.content).toBe('hello')
+      expect(live?.citations).toHaveLength(1)
+      expect(live?.status).toBe('done')
+    })
+  })
+
+  it('keeps ids namespaced so two nodes never share localStorage state', () => {
+    expect(newNodeSessionId()).not.toBe(newNodeSessionId())
+    expect(window.localStorage.getItem(MIND_MAP_NODE_SESSION_STORAGE_KEY)).toBeNull()
+  })
+})

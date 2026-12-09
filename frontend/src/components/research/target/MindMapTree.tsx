@@ -8,6 +8,7 @@
  */
 
 import {
+  X,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -55,6 +56,10 @@ interface MindMapTreeProps {
   registerNode: (nodeId: string, element: HTMLButtonElement | null) => void
   selectedNode: ReturnType<typeof findMindMapNode>
   onOpenExactVersion: (request: TargetReaderOpenRequest) => void
+  /** #1482 PR4：节点会话面板（缺失 = PR2 只读详情行为不变）。 */
+  nodePane?: React.ReactNode
+  /** 窄屏全屏 sheet 的关闭入口；缺失时不渲染关闭按钮。 */
+  onCloseNode?: () => void
 }
 
 export function MindMapTree({
@@ -79,6 +84,8 @@ export function MindMapTree({
   registerNode,
   selectedNode,
   onOpenExactVersion,
+  nodePane,
+  onCloseNode,
 }: MindMapTreeProps) {
   const citations =
     selectedNode === null ? [] : mindMapNodeCitations(document, selectedNode)
@@ -276,11 +283,28 @@ export function MindMapTree({
 
       {selectedNode !== null ? (
         <aside
-          className="w-full shrink-0 overflow-y-auto border-t px-4 py-4 lg:w-80 lg:border-l lg:border-t-0"
+          className={
+            nodePane !== undefined
+              ? 'fixed inset-0 z-50 w-full overflow-y-auto bg-[var(--rdlens-surface)] px-4 py-4 lg:static lg:z-auto lg:w-80 lg:shrink-0 lg:border-l lg:border-t-0'
+              : 'w-full shrink-0 overflow-y-auto border-t px-4 py-4 lg:w-80 lg:border-l lg:border-t-0'
+          }
           style={{ borderColor: 'var(--rdlens-line)' }}
           aria-label={t('research.mindMapWorkspace.read.nodeDetail')}
           data-testid="rdlens-mind-map-node-detail"
         >
+          {nodePane !== undefined && isNarrow && onCloseNode !== undefined ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="mb-2 h-7 gap-1 px-2 text-xs"
+              onClick={onCloseNode}
+              data-testid="rdlens-mind-map-node-close"
+            >
+              <X aria-hidden="true" className="h-3.5 w-3.5" />
+              {t('common.close')}
+            </Button>
+          ) : null}
           <p className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--rdlens-ink-muted)' }}>
             {t('research.mindMapWorkspace.read.nodeDetail')}
           </p>
@@ -317,6 +341,7 @@ export function MindMapTree({
               ))}
             </ul>
           )}
+          {nodePane}
         </aside>
       ) : null}
     </div>

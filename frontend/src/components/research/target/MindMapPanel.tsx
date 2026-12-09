@@ -44,6 +44,7 @@ import { newIdempotencyKey } from '@/lib/research/api'
 import { extractResearchErrorCode } from '@/lib/research/errors'
 import { formatScopeLabel, useResearchScope } from '@/lib/research/scope'
 import { MindMapTree } from './MindMapTree'
+import { MindMapNodePane } from './MindMapNodePane'
 import type { TargetReaderOpenRequest } from './target-reader-state'
 
 interface MindMapPanelProps {
@@ -78,6 +79,7 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   const {
     mindMapRead,
     mindMapCreate,
+    mindMapNodeChat,
     canExecute,
     confirmedModelId,
     confirmedModelIsExternal,
@@ -890,6 +892,22 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
               }}
               selectedNode={selectedNode}
               onOpenExactVersion={onOpenExactVersion}
+              onCloseNode={() => setSelectedNodeId(null)}
+              nodePane={
+                mindMapNodeChat === true &&
+                document !== null &&
+                selectedNode !== null ? (
+                  <MindMapNodePane
+                    projectId={projectId}
+                    jobId={document.job_id}
+                    node={selectedNode}
+                    document={document}
+                    modelId={document.model?.model_id ?? null}
+                    enabled={!isAdminReadonly}
+                    onOpenExactVersion={onOpenExactVersion}
+                  />
+                ) : undefined
+              }
             />
           )}
         </section>

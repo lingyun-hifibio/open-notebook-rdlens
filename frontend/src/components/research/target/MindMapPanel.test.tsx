@@ -14,6 +14,7 @@ import { MindMapPanel } from './MindMapPanel'
 const state = vi.hoisted(() => ({
   mindMapRead: true,
   mindMapCreate: true,
+  mindMapNodeChat: false,
   canExecute: true,
   modelExternal: true,
   modelId: 'm1',
@@ -107,6 +108,12 @@ vi.mock('../ResearchJobsProvider', () => ({
   }),
 }))
 
+vi.mock('./MindMapNodePane', () => ({
+  MindMapNodePane: ({ jobId, node }: { jobId: string; node: { node_id: string } }) => (
+    <div data-testid="node-chat-pane-stub" data-job-id={jobId} data-node-id={node.node_id} />
+  ),
+}))
+
 vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/hooks/use-research-global-model')>()
   return {
@@ -114,6 +121,7 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
     useResearchGlobalModel: () => ({
     mindMapRead: state.mindMapRead,
     mindMapCreate: state.mindMapCreate,
+    mindMapNodeChat: state.mindMapNodeChat,
     canExecute: state.canExecute,
     confirmedModelId: state.canExecute ? state.modelId : null,
     confirmedModelIsExternal: state.modelExternal,
@@ -264,6 +272,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   state.mindMapRead = true
   state.mindMapCreate = true
+  state.mindMapNodeChat = false
   state.canExecute = true
   state.modelExternal = true
   state.modelId = 'm1'
@@ -510,6 +519,23 @@ describe('MindMapPanel creation', () => {
 })
 
 describe('MindMapPanel read', () => {
+  it('mounts the node chat pane only when the server capability is on', async () => {
+    state.jobs = [completedJob()]
+    state.document = document()
+    state.mindMapNodeChat = true
+    const { rerender } = render(
+      <MindMapPanel initialJobId="job_new" onOpenExactVersion={vi.fn()} />,
+    )
+    await screen.findByText('根节点标题')
+    fireEvent.click(screen.getAllByTestId('rdlens-mind-map-node')[0])
+    expect(screen.getByTestId('node-chat-pane-stub')).toHaveAttribute('data-job-id', 'job_new')
+
+    state.mindMapNodeChat = false
+    rerender(<MindMapPanel initialJobId="job_new" onOpenExactVersion={vi.fn()} />)
+    expect(screen.queryByTestId('node-chat-pane-stub')).toBeNull()
+    expect(screen.getByTestId('rdlens-mind-map-node-detail')).toBeInTheDocument()
+  })
+
   it('opens exact citation version and disables unavailable citations', async () => {
     state.jobs = [completedJob()]
     state.document = document()
