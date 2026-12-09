@@ -316,11 +316,11 @@ describe('#1502 P7 任务历史：阶段/执行事实/按需详情', () => {
     )
   })
 
-  it('未知阶段词保留原文（不映射成已知阶段）', () => {
+  it('未知阶段词保留原文并标注未知（不映射成已知阶段）', () => {
     renderTasks({ job: { ...baseJob, stage: 'mystery_stage' } as never })
     const stage = screen.getByTestId('rdlens-target-task-stage')
     expect(stage.textContent).toContain('mystery_stage')
-    expect(stage.textContent).not.toContain('stageNotRecorded')
+    expect(stage.textContent).toContain('research.target.rightPane.stageNotRecorded')
   })
 
   it('执行事实缺段 → 未知（未记录），绝不显示「未发送」', () => {

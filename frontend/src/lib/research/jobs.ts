@@ -158,6 +158,9 @@ export function resolveJobExecution(job: JobExecutionFacts): ExecutionView {
   const view = resolveExecutionView(
     parsed !== null && parsed.contract === CONTEXT_EXECUTION_CONTRACT ? parsed : null,
   )
+  // 阶段键回退仅保留给后续 P8 API 消费；P7 UI 的阶段文案统一走
+  // `resolveJobStage`（`ResearchJobList.tsx:jobStageText`），避免同一事实
+  // 出现两套渲染口径。当前无 UI 读取本函数的 `stageKey`。
   const fallbackStage = resolveJobStage(job.stage)
   if (view.stageKey !== null || !fallbackStage.recorded) return view
   return { ...view, stageKey: fallbackStage.raw }

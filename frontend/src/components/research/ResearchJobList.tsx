@@ -26,6 +26,23 @@ import { ResearchLongReportView } from './ResearchLongReportView'
 import type { ResearchCitationDisplayItem, ResearchJob } from '@/lib/research/types'
 
 /**
+ * #1502 P7 复审 L1：阶段可见文案的唯一渲染口径。
+ *
+ * - 未记录（`recorded=false`）→「未知（未记录）」；
+ * - 已记录但不属已知词表（`known=false`）→ 保留 raw 原文并追加
+ *   「未知」后缀，明确标注该值无法识别，绝不映射成已知阶段。
+ */
+export function jobStageText(
+  stage: { readonly raw: string | null; readonly recorded: boolean; readonly known: boolean },
+  t: (key: string) => string,
+): string {
+  const notRecorded = t('research.target.rightPane.stageNotRecorded')
+  if (!stage.recorded) return notRecorded
+  const raw = stage.raw ?? ''
+  return stage.known ? raw : `${raw} · ${notRecorded}`
+}
+
+/**
  * #1502 P7：执行事实徽标（任务历史/任务卡共用）。
  *
  * 与 `ResearchChatPanel` 的会话流徽标同一套诚实规则（P6 语义）：
@@ -140,9 +157,7 @@ export function ResearchJobDetailFacts({
   const { t } = useTranslation()
   const detailed = detail?.job ?? job
   const stage = resolveJobStage(detailed.stage)
-  const stageText = stage.recorded
-    ? (stage.raw ?? detailed.stage ?? '')
-    : t('research.target.rightPane.stageNotRecorded')
+  const stageText = jobStageText(stage, t)
   return (
     <dl className="mt-1 space-y-0.5" data-testid="job-details-body">
       <div className="flex gap-1">
@@ -369,9 +384,7 @@ export function ResearchJobCard({
         data-stage-known={stage.known}
       >
         {t('research.jobsStage')}:{' '}
-        {stage.recorded
-          ? stage.raw
-          : t('research.target.rightPane.stageNotRecorded')}
+        {jobStageText(stage, t)}
       </p>
       <ExecutionFacts
         execution={job.context_execution}

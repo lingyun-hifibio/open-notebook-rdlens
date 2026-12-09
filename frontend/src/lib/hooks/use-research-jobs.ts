@@ -406,10 +406,15 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
     opts?: { bypassTerminalLock?: boolean },
   ): Promise<ResearchJob | null> => {
     if (removedIdsRef.current.has(jobId)) return null
+    // #1502 P7 复审 M2：授权拒绝后不得再回源，也不得让迟到成功响应复活
+    // 受限段（401/403 已由 ensureJobDetails 落 denied；这里同时挡住入口与
+    // 在途响应两条旁路）。
+    if (deniedIdsRef.current.has(jobId)) return null
     const pid = projectId
     try {
       const job = await getJob(pid, jobId)
       if (projectIdRef.current !== pid) return job
+      if (deniedIdsRef.current.has(jobId)) return null
       mergeJob(job, opts?.bypassTerminalLock ? { bypassTerminalLock: true } : undefined)
       return job
     } catch (err) {
@@ -594,7 +599,7 @@ export function useResearchJobs({ projectId }: { projectId: string }): UseResear
       if (removedIdsRef.current.has(jobId)) return false
       if (deniedIdsRef.current.has(jobId)) return false
       if (detailInFlightRef.current.has(jobId)) return false
-      // 已落地详情只在非终态 Job 上因状态推进而重取；终态详情一次
+      // 详情一期一次：ready 后短路，不再因轮询/状态推进重复回源
       if (detailStatusRef.current.get(jobId) === 'ready') return false
       return true
     })

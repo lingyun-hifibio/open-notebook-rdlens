@@ -20,7 +20,7 @@ import {
 } from '../ResearchSessionSwitcher'
 import { translateOrFallback } from '@/lib/locales/translate-or-fallback'
 import { TargetOutcomesPane } from './TargetOutcomesPane'
-import { ExecutionFacts, ResearchJobDetailFacts } from '../ResearchJobList'
+import { ExecutionFacts, ResearchJobDetailFacts, jobStageText } from '../ResearchJobList'
 import {
   TARGET_RIGHT_PANE_TITLE_KEYS,
   type TargetCitationPreview,
@@ -700,9 +700,7 @@ function TaskHistory({
               job.status,
             )
             const stage = resolveJobStage(job.stage)
-            const stageText = stage.recorded
-              ? (stage.raw ?? job.stage ?? '')
-              : t('research.target.rightPane.stageNotRecorded')
+            const stageText = jobStageText(stage, t)
             const detail = jobDetails?.[job.job_id]
             const detailOpen = expanded.has(job.job_id)
             const detailView = detail?.job ?? job
