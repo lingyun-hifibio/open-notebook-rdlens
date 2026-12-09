@@ -41,8 +41,14 @@ export interface ResearchNoteD2 extends ResearchNote {
 // Issue #1047 PR5（D2-B3）：片段入文档与引用往返
 // ---------------------------------------------------------------------------
 
-/** 统一来源描述的四类来源（方案 §5）。 */
+/** 统一来源描述的四类引用来源（方案 §5）。 */
 export type NoteCitationSourceKind = 'source' | 'chat_message' | 'note' | 'legacy_insight'
+
+/** #1501 P11：分段写作候选的摘入来源（只进入片段来源，不进入引用绑定/出处）。 */
+export type NoteWritingCandidateSourceKind = 'writing_candidate'
+
+/** 片段来源（`FRAGMENT_SOURCE_KINDS`）：四类引用来源 + 写作候选。 */
+export type NoteFragmentSourceKind = NoteCitationSourceKind | NoteWritingCandidateSourceKind
 
 /** locator 标量袋（冻结契约：值为 JSON 标量；键语义由 B3 约定）。 */
 export type NoteLocatorScalar = string | number | boolean | null
@@ -85,7 +91,7 @@ export type NoteFragmentTargetDescriptor =
 
 /** 片段来源描述（wire；不提交可信全文）。 */
 export interface NoteFragmentSourceDescriptor {
-  source_kind: NoteCitationSourceKind
+  source_kind: NoteFragmentSourceKind
   source_id: string
   source_version: string | null
   expected_content_hash: string | null
