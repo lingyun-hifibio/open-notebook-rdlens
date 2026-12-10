@@ -11,6 +11,9 @@ const baseURL = `http://localhost:${PORT}`
  */
 export default defineConfig({
   testDir: './e2e',
+  // 真实后端冒烟（e2e/real-backend/）需要独立 env/webServer，见
+  // playwright.real-backend.config.ts；不要被本 mock 配置误跑。
+  testIgnore: '**/real-backend/**',
   outputDir: './e2e/.artifacts',
   fullyParallel: false,
   workers: 1,
