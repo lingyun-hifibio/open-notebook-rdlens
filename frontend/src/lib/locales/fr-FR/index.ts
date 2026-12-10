@@ -1485,6 +1485,12 @@ export const frFR = {
       runningCount: "en cours : {{count}}",
       oldRecordReason: "Impossible à confirmer (l'ancien enregistrement n'a pas consigné de raison)",
       unrecordedHint: "Non enregistré — l'état de cette cible ne peut pas être confirmé",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "Code de raison",
     },
     sourceChat: {

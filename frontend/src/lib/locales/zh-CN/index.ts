@@ -1485,6 +1485,12 @@ export const zhCN = {
       runningCount: "处理中:{{count}}",
       oldRecordReason: "无法确认（旧记录未记录原因）",
       unrecordedHint: "未记录——无法确认该篇状态",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "已查无相关证据",
+        notJudged: "未判定/未知",
+        reasonTooltip: "原因：{{reason}}",
+      },
       failureCode: "原因码",
     },
     sourceChat: {

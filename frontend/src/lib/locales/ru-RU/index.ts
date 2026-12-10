@@ -1485,6 +1485,12 @@ export const ruRU = {
       runningCount: "выполняется: {{count}}",
       oldRecordReason: "Подтвердить нельзя (старая запись не зафиксировала причину)",
       unrecordedHint: "Не зафиксировано — состояние этой цели подтвердить нельзя",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "Код причины",
     },
     sourceChat: {

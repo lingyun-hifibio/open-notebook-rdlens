@@ -20,6 +20,7 @@ import {
 import { ResearchCitationList } from './ResearchCitationList'
 import {
   coverageReasonKey,
+  coverageRelevanceVerdict,
   coverageStateKey,
   coverageUnitRows,
   coverageVerificationStatus,
@@ -240,6 +241,21 @@ export function CoverageJobDetails({
                 stateKey !== null
                   ? t(stateKey)
                   : t('research.coverage.stateUnknown', { state: displayState })
+              // P10b：相关性三态互斥；not_judged 只表达「未判定/未知」，
+              // 不降级为未处理，也不冒充「已查无相关证据」。
+              const relevance = coverageRelevanceVerdict(row)
+              const relevanceText =
+                relevance === 'no_relevant_evidence'
+                  ? t('research.coverage.relevance.noRelevantEvidence')
+                  : relevance === 'not_judged'
+                    ? t('research.coverage.relevance.notJudged')
+                    : null
+              const relevanceTitle =
+                relevance === 'no_relevant_evidence' && row.relevanceReason
+                  ? t('research.coverage.relevance.reasonTooltip', {
+                      reason: row.relevanceReason,
+                    })
+                  : undefined
               // 旧记录没有原因：整句显示「无法确认」，不包进「分析未形成：」
               // 造成「无法确认」看起来像后端给出的原因。
               const reasonText = !row.reasonRecorded
@@ -262,9 +278,18 @@ export function CoverageJobDetails({
                 <Badge variant={displayState === 'failed' ? 'destructive' : displayState === 'running' ? 'secondary' : 'outline'}>
                   {stateText}
                 </Badge>
-                {displayState === 'analyzed' && (
+                {displayState === 'analyzed' && relevance !== 'no_relevant_evidence' && (
                   <span className="shrink-0" data-testid={`coverage-target-evidence-${row.documentId}`}>
                     {unitEvidenceText(t, row)}
+                  </span>
+                )}
+                {relevanceText !== null && (
+                  <span
+                    className="shrink-0"
+                    data-testid={`coverage-target-relevance-${row.documentId}`}
+                    title={relevanceTitle}
+                  >
+                    {relevanceText}
                   </span>
                 )}
                 {reasonText !== null && (

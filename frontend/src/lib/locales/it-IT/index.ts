@@ -1485,6 +1485,12 @@ export const itIT = {
       runningCount: "in corso: {{count}}",
       oldRecordReason: "Impossibile confermare (il record precedente non ha registrato un motivo)",
       unrecordedHint: "Non registrato — lo stato di questo target non può essere confermato",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "Codice motivo",
     },
     sourceChat: {

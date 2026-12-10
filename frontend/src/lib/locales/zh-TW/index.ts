@@ -1485,6 +1485,12 @@ export const zhTW = {
       runningCount: "處理中:{{count}}",
       oldRecordReason: "無法確認（舊記錄未記錄原因）",
       unrecordedHint: "未記錄——無法確認該篇狀態",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "原因碼",
     },
     sourceChat: {

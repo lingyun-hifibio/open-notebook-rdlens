@@ -9,6 +9,7 @@
 
 import type {
   ResearchCoverageJobView,
+  ResearchCoverageRelevanceVerdict,
   ResearchCoverageTargetCoverage,
   ResearchCoverageTargetProgress,
   ResearchJob,
@@ -102,7 +103,8 @@ function coverageTargetCountsFromUnits(
     running: 0,
   }
   for (const unit of units) {
-    if (unit.state === 'analyzed') progress.analyzed += 1
+    // P10b：no_relevant_evidence 是 analyzed 的派生展示态，仍计入 analyzed
+    if (unit.state === 'analyzed' || unit.state === 'no_relevant_evidence') progress.analyzed += 1
     else if (unit.state === 'failed') progress.failed += 1
     else if (unit.state === 'running') progress.running += 1
     else progress.not_processed += 1
@@ -126,7 +128,13 @@ export function coverageVerificationStatus(
 
 // ── P8：逐篇目标事实行（§7.10 P8） ──
 
-export type CoverageUnitState = 'analyzed' | 'failed' | 'not_processed' | 'running' | 'unrecorded'
+export type CoverageUnitState =
+  | 'analyzed'
+  | 'failed'
+  | 'not_processed'
+  | 'running'
+  | 'no_relevant_evidence'
+  | 'unrecorded'
 
 /** 行来源：target_units（P5）→ target_results（旧记录）→ manifest（兜底） */
 export type CoverageUnitSource = 'target_units' | 'target_results' | 'manifest'
@@ -154,6 +162,9 @@ export interface CoverageUnitRow {
   evidenceState: 'citable' | 'no_citable_evidence' | 'unknown'
   chunkCount: number | null
   tokenEstimate: number | null
+  /** P10b：逐篇相关性三态；旧 target_results/manifest 行无此事实 → null */
+  relevanceVerdict: ResearchCoverageRelevanceVerdict | null
+  relevanceReason: string | null
 }
 
 const KNOWN_UNIT_STATES: ReadonlySet<string> = new Set([
@@ -161,6 +172,7 @@ const KNOWN_UNIT_STATES: ReadonlySet<string> = new Set([
   'failed',
   'not_processed',
   'running',
+  'no_relevant_evidence',
 ])
 
 function normalizeUnitState(raw: string): CoverageUnitState {
@@ -195,6 +207,8 @@ function coverageUnitRowsFromUnits(
     evidenceState: unit.evidence_state,
     chunkCount: unit.chunk_count,
     tokenEstimate: unit.token_estimate,
+    relevanceVerdict: unit.relevance_verdict ?? null,
+    relevanceReason: unit.relevance_reason ?? null,
   }))
 }
 
@@ -226,6 +240,9 @@ function coverageUnitRowsFromResults(
     evidenceState: 'unknown' as const,
     chunkCount: null,
     tokenEstimate: null,
+    // 旧 target_results 没有相关性事实：null = 不适用，不是 not_judged
+    relevanceVerdict: null,
+    relevanceReason: null,
   }))
 }
 
@@ -254,6 +271,8 @@ function coverageUnitRowsFromManifest(
     evidenceState: 'unknown' as const,
     chunkCount: null,
     tokenEstimate: null,
+    relevanceVerdict: null,
+    relevanceReason: null,
   }))
 }
 
@@ -271,7 +290,10 @@ export function coverageUnitRows(
 
 /** 逐篇状态 → target 汇总状态（供无 target_progress/target_coverage 时推导） */
 export function coverageTargetStatusFromUnits(units: { state: string }[]): CoverageTargetCounts['status'] {
-  const analyzed = units.filter((unit) => unit.state === 'analyzed').length
+  // P10b：no_relevant_evidence 仍属于「已分析」（后端 target_progress 同口径）
+  const analyzed = units.filter(
+    (unit) => unit.state === 'analyzed' || unit.state === 'no_relevant_evidence',
+  ).length
   if (units.some((unit) => unit.state === 'running' || unit.state === 'not_processed')) return 'partial'
   if (units.length > 0 && analyzed === units.length) return 'complete'
   if (analyzed === 0) return 'failed'
@@ -282,6 +304,8 @@ export function coverageTargetStatusFromUnits(units: { state: string }[]): Cover
 export function coverageStateKey(state: string): string | null {
   switch (state) {
     case 'analyzed':
+    // P10b：派生展示态仍是「已分析」；相关性由 relevance 标签单独表达
+    case 'no_relevant_evidence':
       return 'research.coverage.unitState.analyzed'
     case 'failed':
       return 'research.coverage.unitState.failed'
@@ -294,6 +318,28 @@ export function coverageStateKey(state: string): string | null {
     default:
       return null
   }
+}
+
+/**
+ * P10b：逐篇相关性三态（互斥）。
+ *
+ * - 仅 `target_units` 且状态为 analyzed/no_relevant_evidence 的行有相关性语义；
+ * - `not_judged` 只表示「未判定/未知」，**不得**被渲染成未处理或无相关证据；
+ * - 旧 target_results/manifest 行没有该事实 → null（不渲染相关性标签）。
+ */
+export function coverageRelevanceVerdict(
+  row: CoverageUnitRow,
+): ResearchCoverageRelevanceVerdict | null {
+  if (row.source !== 'target_units') return null
+  if (row.state !== 'analyzed' && row.state !== 'no_relevant_evidence') return null
+  const verdict = row.relevanceVerdict
+  if (verdict === 'relevant' || verdict === 'no_relevant_evidence' || verdict === 'not_judged') {
+    return verdict
+  }
+  // state 已由后端派生为 no_relevant_evidence 时，即便旧字段缺失也不猜成
+  // not_judged（派生状态本身就是通过校验的 no-evidence 结论）。
+  if (row.state === 'no_relevant_evidence') return 'no_relevant_evidence'
+  return null
 }
 
 /**

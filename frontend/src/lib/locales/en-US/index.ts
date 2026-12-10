@@ -1866,6 +1866,12 @@ export const enUS = {
       runningCount: "running: {{count}}",
       oldRecordReason: "Cannot confirm (the legacy record did not record a reason)",
       unrecordedHint: "Not recorded — this target's state cannot be confirmed",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "Reason code",
     },
     loading: "Loading research workspace…",

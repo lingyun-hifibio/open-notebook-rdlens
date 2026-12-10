@@ -1485,6 +1485,12 @@ export const plPL = {
       runningCount: "w toku: {{count}}",
       oldRecordReason: "Nie można potwierdzić (stary zapis nie zarejestrował powodu)",
       unrecordedHint: "Niezarejestrowane — nie można potwierdzić stanu tego celu",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "Kod powodu",
     },
     sourceChat: {

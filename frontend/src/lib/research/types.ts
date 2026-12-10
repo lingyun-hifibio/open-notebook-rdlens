@@ -668,17 +668,29 @@ export interface ResearchCoverageTargetCoverage {
 }
 
 /**
+ * P10b（#1502）additive：逐篇相关性三态。
+ *
+ * v9 记录才写入；v8/旧记录读面为 `not_judged`（后端不回填、不猜）。
+ */
+export type ResearchCoverageRelevanceVerdict =
+  | 'relevant'
+  | 'no_relevant_evidence'
+  | 'not_judged'
+
+/**
  * P5（#1609）additive：逐篇目标事实行（GET /jobs/{id} coverage.target_units）。
  *
  * 后端按提交 manifest 的 ordinal 全量产出，前端不重排、不合并不去重；
  * `state` 是终态事实，`failure_reason` 是稳定原因词表（未知值按原文显示）。
+ * P10b（#1502）：v9 起 `state` 可派生为 `no_relevant_evidence`（仍计入
+ * analyzed），并携带逐篇 `relevance_verdict`/`relevance_reason`。
  */
 export interface ResearchCoverageTargetUnit {
   ordinal: number
   source_id: string
   document_id: string
   document_revision: string
-  state: 'analyzed' | 'failed' | 'not_processed' | 'running'
+  state: 'analyzed' | 'failed' | 'not_processed' | 'running' | 'no_relevant_evidence'
   failure_code: string | null
   failure_reason: string | null
   failure_detail: Record<string, number> | null
@@ -686,6 +698,10 @@ export interface ResearchCoverageTargetUnit {
   evidence_state: 'citable' | 'no_citable_evidence' | 'unknown'
   chunk_count: number | null
   token_estimate: number | null
+  /** P10b additive：逐篇相关性判定；旧 v8/缺失 → `not_judged`（不猜） */
+  relevance_verdict?: ResearchCoverageRelevanceVerdict
+  /** P10b additive：`no_relevant_evidence` 时的可读原因；其余为 null */
+  relevance_reason?: string | null
 }
 
 /** P5（#1609）additive：逐篇进度计数（含未处理/处理中，与 target_coverage 并存） */
