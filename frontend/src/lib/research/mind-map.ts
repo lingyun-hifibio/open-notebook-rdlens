@@ -391,11 +391,19 @@ export function parseMindMapDocument(raw: unknown): ResearchMindMapDocument | nu
   if (!ids.has(rootNodeId)) return null
   const coverage = parseCoverage(raw.coverage)
   if (coverage === null) return null
+  const model = isRecord(raw.model)
+    ? {
+        model_id: stringField(raw.model.model_id) ?? null,
+        provider_id: stringField(raw.model.provider_id) ?? null,
+        execution_revision: numberField(raw.model.execution_revision) ?? null,
+      }
+    : undefined
   return {
     schema_version: typeof raw.schema_version === 'string' ? raw.schema_version : undefined,
     job_id: jobId,
     generation_id: stringField(raw.generation_id) ?? undefined,
     project_id: stringField(raw.project_id) ?? undefined,
+    ...(model !== undefined ? { model } : {}),
     response_language: typeof raw.response_language === 'string' ? raw.response_language : null,
     focus: typeof raw.focus === 'string' ? raw.focus : null,
     status,

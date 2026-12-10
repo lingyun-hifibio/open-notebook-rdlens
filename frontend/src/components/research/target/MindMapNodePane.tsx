@@ -91,7 +91,7 @@ export function MindMapNodePane({
   const focusComposer = () => {
     const input = rootRef.current?.querySelector<HTMLInputElement>('[data-testid="chat-input"]')
     input?.focus()
-    input?.scrollIntoView?.({ block: 'nearest' })
+    input?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }
 
   const onCitationJump = (citation: ResearchCitationDisplayItem) => {
@@ -118,9 +118,15 @@ export function MindMapNodePane({
   const loadFailed = session.status === 'error'
   const readOnly = !enabled
 
+  // 宿主每次渲染都会传入新的内联回调；只跟随 isStreaming 变化上报，
+  // 否则 setStreaming 触发宿主重渲染会再次调用 effect，形成更新死循环。
+  const onStreamingChangeRef = useRef(onStreamingChange)
   useEffect(() => {
-    onStreamingChange?.(session.isStreaming)
-  }, [onStreamingChange, session.isStreaming])
+    onStreamingChangeRef.current = onStreamingChange
+  }, [onStreamingChange])
+  useEffect(() => {
+    onStreamingChangeRef.current?.(session.isStreaming)
+  }, [session.isStreaming])
 
   useEffect(
     () => () => {
