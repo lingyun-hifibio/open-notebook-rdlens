@@ -6,8 +6,12 @@
 1. postMessage 握手（`research-v0` ready/token）后嵌入式 shell 启动；
 2. 真实 `GET /v1/research/.../mind-maps` 历史列表；
 3. 真实 `GET /v1/research/.../mind-maps/{job_id}` 节点树；
-4. 真实节点会话 `POST /v1/research/.../chat/sessions` +
-   `GET /v1/research/.../chat/sessions/{session_id}`，并打开节点会话面板。
+4. 真实节点会话 `POST /v1/research/.../chat/sessions`、本次运行首轮
+   `POST /v1/research/.../chat`（202 受理），并 `GET .../chat/sessions/{session_id}`
+   回读 `first_turn_state=accepted`，最后打开节点会话面板。
+
+每次运行默认生成新的节点会话 id（`RD_E2E_SESSION_ID` 可覆盖），因此断言的是
+**本次**首轮提交，不会复用上一条已 accepted 的旧会话。
 
 ## 反 mock 契约
 
@@ -29,15 +33,18 @@ mock，也不改写任何 `/v1/research` 数据。
 | 前端依赖 | `cd frontend && npm ci`（首次）|
 | inotify | `fs.inotify.max_user_watches` 有余量；不足时 `next dev` 会 ENOSPC，见「排障」|
 
-后端不要求 GPU：节点会话第一条消息会真实创建 generation，但在无模型凭据的
-环境里该 generation 会以 `credential_unreadable` 失败。这是**后端真实返回**，
-测试只断言会话创建/历史读取/面板打开，不断言模型输出：自动首条 generation
-会在凭据校验处失败，不会真正进入 GPU 推理。
+后端不要求 GPU：节点会话第一条消息会真实提交并受理（`POST .../chat` 返回 202），
+随后 generation 在无模型凭据环境里会以 `credential_unreadable` 失败。这是
+**后端真实返回**。测试断言会话创建 / 历史读取 / 节点树 / 面板打开 / 本次
+`POST .../chat` 202 受理 / 会话 `first_turn_state=accepted`，**不断言模型 answer，
+也不要求 generation 成功**，不会进入 GPU 推理。
 
 ### 宿主 JWT
 
-测试用与 `dev_docs/validation/issue1106/l2/mint-token.py` 相同的方式拿宿主 JWT，
+测试用 `node:crypto` 按后端 `create_jwt` 的同一 claims（`sub/username/email/role/
+iat/nbf/exp`，HS256）在测试内现签宿主 JWT（也接受外部注入的现成 token），
 再调用真实 `POST /v1/research/projects/{project_id}/bootstrap` 换 research token。
+不依赖任何额外 mint 脚本。
 三种提供方式（优先级从高到低）：
 
 ```bash
@@ -77,7 +84,7 @@ done
 | `RD_E2E_PROJECT_ID` | 见 spec | 固定测试项目 |
 | `RD_E2E_JOB_ID` | 见 spec | 已完成的 mind map job |
 | `RD_E2E_NODE_ID` / `RD_E2E_NODE_TITLE` | `n002` / `Trial design and population` | 断言用节点 |
-| `RD_E2E_SESSION_ID` | `sess_pw_real_n002_v1` | 固定节点会话 id（幂等复用）|
+| `RD_E2E_SESSION_ID` | 每次运行随机 `sess_pw_real_n002_<12hex>` | 可覆盖；默认不复用旧会话 |
 | `RD_E2E_AUTH_TOKEN` / `_FILE` / `_JWT_SECRET` | — | 宿主 JWT 三选一 |
 | `PLAYWRIGHT_CHROMIUM_PATH` | — | 自定义 Chromium 可执行文件 |
 
@@ -88,16 +95,22 @@ done
 ```
 frontend/e2e/.artifacts/real-backend/evidence/
 ├── research-http.json        # 浏览器侧每个 /v1/research 请求/响应 + x-request-id
+├── first-turn.json           # 本次首轮 202 受理回执 + 会话 first_turn_state
 ├── mind-map-real-backend.png # 节点树 + 节点详情 + 节点会话面板截图
 └── browser-console.log       # 浏览器 error/warning/pageerror
 ```
 
-`research-http.json` 中应至少出现（均为 `200`，且带 `req_...`）：
+`research-http.json` 中应至少出现（全部带后端 `req_...`）：
 
 - `GET .../mind-maps?limit=20`
 - `GET .../mind-maps/{job_id}`
 - `POST .../chat/sessions`
 - `GET .../chat/sessions/{session_id}?limit=50&order=desc`
+- `POST .../chat` 至少一次 `202`（本次首轮受理；随后的 attach 可能因 generation
+  已终止返回其他状态）
+
+`first-turn.json` 记录同一 session 的 `generation_id`、POST 的 `x-request-id`，
+以及测试从 `/research` iframe 内回读的 `firstTurnState=accepted`。
 
 ## 排障
 
@@ -112,6 +125,7 @@ frontend/e2e/.artifacts/real-backend/evidence/
 
 ## 范围
 
-- 不启动 worker、不生成新 mind map、不等待模型完成；节点会话自动首条 generation
-  只做真实失败路径（`credential_unreadable`），不进入 GPU 推理。
+- 不启动 worker、不生成新 mind map、不等待模型完成；节点会话真实提交首轮并
+  断言受理（202 + `first_turn_state=accepted`），generation 可在
+  `credential_unreadable` 失败，不进入 GPU 推理。
 - 不覆盖 SSE 增量、引用点击、导出等交互；那些属于后续真实链路回归。

@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -13,9 +13,13 @@ import { expect, test, type APIRequestContext, type Page, type TestInfo } from '
  * `/__e2e_host`（真实 RDLens 里由宿主应用提供同一个 postMessage 握手）。
  *
  * 登录：真实后端要求 Open Notebook 身份 JWT。测试不复刻登录表单，而是用
- * 与 `dev_docs/validation/issue1106/l2/mint-token.py` 相同的现签方式拿宿主
- * JWT，再调真实 `POST /v1/research/projects/{id}/bootstrap` 换 5 分钟
- * research token（token 只进内存，不落 localStorage）。
+ * `node:crypto` 按后端 `create_jwt` 的同一 claims 现签宿主 JWT（也接受外部
+ * 注入），再调真实 `POST /v1/research/projects/{id}/bootstrap` 换 research
+ * token（token 只进内存，不落 localStorage）。
+ *
+ * 每次运行默认生成新的节点会话 id（`RD_E2E_SESSION_ID` 可覆盖）。这样本次
+ * 打开节点时必须真实触发首轮 `POST .../chat`，并能在后端读到
+ * `first_turn_state=accepted`；不会复用上一条已 accepted 的旧会话。
  *
  * 需要 env（二选一）：
  * - RD_E2E_AUTH_TOKEN / RD_E2E_AUTH_TOKEN_FILE：现成的宿主 JWT；
@@ -29,7 +33,9 @@ const JOB_ID = process.env.RD_E2E_JOB_ID ?? 'job_97ad9efa01514a2b8b3e3401c0c14d2
 const NODE_ID = process.env.RD_E2E_NODE_ID ?? 'n002'
 const NODE_TITLE = process.env.RD_E2E_NODE_TITLE ?? 'Trial design and population'
 const PROJECT_NAME = process.env.RD_E2E_PROJECT_NAME ?? 'Issue 144 R2 Real Papers'
-const SESSION_ID = process.env.RD_E2E_SESSION_ID ?? 'sess_pw_real_n002_v1'
+const SESSION_ID =
+  process.env.RD_E2E_SESSION_ID?.trim() ||
+  `sess_pw_real_n002_${randomUUID().replace(/-/g, '').slice(0, 12)}`
 
 const HOST_PATH = '/__e2e_host'
 /** 通过用例也落盘的证据目录（e2e/.artifacts 已 gitignore）。 */
@@ -155,6 +161,11 @@ function pathOf(url: string): string {
   }
 }
 
+/** 节点会话首轮提交（202 受理）与 attach 都 POST 到同一路径。 */
+function isNodeChatSubmit(url: string): boolean {
+  return pathOf(url) === `/v1/research/projects/${PROJECT_ID}/chat`
+}
+
 /**
  * 监听页面（含 iframe）的真实 `/v1/research/**` 请求 / 响应，收尾时落盘为证据。
  */
@@ -219,9 +230,9 @@ async function bootstrapResearchToken(
 }
 
 /**
- * 用真实 `POST /chat/sessions` 预建固定 session id，并把应用自己的 localStorage
- * 绑定键种进去，使多次运行复用同一真实会话（避免每跑一次就多一条绑定行）。
- * 这是应用持久化契约，不是 API mock。
+ * 用真实 `POST /chat/sessions` 预建**本次运行独有的** session id，再把应用
+ * 自己的 localStorage 绑定键种进去。浏览器打开节点时会再次幂等 create，并在
+ * 首轮 `not_started` 时自动提交。这是应用持久化契约，不是 API mock。
  */
 async function prepareNodeSession(
   request: APIRequestContext,
@@ -322,6 +333,13 @@ test('真实后端：思维导图历史、节点树与节点会话面板', async
     await expect(nodeButton).toContainText(NODE_TITLE)
     await expect(frame.locator('[data-mind-map-node="n001"]')).toContainText('Topic overview')
 
+    // 首轮自动提交发生在节点会话面板挂载后；先挂等待，确保不会错过 202。
+    const firstTurnResponsePromise = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' && isNodeChatSubmit(response.url()),
+      { timeout: 120_000 },
+    )
+    void firstTurnResponsePromise.catch(() => {})
     await nodeButton.click()
 
     // 节点详情面板 + 真实节点会话面板（create + 历史读取均走真实后端）。
@@ -335,7 +353,82 @@ test('真实后端：思维导图历史、节点树与节点会话面板', async
       timeout: 90_000,
     })
 
-    // 证据：真实后端响应必须覆盖列表 / 文档 / 会话创建 / 历史读取。
+    // P0：必须是本次运行触发的真实首轮 POST /chat（202 受理），不是旧会话历史。
+    const firstTurnResponse = await firstTurnResponsePromise
+    expect(
+      [200, 202],
+      `首轮 POST /chat 状态异常: ${firstTurnResponse.status()} ${firstTurnResponse.url()}`,
+    ).toContain(firstTurnResponse.status())
+    const firstTurnReceipt = (await firstTurnResponse.json()) as {
+      generation_id?: string
+      job_id?: string
+    }
+    expect(firstTurnReceipt.generation_id, '首轮受理缺少 generation_id').toMatch(
+      /^(?:gen|s)_[A-Za-z0-9._:-]+$/,
+    )
+
+    // 受理后从真实后端读取本次 session：first_turn_state 必须为 accepted。
+    // 从 /research iframe 内 fetch（其文档地址空间是 loopback）；从被
+    // Playwright fulfill 的顶层宿主页 fetch 会被 Chromium PNA 拦成 ERR_FAILED。
+    const researchFrame = page
+      .frames()
+      .find((candidate) => pathOf(candidate.url()) === '/research')
+    if (researchFrame === undefined) throw new Error('找不到 /research iframe')
+    const detailUrl =
+      `${BACKEND_URL}/v1/research/projects/${PROJECT_ID}/chat/sessions/`
+      + `${encodeURIComponent(SESSION_ID)}?limit=50&order=desc`
+    const readSession = () =>
+      researchFrame.evaluate(
+        async ({ url, token }) => {
+          const response = await fetch(url, {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'X-Research-Session-Contract': 'research-session-v1',
+              'X-Research-Mind-Map': 'v1',
+            },
+          })
+          const body = (await response.json()) as {
+            first_turn_state?: string
+            messages?: unknown[]
+          }
+          return {
+            status: response.status,
+            firstTurnState: body.first_turn_state ?? null,
+            messageCount: Array.isArray(body.messages) ? body.messages.length : null,
+          }
+        },
+        { url: detailUrl, token: bootstrap.token },
+      )
+    await expect
+      .poll(async () => (await readSession()).firstTurnState, {
+        timeout: 60_000,
+        message: '本次首轮未被后端受理：first_turn_state 不是 accepted',
+      })
+      .toBe('accepted')
+    const sessionDetail = await readSession()
+    expect(sessionDetail.status).toBe(200)
+
+    const firstTurnPayload = JSON.stringify(
+      {
+        session_id: SESSION_ID,
+        post: {
+          status: firstTurnResponse.status(),
+          request_id: await firstTurnResponse.headerValue('x-request-id'),
+          generation_id: firstTurnReceipt.generation_id ?? null,
+        },
+        session: sessionDetail,
+      },
+      null,
+      2,
+    )
+    mkdirSync(evidenceDir(testInfo), { recursive: true })
+    writeFileSync(join(evidenceDir(testInfo), 'first-turn.json'), firstTurnPayload)
+    await testInfo.attach('first-turn.json', {
+      body: firstTurnPayload,
+      contentType: 'application/json',
+    })
+
+    // 证据：真实后端响应必须覆盖列表 / 文档 / 会话创建 / 历史读取 / 本次首轮提交。
     await expect
       .poll(
         () =>
@@ -346,6 +439,18 @@ test('真实后端：思维导图历史、节点树与节点会话面板', async
       )
       .toBeGreaterThan(0)
 
+    await expect
+      .poll(
+        () =>
+          http.records.filter(
+            (row) =>
+              row.phase === 'response'
+              && row.method === 'POST'
+              && isNodeChatSubmit(row.url),
+          ).length,
+        { timeout: 30_000, message: '证据里没有本次首轮 POST /chat 响应' },
+      )
+      .toBeGreaterThan(0)
     const responses = http.records.filter((row) => row.phase === 'response')
     const respondedPaths = responses.map((row) => `${row.status} ${pathOf(row.url)}`)
     expect(
@@ -367,6 +472,17 @@ test('真实后端：思维导图历史、节点树与节点会话面板', async
           pathOf(row.url).endsWith(`/chat/sessions/${SESSION_ID}`),
       ).length,
       `缺少真实节点会话历史响应: ${respondedPaths.join(' | ')}`,
+    ).toBeGreaterThan(0)
+    expect(
+      responses.filter(
+        (row) =>
+          row.method === 'POST'
+          && row.status !== undefined
+          && row.status >= 200
+          && row.status < 300
+          && pathOf(row.url) === `/v1/research/projects/${PROJECT_ID}/chat`,
+      ).length,
+      `缺少本次运行的首轮 POST /chat: ${respondedPaths.join(' | ')}`,
     ).toBeGreaterThan(0)
 
     const screenshot = await page.screenshot({ fullPage: true })
