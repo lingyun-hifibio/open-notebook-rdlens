@@ -1485,6 +1485,12 @@ export const jaJP = {
       runningCount: "処理中:{{count}}",
       oldRecordReason: "確認できません（旧記録に理由が記録されていません）",
       unrecordedHint: "未記録 — この対象の状態は確認できません",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "理由コード",
     },
     sourceChat: {

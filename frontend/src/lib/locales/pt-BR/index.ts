@@ -1485,6 +1485,12 @@ export const ptBR = {
       runningCount: "em execução: {{count}}",
       oldRecordReason: "Não é possível confirmar (o registro antigo não registrou um motivo)",
       unrecordedHint: "Não registrado — o estado deste destino não pode ser confirmado",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "Código do motivo",
     },
     sourceChat: {

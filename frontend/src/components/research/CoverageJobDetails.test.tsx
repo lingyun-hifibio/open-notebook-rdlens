@@ -174,11 +174,13 @@ function unitsCoverage(overrides: Partial<NonNullable<ResearchJob['coverage']>> 
         ordinal: 0, source_id: 'src-1', document_id: 'doc-ok', document_revision: 'v1',
         state: 'analyzed' as const, failure_code: null, failure_reason: null, failure_detail: null,
         citation_count: 2, evidence_state: 'citable' as const, chunk_count: 3, token_estimate: 100,
+        relevance_verdict: 'relevant' as const, relevance_reason: null,
       },
       {
         ordinal: 1, source_id: 'src-2', document_id: 'doc-empty', document_revision: 'v1',
         state: 'analyzed' as const, failure_code: null, failure_reason: null, failure_detail: null,
         citation_count: 0, evidence_state: 'no_citable_evidence' as const, chunk_count: 1, token_estimate: 50,
+        relevance_verdict: 'relevant' as const, relevance_reason: null,
       },
       {
         ordinal: 2, source_id: 'src-3', document_id: 'doc-failed', document_revision: 'v2',
@@ -291,5 +293,75 @@ describe('CoverageJobDetails P8 逐篇事实', () => {
     expect(screen.getByTestId('coverage-execution-facts')).toContainElement(screen.getByTestId('exec-facts'))
     rerender(<CoverageJobDetails job={coverageJob({ coverage: unitsCoverage() })} onRetry={onRetry} />)
     expect(screen.queryByTestId('coverage-execution-facts')).not.toBeInTheDocument()
+  })
+})
+
+describe('CoverageJobDetails P10b 逐篇相关性三态', () => {
+  afterEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+  })
+
+  function row(overrides: Record<string, unknown>) {
+    return {
+      ordinal: 0, source_id: 'src-x', document_id: 'doc-x', document_revision: 'v1',
+      state: 'analyzed' as const, failure_code: null, failure_reason: null, failure_detail: null,
+      citation_count: null, evidence_state: 'unknown' as const, chunk_count: null, token_estimate: null,
+      ...overrides,
+    }
+  }
+
+  it('no_relevant_evidence：徽标仍为已分析，补充「已查无相关证据」且 tooltip=原因', () => {
+    const view = unitsCoverage({
+      target_units: [
+        row({
+          document_id: 'doc-none',
+          state: 'no_relevant_evidence' as const,
+          citation_count: 0,
+          evidence_state: 'no_citable_evidence',
+          relevance_verdict: 'no_relevant_evidence',
+          relevance_reason: '问题与该文档主题无关',
+        }) as never,
+      ],
+    })
+    render(<CoverageJobDetails job={coverageJob({ coverage: view })} onRetry={onRetry} />)
+    const line = screen.getByTestId('coverage-target-doc-none')
+    expect(line).toHaveTextContent('research.coverage.unitState.analyzed')
+    const relevance = screen.getByTestId('coverage-target-relevance-doc-none')
+    expect(relevance).toHaveTextContent('research.coverage.relevance.noRelevantEvidence')
+    expect(relevance).toHaveAttribute('title', 'research.coverage.relevance.reasonTooltip')
+    // 互斥：不得同时出现未判定或未处理，也不重复渲染零引用证据文案
+    expect(line.textContent ?? '').not.toContain('research.coverage.relevance.notJudged')
+    expect(line.textContent ?? '').not.toContain('research.coverage.unitState.notProcessed')
+    expect(line.textContent ?? '').not.toContain('research.coverage.evidence.noCitable')
+  })
+
+  it('not_judged：显示「未判定/未知」，不得渲染成未处理或无相关证据', () => {
+    const view = unitsCoverage({
+      target_units: [
+        row({ document_id: 'doc-old', relevance_verdict: 'not_judged', relevance_reason: null }) as never,
+      ],
+    })
+    render(<CoverageJobDetails job={coverageJob({ coverage: view })} onRetry={onRetry} />)
+    const line = screen.getByTestId('coverage-target-doc-old')
+    const relevance = screen.getByTestId('coverage-target-relevance-doc-old')
+    expect(relevance).toHaveTextContent('research.coverage.relevance.notJudged')
+    expect(relevance).not.toHaveAttribute('title')
+    expect(line.textContent ?? '').not.toContain('research.coverage.relevance.noRelevantEvidence')
+    expect(line.textContent ?? '').not.toContain('research.coverage.unitState.notProcessed')
+  })
+
+  it('relevant 保持既有语义（零引用沿用 noCitable），不渲染相关性标签', () => {
+    render(<CoverageJobDetails job={coverageJob({ coverage: unitsCoverage() })} onRetry={onRetry} />)
+    const empty = screen.getByTestId('coverage-target-doc-empty')
+    expect(empty).toHaveTextContent('research.coverage.evidence.noCitable')
+    expect(screen.queryByTestId('coverage-target-relevance-doc-empty')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('coverage-target-relevance-doc-ok')).not.toBeInTheDocument()
+  })
+
+  it('旧 target_results 无相关性事实：不渲染相关性标签', () => {
+    render(<CoverageJobDetails job={coverageJob()} onRetry={onRetry} />)
+    expect(screen.queryByTestId('coverage-target-relevance-doc-2')).not.toBeInTheDocument()
+    expect(screen.getByTestId('coverage-target-doc-2')).toHaveTextContent('research.coverage.oldRecordReason')
   })
 })

@@ -145,6 +145,7 @@ describe('coverageVerificationStatus', () => {
 
 import {
   coverageReasonKey,
+  coverageRelevanceVerdict,
   coverageStateKey,
   coverageTargetStatusFromUnits,
   coverageUnitRows,
@@ -166,6 +167,8 @@ function unit(overrides: Partial<ResearchCoverageTargetUnit> = {}): ResearchCove
     evidence_state: 'citable',
     chunk_count: 3,
     token_estimate: 1200,
+    relevance_verdict: 'relevant',
+    relevance_reason: null,
     ...overrides,
   }
 }
@@ -217,6 +220,26 @@ describe('coverageUnitRows', () => {
     expect(rows[4].failureReason).toBe('unrecorded')
   })
 
+  it('P10b 派生态 no_relevant_evidence 透传（仍属于已分析）', () => {
+    const view = coverage({
+      target_units: [
+        unit({
+          ordinal: 0,
+          document_id: 'doc-none',
+          state: 'no_relevant_evidence',
+          citation_count: 0,
+          evidence_state: 'no_citable_evidence',
+          relevance_verdict: 'no_relevant_evidence',
+          relevance_reason: '问题与该文档主题无关',
+        }),
+      ],
+    })
+    const rows = coverageUnitRows(view)
+    expect(rows[0].state).toBe('no_relevant_evidence')
+    expect(rows[0].relevanceVerdict).toBe('no_relevant_evidence')
+    expect(rows[0].relevanceReason).toBe('问题与该文档主题无关')
+  })
+
   it('旧 target_results 回退：state 已记录但 reason 未记录（不伪造原因）', () => {
     const view = coverage({
       target_results: [
@@ -231,6 +254,8 @@ describe('coverageUnitRows', () => {
     expect(rows.every(r => r.reasonRecorded === false)).toBe(true)
     expect(rows[1].failureCode).toBe('document_unit_terminal')
     expect(rows[1].evidenceState).toBe('unknown')
+    // P10b：旧记录没有相关性事实 → null（不适用），不伪造 not_judged
+    expect(rows.every(r => r.relevanceVerdict === null)).toBe(true)
   })
 
   it('manifest 兜底：显式 unrecorded（不是未处理/未命中）', () => {
@@ -243,6 +268,7 @@ describe('coverageUnitRows', () => {
     expect(rows[0].reasonRecorded).toBe(false)
     expect(rows[0].failureReason).toBeNull()
     expect(rows[0].source).toBe('manifest')
+    expect(rows[0].relevanceVerdict).toBeNull()
   })
 
   it('无任何数据 → 空行（不生成 0 篇占位）', () => {
@@ -256,6 +282,75 @@ describe('coverageTargetStatusFromUnits', () => {
     expect(coverageTargetStatusFromUnits([unit({ state: 'running', citation_count: null, evidence_state: 'unknown' })])).toBe('partial')
     expect(coverageTargetStatusFromUnits([unit(), unit({ ordinal: 1 })])).toBe('complete')
     expect(coverageTargetStatusFromUnits([unit({ state: 'failed' }), unit({ ordinal: 1, state: 'failed' })])).toBe('failed')
+  })
+
+  it('P10b：no_relevant_evidence 计入 analyzed（全派生态 → complete）', () => {
+    expect(coverageTargetStatusFromUnits([
+      unit({ state: 'no_relevant_evidence', relevance_verdict: 'no_relevant_evidence', citation_count: 0, evidence_state: 'no_citable_evidence' }),
+      unit({ ordinal: 1 }),
+    ])).toBe('complete')
+  })
+})
+
+describe('P10b 逐篇相关性三态', () => {
+  it('target_units 三态 verdict/reason 原样透传，且互斥映射', () => {
+    const view = coverage({
+      target_units: [
+        unit({ ordinal: 0, document_id: 'doc-rel', relevance_verdict: 'relevant' }),
+        unit({
+          ordinal: 1,
+          document_id: 'doc-none',
+          state: 'no_relevant_evidence',
+          citation_count: 0,
+          evidence_state: 'no_citable_evidence',
+          relevance_verdict: 'no_relevant_evidence',
+          relevance_reason: 'no match',
+        }),
+        unit({ ordinal: 2, document_id: 'doc-old', relevance_verdict: 'not_judged', relevance_reason: null }),
+      ],
+    })
+    const rows = coverageUnitRows(view)
+    expect(rows.map(r => r.relevanceVerdict)).toEqual(['relevant', 'no_relevant_evidence', 'not_judged'])
+    expect(rows[1].relevanceReason).toBe('no match')
+    expect(rows.map(r => coverageRelevanceVerdict(r))).toEqual([
+      'relevant',
+      'no_relevant_evidence',
+      'not_judged',
+    ])
+  })
+
+  it('not_judged 与 no_relevant_evidence 互斥：不得互相冒充', () => {
+    const view = coverage({
+      target_units: [
+        unit({ ordinal: 0, document_id: 'doc-old', relevance_verdict: 'not_judged' }),
+        unit({
+          ordinal: 1,
+          document_id: 'doc-none',
+          state: 'no_relevant_evidence',
+          citation_count: 0,
+          evidence_state: 'no_citable_evidence',
+          relevance_verdict: 'no_relevant_evidence',
+        }),
+      ],
+    })
+    const [judged, none] = coverageUnitRows(view)
+    expect(coverageRelevanceVerdict(judged)).toBe('not_judged')
+    expect(coverageRelevanceVerdict(none)).toBe('no_relevant_evidence')
+  })
+
+  it('非 analyzed 行/旧来源不渲染相关性（null）', () => {
+    const failedView = coverage({
+      target_units: [
+        unit({ state: 'failed', relevance_verdict: 'not_judged' }),
+      ],
+    })
+    expect(coverageRelevanceVerdict(coverageUnitRows(failedView)[0])).toBeNull()
+    const legacy = coverage({
+      target_results: [
+        { target_kind: 'source', document_id: 'doc-2', document_revision: 'v1', status: 'analyzed', failure_code: null },
+      ],
+    })
+    expect(coverageRelevanceVerdict(coverageUnitRows(legacy)[0])).toBeNull()
   })
 })
 
@@ -293,6 +388,8 @@ describe('coverageStateKey / coverageReasonKey', () => {
     expect(coverageStateKey('not_processed')).toBe('research.coverage.unitState.notProcessed')
     expect(coverageStateKey('running')).toBe('research.coverage.unitState.running')
     expect(coverageStateKey('unrecorded')).toBe('research.coverage.unitState.unrecorded')
+    // P10b：派生态 no_relevant_evidence 的徽标仍为「已分析」，由相关性标签补充语义
+    expect(coverageStateKey('no_relevant_evidence')).toBe('research.coverage.unitState.analyzed')
   })
 
   it('已知 reason 映射本地化 key；未知 reason → null（原文兜底）', () => {

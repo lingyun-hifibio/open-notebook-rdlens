@@ -1486,6 +1486,12 @@ export const esES = {
       runningCount: "en curso: {{count}}",
       oldRecordReason: "No se puede confirmar (el registro antiguo no anotó un motivo)",
       unrecordedHint: "No registrado — no se puede confirmar el estado de este destino",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "Código de motivo",
     },
     sourceChat: {

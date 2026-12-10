@@ -1486,6 +1486,12 @@ export const bnIN = {
       runningCount: "চলছে: {{count}}",
       oldRecordReason: "নিশ্চিত করা যায় না (পুরোনো রেকর্ডে কারণ রেকর্ড করা হয়নি)",
       unrecordedHint: "রেকর্ড হয়নি — এই লক্ষ্যের অবস্থা নিশ্চিত করা যায় না",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "কারণ কোড",
     },
     sourceChat: {

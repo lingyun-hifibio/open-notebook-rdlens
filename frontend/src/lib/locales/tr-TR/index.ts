@@ -1485,6 +1485,12 @@ export const trTR = {
       runningCount: "çalışıyor: {{count}}",
       oldRecordReason: "Doğrulanamıyor (eski kayıt bir neden kaydetmedi)",
       unrecordedHint: "Kaydedilmedi — bu hedefin durumu doğrulanamıyor",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "Neden kodu",
     },
     sourceChat: {

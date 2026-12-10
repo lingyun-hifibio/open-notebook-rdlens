@@ -1487,6 +1487,12 @@ export const deDE = {
       runningCount: "läuft: {{count}}",
       oldRecordReason: "Nicht bestätigbar (der Altbestand hat keinen Grund erfasst)",
       unrecordedHint: "Nicht erfasst – der Status dieses Ziels kann nicht bestätigt werden",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "Grundcode",
     },
     sourceChat: {

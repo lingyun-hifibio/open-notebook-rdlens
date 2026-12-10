@@ -1485,6 +1485,12 @@ export const caES = {
       runningCount: "en curs: {{count}}",
       oldRecordReason: "No es pot confirmar (el registre antic no va anotar cap motiu)",
       unrecordedHint: "No registrat — no es pot confirmar l'estat d'aquest objectiu",
+      // #1502 P10b：逐篇相关性三态（互斥）
+      relevance: {
+        noRelevantEvidence: "No relevant evidence found",
+        notJudged: "Not judged / unknown",
+        reasonTooltip: "Reason: {{reason}}",
+      },
       failureCode: "Codi de motiu",
     },
     sourceChat: {
