@@ -192,7 +192,7 @@ export function ResearchActivityCenter({
                 {candidate.coverage.missing.length > 0 && (
                   <p className="text-destructive">
                     {t('research.notes.writing.candidate.missing', {
-                      segments: candidate.coverage.missing.join(', '),
+                      segments: candidate.coverage.missing.map((item) => item.index).join(', '),
                     })}
                   </p>
                 )}

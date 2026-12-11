@@ -575,17 +575,27 @@ const SEGMENTED_RECEIPT = {
   accepted_editor_revision: 7,
 }
 
+/**
+ * Golden：从服务端 `writing_submission.WRITING_RECEIPT_KEYS` / `writing_receipt()`
+ *（origin/main）复制的 10 键 202 受理回执，不手写键集。
+ */
 const SINGLE_RECEIPT = {
-  schema_version: 1,
-  generation_id: 'gen_1',
-  input_id: 'inp_' + 'd'.repeat(64),
-  input_schema_version: 4,
-  input_hash: 'e'.repeat(64),
-  editor_revision: 5,
-  editor_intent_hash: 'b'.repeat(64),
+  session_ref: {
+    domain: 'research',
+    kind: 'global',
+    project_id: 'p_demo',
+    session_id: 'sess a/1',
+    source_id: null,
+  },
   draft_token: 'draft_a',
   idempotency_key: 'w1_key',
-  session_id: 'sess_a',
+  acceptance_state: 'accepted',
+  generation_id: 'gen_1',
+  generation_state: 'accepted',
+  accepted_editor_revision: 5,
+  editor_intent_hash: 'b'.repeat(64),
+  submitted_draft_text: '请改写选段',
+  context_report: null,
 }
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -652,7 +662,7 @@ describe('submitSegmentedWriting：202 窄回执与头协商', () => {
     expect(init.headers['X-Research-Contract']).toBe('v1')
   })
 
-  it('同一 key 的 10 键单次回执 → kind single（继续既有单次路径，不当作分段）', async () => {
+  it('真实 10 键单次回执 → kind single（未知新键忽略；继续既有单次路径）', async () => {
     fetchMock.mockResolvedValue(jsonResponse(202, SINGLE_RECEIPT))
     const result = await submitSegmentedWriting({
       projectId: 'p_demo',
@@ -662,6 +672,18 @@ describe('submitSegmentedWriting：202 窄回执与头协商', () => {
     })
     expect(result).toEqual({ kind: 'single' })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValue(
+      jsonResponse(202, { ...SINGLE_RECEIPT, forward_compatible_hint: 'ignored' }),
+    )
+    const tolerant = await submitSegmentedWriting({
+      projectId: 'p_demo',
+      sessionRef: SESSION_REF,
+      request: REQUEST,
+      idempotencyKey: 'w1_key',
+    })
+    expect(tolerant).toEqual({ kind: 'single' })
   })
 
   it('显式续跑只加 Resume 头；不合法的续跑 id 不当作续跑', async () => {
@@ -756,6 +778,7 @@ describe('submitSegmentedWriting：202 窄回执与头协商', () => {
 
 describe('getWritingCandidate：只读候选投影', () => {
   const MARKDOWN = '候选正文'
+  /** Golden：服务端 `WritingCandidateReadback.to_dict()`（completed）真实 DTO。 */
   const CANDIDATE_BODY = {
     job_id: 'job_1',
     status: 'completed',
@@ -765,13 +788,37 @@ describe('getWritingCandidate：只读候选投影', () => {
       note_revision: 4,
       note_snapshot_hash: 'a'.repeat(64),
     },
-    selection: { kind: 'range', start_utf16: 0, end_utf16: MARKDOWN.length },
+    // Note 坐标：与候选正文长度不可比（真实 DTO 不要求 end<=markdown.length）。
+    selection: { start_utf16: 0, end_utf16: MARKDOWN.length + 2 },
     coverage: { complete: true, expected: 3, completed: 3, missing: [] },
     segments: [
-      { index: 0, state: 'completed', failure_code: null },
-      { index: 1, state: 'completed', failure_code: null },
-      { index: 2, state: 'completed', failure_code: null },
+      {
+        index: 0,
+        start_utf16: 0,
+        end_utf16: 2,
+        output_ref: 'fws_job_1-s0',
+        output_sha256: '1'.repeat(64),
+        state: 'completed',
+      },
+      {
+        index: 1,
+        start_utf16: 2,
+        end_utf16: 4,
+        output_ref: 'fws_job_1-s1',
+        output_sha256: '2'.repeat(64),
+        state: 'completed',
+      },
+      {
+        index: 2,
+        start_utf16: 4,
+        end_utf16: 6,
+        output_ref: 'fws_job_1-s2',
+        output_sha256: '3'.repeat(64),
+        state: 'completed',
+      },
     ],
+    missing: [],
+    created_at: '2026-12-11T00:00:00Z',
   }
   let fetchMock: ReturnType<typeof vi.fn>
 
@@ -789,9 +836,13 @@ describe('getWritingCandidate：只读候选投影', () => {
     expect(result.candidate.markdown).toBe(MARKDOWN)
     expect(result.candidate.note.note_revision).toBe(4)
     expect(result.candidate.selection).toEqual({
-      kind: 'range',
       start_utf16: 0,
-      end_utf16: MARKDOWN.length,
+      end_utf16: MARKDOWN.length + 2,
+    })
+    expect(result.candidate.segments[0]).toMatchObject({
+      output_ref: 'fws_job_1-s0',
+      start_utf16: 0,
+      failure_code: null,
     })
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe('/v1/research/projects/p_demo/jobs/job_1/writing-candidate')
@@ -808,7 +859,42 @@ describe('getWritingCandidate：只读候选投影', () => {
         ...CANDIDATE_BODY,
         status: 'running',
         candidate: null,
-        coverage: { complete: false, expected: 3, completed: 1, missing: [1, 2] },
+        coverage: {
+          complete: false,
+          expected: 3,
+          completed: 1,
+          missing: [
+            { index: 1, reason: 'writing_candidate_not_ready' },
+            { index: 2, reason: 'writing_candidate_not_ready' },
+          ],
+        },
+        segments: [
+          {
+            index: 0,
+            state: 'completed',
+            failure_code: null,
+            output_ref: 'fws_job_1-s0',
+            output_sha256: '1'.repeat(64),
+          },
+          {
+            index: 1,
+            state: 'pending',
+            failure_code: null,
+            output_ref: null,
+            output_sha256: null,
+          },
+          {
+            index: 2,
+            state: 'pending',
+            failure_code: null,
+            output_ref: null,
+            output_sha256: null,
+          },
+        ],
+        missing: [
+          { index: 1, reason: 'writing_candidate_not_ready' },
+          { index: 2, reason: 'writing_candidate_not_ready' },
+        ],
       }),
     )
     const result = await getWritingCandidate('p_demo', 'job_1', 'global')
@@ -834,7 +920,15 @@ describe('getWritingCandidate：只读候选投影', () => {
       { ...CANDIDATE_BODY, candidate: { ...CANDIDATE_BODY.candidate, sha256: 'short' } },
       {
         ...CANDIDATE_BODY,
-        selection: { kind: 'range', start_utf16: 0, end_utf16: MARKDOWN.length + 1 },
+        selection: { start_utf16: 3, end_utf16: 3 },
+      },
+      {
+        ...CANDIDATE_BODY,
+        coverage: { complete: true, expected: 3, completed: 3, missing: [{ index: 1, reason: 'x' }] },
+      },
+      {
+        ...CANDIDATE_BODY,
+        segments: [{ index: 0, state: 'completed', failure_code: null }],
       },
     ]) {
       fetchMock.mockResolvedValueOnce(jsonResponse(200, body))

@@ -1102,12 +1102,18 @@ const CANDIDATE: WritingCandidate = {
     note_revision: NOTE.revision,
     note_snapshot_hash: NOTE.snapshotHash,
   },
-  selection: { kind: 'range', start_utf16: 0, end_utf16: 4 },
+  selection: { start_utf16: 0, end_utf16: 4 },
   coverage: { complete: true, expected: 3, completed: 3, missing: [] },
   segments: [
-    { index: 0, state: 'completed', failure_code: null },
-    { index: 1, state: 'completed', failure_code: null },
-    { index: 2, state: 'completed', failure_code: null },
+    {
+      index: 0,
+      state: 'completed',
+      failure_code: null,
+      start_utf16: 0,
+      end_utf16: 2,
+      output_ref: 'fws_job_1-s0',
+      output_sha256: '1'.repeat(64),
+    },
   ],
 }
 
@@ -1242,9 +1248,63 @@ describe('#1501 P12 分段 Job：job_queued/轮询/终态/续跑', () => {
     })
     expect(harness.probeCalls).toHaveLength(2)
     expect(harness.probeCalls[1].resumeJobId).toBe('job_1')
+    // 服务端只允许 v1 续跑（auto+Resume → 409）。
+    expect(harness.probeCalls[1].contextMode).toBe('v1')
     expect(harness.probeCalls[1].idempotencyKey).not.toBe(
       harness.probeCalls[0].idempotencyKey,
     )
+  })
+
+  it('failed 的稳定失败码透传（context_limit_exceeded 不泛化）', async () => {
+    const harness = makeSegmentedHarness({
+      jobs: [jobView({ status: 'failed', lastError: 'context_limit_exceeded' })],
+    })
+    const { result } = renderHook(() =>
+      useWritingCompose(baseOptions({ ports: harness.ports })),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    expect(result.current.submission.error?.code).toBe('context_limit_exceeded')
+  })
+
+  it('failed 的未知失败码泛化为 generation_failed', async () => {
+    const harness = makeSegmentedHarness({
+      jobs: [jobView({ status: 'failed', lastError: 'segment_failed' })],
+    })
+    const { result } = renderHook(() =>
+      useWritingCompose(baseOptions({ ports: harness.ports })),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    expect(result.current.submission.error?.code).toBe('generation_failed')
+  })
+
+  it('轮询传输失败不冒充可续跑（resumeJobId 保持 null）', async () => {
+    const harness = makeSegmentedHarness({ jobs: [jobView({ status: 'running' })] })
+    const getWritingJob = vi.fn(async () => ({
+      ok: false as const,
+      error: {
+        code: 'network_error' as const,
+        status: 0,
+        retryable: false,
+        message: 'network_error',
+      },
+    }))
+    const { result } = renderHook(() =>
+      useWritingCompose(
+        baseOptions({ ports: { ...harness.ports, getWritingJob } }),
+      ),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    expect(result.current.submission.stage).toBe('error')
+    expect(result.current.submission.resumeJobId).toBeNull()
   })
 
   it('cancelled → cancelled 终态并提供续跑（不伪造候选）', async () => {

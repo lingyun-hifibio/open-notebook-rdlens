@@ -764,7 +764,7 @@ export function WritingComposeDialog({
                 {submission.candidate.coverage.missing.length > 0 && (
                   <p className="text-destructive" data-testid="writing-candidate-missing">
                     {t('research.notes.writing.candidate.missing', {
-                      segments: submission.candidate.coverage.missing.join(', '),
+                      segments: submission.candidate.coverage.missing.map((item) => item.index).join(', '),
                     })}
                   </p>
                 )}

@@ -64,6 +64,7 @@ import {
   getWritingCandidate,
   getWritingJob,
   getWritingContext,
+  isWritingErrorCode,
   normalizeWritingApiError,
   normalizeWritingHttpFailure,
   resolveWritingOwnerUserId,
@@ -1110,7 +1111,13 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
         candidate: null,
         candidateError: null,
         resumeJobId: job.jobId,
-        error: writingApiError('generation_failed', { status: 0, retryable: false }),
+        // 服务端稳定失败码（如 context_limit_exceeded）优先透传；未知码才泛化。
+        error: writingApiError(
+          job.lastError !== null && isWritingErrorCode(job.lastError)
+            ? job.lastError
+            : 'generation_failed',
+          { status: 0, retryable: false },
+        ),
         terminal: 'error',
         terminalErrorCode: null,
         detached: false,
@@ -1212,7 +1219,8 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
           updateSubmission({
             stage: 'error',
             error: result.error,
-            resumeJobId: jobId,
+            // 轮询传输失败 ≠ Job 终态；Job 可能仍在执行，不冒充可续跑。
+            resumeJobId: null,
           })
           return
         }
@@ -1670,7 +1678,8 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
         sessionRef: target,
         request,
         idempotencyKey,
-        contextMode: writingContextMode,
+        // 服务端只允许 v1 续跑（auto+Resume → 409 writing_resume_job_not_failed）。
+        contextMode: 'v1',
         resumeJobId: jobId,
       })
     } catch (error) {
@@ -1690,7 +1699,6 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
     submission.job,
     ports,
     projectId,
-    writingContextMode,
     clearQueryPersistTimer,
     clearJobPolling,
     updateSubmission,

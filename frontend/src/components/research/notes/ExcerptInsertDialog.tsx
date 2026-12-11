@@ -682,7 +682,7 @@ export function ExcerptInsertDialog({
               {candidate.coverage.missing.length > 0 && (
                 <p className="text-xs text-destructive" data-testid="excerpt-candidate-missing">
                   {t('research.notes.excerpt.candidate.missing', {
-                    segments: candidate.coverage.missing.join(', '),
+                    segments: candidate.coverage.missing.map((item) => item.index).join(', '),
                   })}
                 </p>
               )}

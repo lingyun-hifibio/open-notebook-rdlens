@@ -641,12 +641,18 @@ describe('#1501 P12 分段写作 UI', () => {
           note_revision: NOTE.revision,
           note_snapshot_hash: NOTE.snapshotHash,
         },
-        selection: { kind: 'range', start_utf16: 1, end_utf16: 3 },
+        selection: { start_utf16: 1, end_utf16: 3 },
         coverage: { complete: true, expected: 3, completed: 3, missing: [] },
         segments: [
-          { index: 0, state: 'completed', failure_code: null },
-          { index: 1, state: 'completed', failure_code: null },
-          { index: 2, state: 'completed', failure_code: null },
+          {
+            index: 0,
+            state: 'completed',
+            failure_code: null,
+            start_utf16: 0,
+            end_utf16: 2,
+            output_ref: 'fws_job_1-s0',
+            output_sha256: '1'.repeat(64),
+          },
         ],
       },
     })
@@ -672,7 +678,11 @@ describe('#1501 P12 分段写作 UI', () => {
       candidateRef: 'fwc_1',
       noteId: NOTE.noteId,
       noteRevision: NOTE.revision,
-      selection: { kind: 'range', start_utf16: 1, end_utf16: 3 },
+      selection: { start_utf16: 1, end_utf16: 3 },
+      // apply 预检所需字段（P10 应用层）：sha256/覆盖度/段证据随候选下传。
+      sha256: '9'.repeat(64),
+      coverage: { complete: true, expected: 3, completed: 3, missing: [] },
+      segments: [expect.objectContaining({ output_ref: 'fws_job_1-s0' })],
     })
     expect(onClose).toHaveBeenCalled()
   })

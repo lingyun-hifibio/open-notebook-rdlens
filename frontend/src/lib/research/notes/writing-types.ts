@@ -343,9 +343,14 @@ export interface WritingCandidateNote {
 
 /** 候选稿覆盖的原 Note 选区（Note 坐标；应用目标必须逐字相等）。 */
 export interface WritingCandidateSelection {
-  readonly kind: 'range'
   readonly start_utf16: number
   readonly end_utf16: number
+}
+
+/** 覆盖缺口（服务端 DTO：段下标 + 稳定原因；`reason` 不含段正文）。 */
+export interface WritingCandidateMissingSegment {
+  readonly index: number
+  readonly reason: string
 }
 
 /** 覆盖度（`complete=false` 时候选不可应用）。 */
@@ -353,15 +358,21 @@ export interface WritingCandidateCoverage {
   readonly complete: boolean
   readonly expected: number
   readonly completed: number
-  /** 缺段下标（升序；服务端给出）。 */
-  readonly missing: readonly number[]
+  /** 缺段（服务端给出 `{index, reason}`；completed 候选为空）。 */
+  readonly missing: readonly WritingCandidateMissingSegment[]
 }
 
 /** 单段状态（只含失败码，不含段正文）。 */
 export interface WritingCandidateSegment {
   readonly index: number
   readonly state: string
+  /** completed 候选读回无此键，解析时归一为 null。 */
   readonly failure_code: string | null
+  /** completed 候选才有段坐标；未完成 Job 的读回不含。 */
+  readonly start_utf16?: number
+  readonly end_utf16?: number
+  readonly output_ref?: string | null
+  readonly output_sha256?: string | null
 }
 
 /**
@@ -394,6 +405,8 @@ export interface WritingCandidateReadback {
   readonly selection: WritingCandidateSelection | null
   readonly coverage: WritingCandidateCoverage
   readonly segments: readonly WritingCandidateSegment[]
+  /** 与 `coverage.missing` 同源；服务端 §2.7 DTO 的顶层缺口。 */
+  readonly missing?: readonly WritingCandidateMissingSegment[]
 }
 
 /** Job 轮询用的只读投影（不把段正文/服务端 detail 带进 UI）。 */

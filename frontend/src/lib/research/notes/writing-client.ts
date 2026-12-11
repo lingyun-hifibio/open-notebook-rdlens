@@ -43,6 +43,7 @@ import {
   type WritingAccessState,
   type WritingApiError,
   type WritingCandidate,
+  type WritingCandidateMissingSegment,
   type WritingCandidateResult,
   type WritingCandidateSegment,
   type WritingContextMode,
@@ -92,6 +93,11 @@ const WRITING_ERROR_CODES: ReadonlySet<string> = new Set<WritingErrorCode>([
   'unknown_error',
 ])
 
+/** 稳定错误码守卫：UI 只透传服务端已知码，未知码统一泛化。 */
+export function isWritingErrorCode(value: unknown): value is WritingErrorCode {
+  return typeof value === 'string' && WRITING_ERROR_CODES.has(value)
+}
+
 // ── #1501 P12：分段写作（独立提交 + 候选读回） ──
 
 /** 分段协商头（缺省=旧协议；新 Fork 默认 `auto`，显式 `v1` 才强制分段）。 */
@@ -112,18 +118,23 @@ export const WRITING_SEGMENTED_RECEIPT_KEYS = [
   'accepted_editor_revision',
 ] as const
 
-/** 单次 10 键受理回执键集（既有形状；本层只用于分流，不重解析）。 */
-const WRITING_SINGLE_RECEIPT_KEYS = [
-  'schema_version',
-  'generation_id',
-  'input_id',
-  'input_schema_version',
-  'input_hash',
-  'editor_revision',
-  'editor_intent_hash',
+/**
+ * 单次 202 受理回执键集（golden：host `writing_submission.WRITING_RECEIPT_KEYS`）。
+ *
+ * 与窄 202 分段回执的 8 键互斥：本层只用于分流，不重解析单次回执。
+ * 服务端为闭合键集；客户端允许新增键（忽略未知键），但 10 个既有键必须齐全。
+ */
+export const WRITING_SINGLE_RECEIPT_KEYS = [
+  'session_ref',
   'draft_token',
   'idempotency_key',
-  'session_id',
+  'acceptance_state',
+  'generation_id',
+  'generation_state',
+  'accepted_editor_revision',
+  'editor_intent_hash',
+  'submitted_draft_text',
+  'context_report',
 ] as const
 
 /** 候选正文应用上限（D11=8 MiB；客户端同样 fail-closed，不渲染超大正文）。 */
@@ -261,10 +272,30 @@ export async function submitSegmentedWriting(
   if (segmented !== null) {
     return { kind: 'segmented', receipt: segmented }
   }
-  if (isRecord(body) && hasClosedKeys(body, WRITING_SINGLE_RECEIPT_KEYS)) {
+  if (isWritingSingleReceipt(body)) {
     return { kind: 'single' }
   }
   throw invalidWritingResponse()
+}
+
+/**
+ * 单次 202 回执按服务端 golden 键集识别（未知键忽略）。
+ *
+ * 服务端回执是闭合 10 键（`session_ref` + 9）；这里只要求这 10 键齐全且
+ * 关键字段有正确类型，避免把其它 202（例如契约错误体）误判成受理成功。
+ */
+function isWritingSingleReceipt(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  if (!WRITING_SINGLE_RECEIPT_KEYS.every((key) => key in value)) return false
+  if (!isRecord(value.session_ref)) return false
+  if (!isNonEmptyString(value.draft_token)) return false
+  if (!isNonEmptyString(value.idempotency_key)) return false
+  if (!isNonEmptyString(value.acceptance_state)) return false
+  if (!isNonEmptyString(value.generation_id)) return false
+  if (!isNonEmptyString(value.generation_state)) return false
+  if (!isSafeCount(value.accepted_editor_revision)) return false
+  if (!isHex64(value.editor_intent_hash)) return false
+  return typeof value.submitted_draft_text === 'string'
 }
 
 function parseCandidateNote(value: unknown) {
@@ -282,10 +313,21 @@ function parseCandidateNote(value: unknown) {
 }
 
 function parseCandidateSelection(value: unknown) {
-  if (!isRecord(value) || value.kind !== 'range') return null
+  if (!isRecord(value) || !hasClosedKeys(value, ['start_utf16', 'end_utf16'])) return null
   if (!isSafeCount(value.start_utf16) || !isSafeCount(value.end_utf16)) return null
   if (value.end_utf16 <= value.start_utf16) return null
-  return { kind: 'range' as const, start_utf16: value.start_utf16, end_utf16: value.end_utf16 }
+  return { start_utf16: value.start_utf16, end_utf16: value.end_utf16 }
+}
+
+function parseCandidateMissing(value: unknown): WritingCandidateMissingSegment[] | null {
+  if (!Array.isArray(value)) return null
+  const missing: WritingCandidateMissingSegment[] = []
+  for (const item of value) {
+    if (!isRecord(item) || !hasClosedKeys(item, ['index', 'reason'])) return null
+    if (!isSafeCount(item.index) || !isNonEmptyString(item.reason)) return null
+    missing.push({ index: item.index, reason: item.reason })
+  }
+  return missing
 }
 
 function parseCandidateCoverage(value: unknown) {
@@ -297,26 +339,66 @@ function parseCandidateCoverage(value: unknown) {
   }
   if (typeof value.complete !== 'boolean') return null
   if (!isSafeCount(value.expected) || !isSafeCount(value.completed)) return null
-  if (!Array.isArray(value.missing) || !value.missing.every((item) => isSafeCount(item))) {
-    return null
-  }
+  if (value.expected < 1 || value.completed > value.expected) return null
+  const missing = parseCandidateMissing(value.missing)
+  if (missing === null) return null
+  if (value.complete && missing.length > 0) return null
   return {
     complete: value.complete,
     expected: value.expected,
     completed: value.completed,
-    missing: [...(value.missing as number[])],
+    missing,
   }
 }
 
 function parseCandidateSegments(value: unknown): WritingCandidateSegment[] | null {
   if (!Array.isArray(value)) return null
   const parsed: WritingCandidateSegment[] = []
-  for (const item of value) {
-    if (!isRecord(item) || !hasClosedKeys(item, ['index', 'state', 'failure_code'])) return null
-    if (!isSafeCount(item.index)) return null
+  for (const [position, item] of value.entries()) {
+    if (!isRecord(item)) return null
+    const completed = hasClosedKeys(item, [
+      'index',
+      'start_utf16',
+      'end_utf16',
+      'output_ref',
+      'output_sha256',
+      'state',
+    ])
+    const pending = hasClosedKeys(item, [
+      'index',
+      'state',
+      'failure_code',
+      'output_ref',
+      'output_sha256',
+    ])
+    if (!completed && !pending) return null
+    if (!isSafeCount(item.index) || item.index !== position) return null
     if (!isNonEmptyString(item.state)) return null
+    if (item.output_ref !== null && !isNonEmptyString(item.output_ref)) return null
+    if (item.output_sha256 !== null && !isHex64(item.output_sha256)) return null
+    if (completed) {
+      if (!isSafeCount(item.start_utf16) || !isSafeCount(item.end_utf16)) return null
+      if (item.end_utf16 <= item.start_utf16) return null
+      if (!isNonEmptyString(item.output_ref) || !isHex64(item.output_sha256)) return null
+      parsed.push({
+        index: item.index,
+        state: item.state,
+        failure_code: null,
+        start_utf16: item.start_utf16,
+        end_utf16: item.end_utf16,
+        output_ref: item.output_ref,
+        output_sha256: item.output_sha256,
+      })
+      continue
+    }
     if (item.failure_code !== null && !isNonEmptyString(item.failure_code)) return null
-    parsed.push({ index: item.index, state: item.state, failure_code: item.failure_code })
+    parsed.push({
+      index: item.index,
+      state: item.state,
+      failure_code: item.failure_code,
+      output_ref: item.output_ref,
+      output_sha256: item.output_sha256,
+    })
   }
   return parsed
 }
@@ -383,9 +465,6 @@ export function parseWritingCandidateReadback(
   const note = parseCandidateNote(raw.note)
   const selection = parseCandidateSelection(raw.selection)
   if (note === null || selection === null) {
-    return { ok: false, error: invalidWritingResponse(), notReady: false }
-  }
-  if (selection.end_utf16 > markdown.length) {
     return { ok: false, error: invalidWritingResponse(), notReady: false }
   }
   if (raw.status !== 'completed' || coverage.complete === false) {

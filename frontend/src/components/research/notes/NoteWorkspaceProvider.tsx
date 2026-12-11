@@ -34,7 +34,12 @@ import {
   readWritingCacheRecord,
 } from '@/lib/research/notes/writing-cache'
 import { writingOwnerUserId } from '@/lib/research/notes/writing-client'
-import type { WritingSelection } from '@/lib/research/notes/writing-types'
+import type {
+  WritingCandidateCoverage,
+  WritingCandidateSegment,
+  WritingCandidateSelection,
+  WritingSelection,
+} from '@/lib/research/notes/writing-types'
 import type {
   EditorTextSelectionSnapshot,
   NoteCitationBinding,
@@ -65,21 +70,9 @@ export interface WritingCandidatePreview {
   readonly noteContent: string
   readonly sha256: string
   readonly markdown: string
-  readonly selection: {
-    readonly start_utf16: number
-    readonly end_utf16: number
-  }
-  readonly coverage: {
-    readonly complete: boolean
-    readonly expected: number
-    readonly completed: number
-    readonly missing: readonly number[]
-  }
-  readonly segments: readonly {
-    readonly index: number
-    readonly state: string
-    readonly failure_code: string | null
-  }[]
+  readonly selection: WritingCandidateSelection
+  readonly coverage: WritingCandidateCoverage
+  readonly segments: readonly WritingCandidateSegment[]
 }
 
 /** 摘入来源描述（快照文本 + 来源身份；文本不提交服务端，只用于确认层/预览）。 */
