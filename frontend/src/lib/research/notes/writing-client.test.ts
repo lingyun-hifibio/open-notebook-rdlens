@@ -606,6 +606,24 @@ function jsonResponse(status: number, body: unknown): Response {
   } as Response
 }
 
+/** 单次路径已有 Job 时，服务端直接回放 SSE（即使探测请求 Accept JSON）。 */
+function sseResponse(status = 200): { response: Response; cancel: ReturnType<typeof vi.fn> } {
+  const cancel = vi.fn(async () => {})
+  const response = {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null,
+    },
+    body: { cancel },
+    json: async () => {
+      throw new SyntaxError('Unexpected token < in JSON')
+    },
+  } as unknown as Response
+  return { response, cancel }
+}
+
 describe('submitSegmentedWriting：202 窄回执与头协商', () => {
   let fetchMock: ReturnType<typeof vi.fn>
 
@@ -708,9 +726,38 @@ describe('submitSegmentedWriting：202 窄回执与头协商', () => {
     expect(fetchMock.mock.calls[0][1].headers[WRITING_RESUME_HEADER]).toBeUndefined()
   })
 
+  it('重放既有计划的 202 当前状态（running/completed/failed）→ 仍按分段回执接收', async () => {
+    for (const status of ['queued', 'running', 'completed', 'failed'] as const) {
+      fetchMock.mockResolvedValue(
+        jsonResponse(202, { ...SEGMENTED_RECEIPT, status }),
+      )
+      const result = await submitSegmentedWriting({
+        projectId: 'p_demo',
+        sessionRef: SESSION_REF,
+        request: REQUEST,
+        idempotencyKey: 'w1_key',
+      })
+      expect(result).toMatchObject({ kind: 'segmented', receipt: { status } })
+    }
+  })
+
+  it('探测命中既有 Job 的 SSE 回放 → 取消流并回退既有单次传输', async () => {
+    const { response, cancel } = sseResponse(200)
+    fetchMock.mockResolvedValue(response)
+    const result = await submitSegmentedWriting({
+      projectId: 'p_demo',
+      sessionRef: SESSION_REF,
+      request: REQUEST,
+      idempotencyKey: 'w1_key',
+    })
+    expect(result).toEqual({ kind: 'single' })
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('非闭集/非法窄回执 → invalid_response（不冒充受理）', async () => {
     fetchMock.mockResolvedValue(
-      jsonResponse(202, { ...SEGMENTED_RECEIPT, status: 'running' }),
+      jsonResponse(202, { ...SEGMENTED_RECEIPT, status: 'paused' }),
     )
     await expect(
       submitSegmentedWriting({
@@ -778,7 +825,13 @@ describe('submitSegmentedWriting：202 窄回执与头协商', () => {
 
 describe('getWritingCandidate：只读候选投影', () => {
   const MARKDOWN = '候选正文'
-  /** Golden：服务端 `WritingCandidateReadback.to_dict()`（completed）真实 DTO。 */
+  /**
+   * Golden：服务端 `WritingCandidateReadback.to_dict()`（completed）真实 DTO。
+   * completed 段由 `_parse_segments` 产出 6 键（含 `state`），
+   * writing_candidate.py:173-180 / 542-558；`to_dict` 原样透传（:794-812）。
+   * 未完成 Job 的段是 `_status_readback` 的 5 键形状（含 `failure_code`，
+   * :1288-1313），见下方 notReady 用例——两种形状都由后端真实产出，不混用。
+   */
   const CANDIDATE_BODY = {
     job_id: 'job_1',
     status: 'completed',
@@ -868,6 +921,8 @@ describe('getWritingCandidate：只读候选投影', () => {
             { index: 2, reason: 'writing_candidate_not_ready' },
           ],
         },
+        // `_status_readback`（writing_candidate.py:1288-1313）5 键段：
+        // index/state/failure_code/output_ref/output_sha256。
         segments: [
           {
             index: 0,

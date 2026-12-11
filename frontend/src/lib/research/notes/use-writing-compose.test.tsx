@@ -24,6 +24,7 @@ import { buildWritingSubmissionRequest } from './writing-intent'
 import type {
   WritingCandidate,
   WritingContextProjection,
+  WritingJobStatus,
   WritingJobView,
   WritingSelection,
 } from './writing-types'
@@ -1132,6 +1133,10 @@ function jobView(overrides: Partial<WritingJobView> = {}): WritingJobView {
 function makeSegmentedHarness(options: {
   jobs: readonly WritingJobView[]
   candidate?: WritingCandidate | null
+  /** 第 N 次探测（同幂等键重放）返回的 Job 当前状态；缺省 queued。 */
+  receiptStatuses?: readonly WritingJobStatus[]
+  /** 第 N 次轮询返回传输错误（不消耗 jobs 序列）。 */
+  jobErrorIndexes?: readonly number[]
 }): {
   ports: WritingComposePorts
   probeCalls: Array<Parameters<NonNullable<WritingComposePorts['submitSegmentedWriting']>>[0]>
@@ -1140,14 +1145,33 @@ function makeSegmentedHarness(options: {
   const harness = makeHarness()
   const probeCalls: Array<Parameters<NonNullable<WritingComposePorts['submitSegmentedWriting']>>[0]> = []
   let jobIndex = 0
+  let jobCalls = 0
+  const jobErrors = new Set(options.jobErrorIndexes ?? [])
   const getJob = vi.fn(async () => {
+    const call = jobCalls
+    jobCalls += 1
+    if (jobErrors.has(call)) {
+      return {
+        ok: false as const,
+        error: {
+          code: 'network_error' as const,
+          status: 0,
+          retryable: false,
+          message: 'network_error',
+        },
+      }
+    }
     const job = options.jobs[Math.min(jobIndex, options.jobs.length - 1)]
     jobIndex += 1
     return { ok: true as const, job }
   })
   const submitSegmentedWriting = vi.fn(async (input) => {
     probeCalls.push(input)
-    return { kind: 'segmented' as const, receipt: SEGMENTED_RECEIPT }
+    const status = options.receiptStatuses?.[probeCalls.length - 1] ?? 'queued'
+    return {
+      kind: 'segmented' as const,
+      receipt: { ...SEGMENTED_RECEIPT, status },
+    }
   })
   return {
     probeCalls,
@@ -1339,6 +1363,65 @@ describe('#1501 P12 分段 Job：job_queued/轮询/终态/续跑', () => {
       })
       expect(harness.getJob).toHaveBeenCalledTimes(1)
       expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('重试遇到既有 failed Job（202 当前状态 failed）→ 继续轮询并给出 Resume', async () => {
+    const harness = makeSegmentedHarness({
+      jobs: [jobView({ status: 'failed', lastError: 'segment_failed' })],
+      receiptStatuses: ['queued', 'failed'],
+      jobErrorIndexes: [0],
+    })
+    const { result } = renderHook(() =>
+      useWritingCompose(baseOptions({ ports: harness.ports })),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    // 首次轮询传输失败 → 可重试，但尚未确认 Job 可续跑。
+    expect(result.current.submission.stage).toBe('error')
+    expect(result.current.submission.resumeJobId).toBeNull()
+
+    await act(async () => {
+      await result.current.retrySameSubmission()
+    })
+    // 同一幂等键重放拿到既有 Job 的 failed 状态：不得判成 invalid_response。
+    expect(harness.probeCalls).toHaveLength(2)
+    expect(harness.probeCalls[1].contextMode).toBe('auto')
+    expect(result.current.submission.stage).toBe('error')
+    expect(result.current.submission.resumeJobId).toBe('job_1')
+  })
+
+  it('重试遇到既有 running Job（202 当前状态 running）→ 继续轮询直到完成', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = makeSegmentedHarness({
+        jobs: [jobView({ status: 'running' }), jobView({ status: 'completed' })],
+        receiptStatuses: ['queued', 'running'],
+        jobErrorIndexes: [0],
+      })
+      const { result } = renderHook(() =>
+        useWritingCompose(baseOptions({ ports: harness.ports })),
+      )
+      act(() => result.current.setQuery('分段改写'))
+      await act(async () => {
+        await result.current.submit(async () => SAVED)
+      })
+      expect(result.current.submission.stage).toBe('error')
+
+      await act(async () => {
+        await result.current.retrySameSubmission()
+      })
+      expect(result.current.submission.stage).toBe('job_queued')
+      expect(result.current.submission.job?.status).toBe('running')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      expect(result.current.submission.stage).toBe('done')
+      expect(result.current.submission.candidate?.ref).toBe('fwc_1')
     } finally {
       vi.useRealTimers()
     }

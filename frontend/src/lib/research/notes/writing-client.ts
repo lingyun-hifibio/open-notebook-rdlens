@@ -198,7 +198,9 @@ function parseSegmentedReceipt(body: unknown): WritingSegmentedReceipt | null {
   if (!isNonEmptyString(body.job_id)) return null
   if (!isNonEmptyString(body.plan_ref)) return null
   if (!isSafeCount(body.segment_count) || body.segment_count < 1) return null
-  if (body.status !== 'queued') return null
+  if (typeof body.status !== 'string' || !WRITING_JOB_STATUSES.has(body.status)) {
+    return null
+  }
   if (!isSafeCount(body.accepted_editor_revision)) return null
   return {
     schema_version: 1,
@@ -207,7 +209,7 @@ function parseSegmentedReceipt(body: unknown): WritingSegmentedReceipt | null {
     job_id: body.job_id,
     plan_ref: body.plan_ref,
     segment_count: body.segment_count,
-    status: 'queued',
+    status: body.status as WritingJobStatus,
     accepted_editor_revision: body.accepted_editor_revision,
   }
 }
@@ -258,6 +260,22 @@ export async function submitSegmentedWriting(
     })
   } catch {
     throw writingApiError('network_error', { status: 0, retryable: true })
+  }
+  // 单次路径的“既有 Job”重放：`_serve_writing_existing` 对 completed/
+  // running 直接回 `text/event-stream`（router.py `_serve_writing_existing`），
+  // 即使探测请求带 `Accept: application/json`。这里按 content-type 分流，
+  // 把流交回既有单次传输（base 行为），避免 `response.json()` 解析 SSE 失败。
+  const contentType = response.headers?.get?.('content-type')?.toLowerCase() ?? ''
+  if (contentType.includes('text/event-stream')) {
+    try {
+      await response.body?.cancel?.()
+    } catch {
+      // 探测流取消是 best-effort；交回既有传输时服务端会再次回放。
+    }
+    if (!response.ok) {
+      throw normalizeWritingHttpFailure(response.status, null)
+    }
+    return { kind: 'single' }
   }
   let body: unknown = null
   try {

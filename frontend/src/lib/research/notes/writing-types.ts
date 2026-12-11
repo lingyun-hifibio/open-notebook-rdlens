@@ -330,7 +330,12 @@ export interface WritingSegmentedReceipt {
   readonly job_id: string
   readonly plan_ref: string
   readonly segment_count: number
-  readonly status: 'queued'
+  /**
+   * 首次受理是 `queued`；同一幂等键重放既有计划时，服务端回
+   * `_entry_from_plan_row` 的**当前** Job 状态（running/completed/failed…），
+   * 因此这里放行全部 Job 状态，由调用方转入轮询/续跑。
+   */
+  readonly status: WritingJobStatus
   readonly accepted_editor_revision: number
 }
 
