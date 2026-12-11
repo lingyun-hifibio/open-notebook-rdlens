@@ -447,6 +447,10 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      // review-4 LOW：卸载即中止在途探测，不让 202 响应在卸载后继续流转。
+      attemptSeqRef.current += 1
+      probeAbortRef.current?.abort()
+      probeAbortRef.current = null
       abortRef.current?.('user_cancel')
       abortRef.current = null
       if (queryPersistTimerRef.current !== null) {
