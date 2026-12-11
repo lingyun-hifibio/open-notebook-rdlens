@@ -37,6 +37,9 @@ vi.mock('@/lib/hooks/use-research-global-model')
 const clientMocks = vi.hoisted(() => ({
   createWritingSession: vi.fn(),
   submitWritingSubmission: vi.fn(),
+  submitSegmentedWriting: vi.fn(),
+  getWritingJob: vi.fn(),
+  getWritingCandidate: vi.fn(),
   getWritingContext: vi.fn(),
   locateWritingResultMessage: vi.fn(),
 }))
@@ -48,6 +51,9 @@ vi.mock('@/lib/research/notes/writing-client', async (importOriginal) => {
     ...actual,
     createWritingSession: clientMocks.createWritingSession,
     submitWritingSubmission: clientMocks.submitWritingSubmission,
+    submitSegmentedWriting: clientMocks.submitSegmentedWriting,
+    getWritingJob: clientMocks.getWritingJob,
+    getWritingCandidate: clientMocks.getWritingCandidate,
     getWritingContext: clientMocks.getWritingContext,
     locateWritingResultMessage: clientMocks.locateWritingResultMessage,
   }
@@ -228,6 +234,18 @@ beforeEach(() => {
     userMessageId: 'msg_user',
   })
   clientMocks.getWritingContext.mockResolvedValue({ ok: true, projection: PROJECTION })
+  clientMocks.submitSegmentedWriting.mockResolvedValue({ kind: 'single' })
+  clientMocks.getWritingJob.mockResolvedValue({
+    ok: true,
+    job: {
+      jobId: 'job_1',
+      jobType: 'writing_context',
+      status: 'queued',
+      stage: null,
+      progress: 0,
+      lastError: null,
+    },
+  })
 })
 
 describe('能力与权限门控（fail-closed）', () => {
@@ -564,5 +582,107 @@ describe('关闭路径（review round-2 MEDIUM-2）', () => {
       },
     )
     expect(record?.choice?.query).toBe('关闭前的最新指令')
+  })
+})
+
+// ── #1501 P12：超窗提示 + 分段 Job 候选入口 ──
+
+describe('#1501 P12 分段写作 UI', () => {
+  it('超窗时提示将走分段任务，且不再阻断发送（不静默截断）', () => {
+    const bigNote = {
+      ...NOTE,
+      content: 'a'.repeat(1024 * 1024 + 1),
+    }
+    renderDialog({ note: bigNote, initialSelection: { kind: 'full' } })
+    fireEvent.change(screen.getByTestId('writing-query'), { target: { value: '改写全文' } })
+    expect(screen.getByTestId('writing-capacity-over')).toBeInTheDocument()
+    expect(screen.getByTestId('writing-capacity-over')).toHaveTextContent(
+      'research.notes.writing.capacity.segmentedHint',
+    )
+    expect(screen.getByTestId('writing-send')).not.toBeDisabled()
+  })
+
+  it('202 → Job 卡片；真实 5 键 completed 回读可进候选面板并锁定原 Note/选区', async () => {
+    const openExcerptInsert = vi.fn()
+    noteWorkspaceMock.value = { insertionAvailable: true, openExcerptInsert }
+    clientMocks.submitSegmentedWriting.mockResolvedValue({
+      kind: 'segmented',
+      receipt: {
+        schema_version: 1,
+        request_id: 'req_1',
+        generation_id: 'gen_seg_1',
+        job_id: 'job_1',
+        plan_ref: 'plan_1',
+        segment_count: 3,
+        status: 'queued',
+        accepted_editor_revision: 77,
+      },
+    })
+    clientMocks.getWritingJob.mockResolvedValue({
+      ok: true,
+      job: {
+        jobId: 'job_1',
+        jobType: 'writing_context',
+        status: 'completed',
+        stage: null,
+        progress: 100,
+        lastError: null,
+      },
+    })
+    clientMocks.getWritingCandidate.mockResolvedValue({
+      ok: true,
+      candidate: {
+        job_id: 'job_1',
+        ref: 'fwc_1',
+        markdown: '候选正文',
+        sha256: '9'.repeat(64),
+        note: {
+          note_id: NOTE.noteId,
+          note_revision: NOTE.revision,
+          note_snapshot_hash: NOTE.snapshotHash,
+        },
+        selection: { start_utf16: 1, end_utf16: 3 },
+        coverage: { complete: true, expected: 3, completed: 3, missing: [] },
+        segments: [
+          {
+            index: 0,
+            state: 'completed',
+            failure_code: null,
+            output_ref: 'fws_job_1-s0',
+            output_sha256: '1'.repeat(64),
+          },
+        ],
+      },
+    })
+    const onClose = vi.fn()
+    renderDialog({ onClose })
+    fireEvent.change(screen.getByTestId('writing-query'), { target: { value: '分段改写' } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('writing-send'))
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(screen.getByTestId('writing-candidate-card')).toBeInTheDocument())
+    expect(clientMocks.submitWritingSubmission).not.toHaveBeenCalled()
+    expect(screen.getByTestId('writing-candidate-coverage')).toHaveTextContent(
+      'research.notes.writing.candidate.coverage',
+    )
+    fireEvent.click(screen.getByTestId('writing-open-candidate'))
+    expect(openExcerptInsert).toHaveBeenCalledTimes(1)
+    const payload = openExcerptInsert.mock.calls[0][0]
+    expect(payload.sourceKind).toBe('note')
+    expect(payload.text).toBe('候选正文')
+    expect(payload.writingCandidate).toMatchObject({
+      jobId: 'job_1',
+      candidateRef: 'fwc_1',
+      noteId: NOTE.noteId,
+      noteRevision: NOTE.revision,
+      selection: { start_utf16: 1, end_utf16: 3 },
+      // apply 预检所需字段（P10 应用层）：sha256/覆盖度/段证据随候选下传。
+      sha256: '9'.repeat(64),
+      coverage: { complete: true, expected: 3, completed: 3, missing: [] },
+      segments: [expect.objectContaining({ output_ref: 'fws_job_1-s0' })],
+    })
+    expect(payload.writingCandidate.segments[0].start_utf16).toBeUndefined()
+    expect(onClose).toHaveBeenCalled()
   })
 })

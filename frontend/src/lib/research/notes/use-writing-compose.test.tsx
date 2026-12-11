@@ -21,7 +21,14 @@ import {
   type WritingCacheScope,
 } from './writing-cache'
 import { buildWritingSubmissionRequest } from './writing-intent'
-import type { WritingContextProjection, WritingSelection } from './writing-types'
+import type { SegmentedWritingSubmitResult } from './writing-client'
+import type {
+  WritingCandidate,
+  WritingContextProjection,
+  WritingJobStatus,
+  WritingJobView,
+  WritingSelection,
+} from './writing-types'
 import {
   useWritingCompose,
   type WritingComposePorts,
@@ -133,6 +140,8 @@ function makeHarness(): FakeHarness {
       ownerResolutionCalls.push(ref)
       return 42
     }),
+    // P12：缺省探测返回 single，保证既有单次状态机测试不触网。
+    submitSegmentedWriting: vi.fn(async () => ({ kind: 'single' as const })),
   }
   return {
     ports,
@@ -1071,3 +1080,404 @@ describe('review round 1 修复回归', () => {
 // 防止未使用导入告警（类型交叉引用）
 const _selectionTypeCheck: WritingSelection = { kind: 'full' }
 void _selectionTypeCheck
+
+// ── #1501 P12：分段 Job 轮询、终态续跑与定时器清理 ──
+
+const SEGMENTED_RECEIPT = {
+  schema_version: 1,
+  request_id: 'req_1',
+  generation_id: 'gen_seg_1',
+  job_id: 'job_1',
+  plan_ref: 'plan_1',
+  segment_count: 3,
+  status: 'queued' as const,
+  accepted_editor_revision: 77,
+}
+
+const CANDIDATE: WritingCandidate = {
+  job_id: 'job_1',
+  ref: 'fwc_1',
+  markdown: '候选正文',
+  sha256: '9'.repeat(64),
+  note: {
+    note_id: NOTE.noteId,
+    note_revision: NOTE.revision,
+    note_snapshot_hash: NOTE.snapshotHash,
+  },
+  selection: { start_utf16: 0, end_utf16: 4 },
+  coverage: { complete: true, expected: 3, completed: 3, missing: [] },
+  segments: [
+    {
+      index: 0,
+      state: 'completed',
+      failure_code: null,
+      output_ref: 'fws_job_1-s0',
+      output_sha256: '1'.repeat(64),
+    },
+  ],
+}
+
+function jobView(overrides: Partial<WritingJobView> = {}): WritingJobView {
+  return {
+    jobId: 'job_1',
+    jobType: 'writing_context',
+    status: 'queued',
+    stage: null,
+    progress: 0,
+    lastError: null,
+    ...overrides,
+  }
+}
+
+function makeSegmentedHarness(options: {
+  jobs: readonly WritingJobView[]
+  candidate?: WritingCandidate | null
+  /** 第 N 次探测（同幂等键重放）返回的 Job 当前状态；缺省 queued。 */
+  receiptStatuses?: readonly WritingJobStatus[]
+  /** 第 N 次轮询返回传输错误（不消耗 jobs 序列）。 */
+  jobErrorIndexes?: readonly number[]
+}): {
+  ports: WritingComposePorts
+  probeCalls: Array<Parameters<NonNullable<WritingComposePorts['submitSegmentedWriting']>>[0]>
+  getJob: ReturnType<typeof vi.fn>
+} {
+  const harness = makeHarness()
+  const probeCalls: Array<Parameters<NonNullable<WritingComposePorts['submitSegmentedWriting']>>[0]> = []
+  let jobIndex = 0
+  let jobCalls = 0
+  const jobErrors = new Set(options.jobErrorIndexes ?? [])
+  const getJob = vi.fn(async () => {
+    const call = jobCalls
+    jobCalls += 1
+    if (jobErrors.has(call)) {
+      return {
+        ok: false as const,
+        error: {
+          code: 'network_error' as const,
+          status: 0,
+          retryable: false,
+          message: 'network_error',
+        },
+      }
+    }
+    const job = options.jobs[Math.min(jobIndex, options.jobs.length - 1)]
+    jobIndex += 1
+    return { ok: true as const, job }
+  })
+  const submitSegmentedWriting = vi.fn(async (input) => {
+    probeCalls.push(input)
+    const status = options.receiptStatuses?.[probeCalls.length - 1] ?? 'queued'
+    return {
+      kind: 'segmented' as const,
+      receipt: { ...SEGMENTED_RECEIPT, status },
+    }
+  })
+  return {
+    probeCalls,
+    getJob,
+    ports: {
+      ...harness.ports,
+      submitSegmentedWriting,
+      getWritingJob: getJob,
+      getWritingCandidate: vi.fn(async () =>
+        options.candidate === null
+          ? {
+              ok: false as const,
+              notReady: false,
+              error: {
+                code: 'writing_candidate_unavailable' as const,
+                status: 404,
+                retryable: false,
+                message: 'candidate unavailable',
+              },
+            }
+          : { ok: true as const, candidate: options.candidate ?? CANDIDATE },
+      ),
+    },
+  }
+}
+
+describe('#1501 P12 分段 Job：job_queued/轮询/终态/续跑', () => {
+  it('202 窄回执 → job_queued；不 attach SSE；completed 读回候选后 done', async () => {
+    const harness = makeSegmentedHarness({ jobs: [jobView({ status: 'completed' })] })
+    const { result } = renderHook(() =>
+      useWritingCompose(baseOptions({ ports: harness.ports })),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    expect(result.current.submission.stage).toBe('done')
+    expect(result.current.submission.candidate?.ref).toBe('fwc_1')
+    expect(result.current.submission.job?.jobId).toBe('job_1')
+    // 独立探测 + Job 轮询，不调用既有 SSE 提交端口。
+    expect(harness.probeCalls).toHaveLength(1)
+    expect(harness.probeCalls[0].contextMode).toBe('auto')
+    expect(harness.probeCalls[0].resumeJobId).toBeNull()
+    expect(harness.getJob).toHaveBeenCalledTimes(1)
+  })
+
+  it('queued 时按 jobPollIntervalMs 继续轮询，完成后停止（fake timers 不泄漏）', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = makeSegmentedHarness({
+        jobs: [jobView({ status: 'queued' }), jobView({ status: 'completed' })],
+      })
+      const { result } = renderHook(() =>
+        useWritingCompose(baseOptions({ ports: harness.ports })),
+      )
+      act(() => result.current.setQuery('分段改写'))
+      await act(async () => {
+        await result.current.submit(async () => SAVED)
+      })
+      expect(result.current.submission.stage).toBe('job_queued')
+      expect(result.current.submission.job?.status).toBe('queued')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      expect(result.current.submission.stage).toBe('done')
+      expect(result.current.submission.candidate?.markdown).toBe('候选正文')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000)
+      })
+      expect(harness.getJob).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('failed → 停止轮询、保留续跑入口；显式续跑带旧 job id 且不复用幂等键', async () => {
+    const harness = makeSegmentedHarness({
+      jobs: [jobView({ status: 'failed', lastError: 'segment_failed' })],
+    })
+    let keySeq = 0
+    const { result } = renderHook(() =>
+      useWritingCompose(
+        baseOptions({
+          ports: harness.ports,
+          newIdempotencyKey: () => `w1_${++keySeq}`,
+        }),
+      ),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    expect(result.current.submission.stage).toBe('error')
+    expect(result.current.submission.resumeJobId).toBe('job_1')
+
+    await act(async () => {
+      await result.current.resumeSegmentedJob()
+    })
+    expect(harness.probeCalls).toHaveLength(2)
+    expect(harness.probeCalls[1].resumeJobId).toBe('job_1')
+    // 服务端只允许 v1 续跑（auto+Resume → 409）。
+    expect(harness.probeCalls[1].contextMode).toBe('v1')
+    expect(harness.probeCalls[1].idempotencyKey).not.toBe(
+      harness.probeCalls[0].idempotencyKey,
+    )
+  })
+
+  it('failed 的稳定失败码透传（context_limit_exceeded 不泛化）', async () => {
+    const harness = makeSegmentedHarness({
+      jobs: [jobView({ status: 'failed', lastError: 'context_limit_exceeded' })],
+    })
+    const { result } = renderHook(() =>
+      useWritingCompose(baseOptions({ ports: harness.ports })),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    expect(result.current.submission.error?.code).toBe('context_limit_exceeded')
+  })
+
+  it('failed 的未知失败码泛化为 generation_failed', async () => {
+    const harness = makeSegmentedHarness({
+      jobs: [jobView({ status: 'failed', lastError: 'segment_failed' })],
+    })
+    const { result } = renderHook(() =>
+      useWritingCompose(baseOptions({ ports: harness.ports })),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    expect(result.current.submission.error?.code).toBe('generation_failed')
+  })
+
+  it('轮询传输失败不冒充可续跑（resumeJobId 保持 null）', async () => {
+    const harness = makeSegmentedHarness({ jobs: [jobView({ status: 'running' })] })
+    const getWritingJob = vi.fn(async () => ({
+      ok: false as const,
+      error: {
+        code: 'network_error' as const,
+        status: 0,
+        retryable: false,
+        message: 'network_error',
+      },
+    }))
+    const { result } = renderHook(() =>
+      useWritingCompose(
+        baseOptions({ ports: { ...harness.ports, getWritingJob } }),
+      ),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    expect(result.current.submission.stage).toBe('error')
+    expect(result.current.submission.resumeJobId).toBeNull()
+  })
+
+  it('cancelled → cancelled 终态并提供续跑（不伪造候选）', async () => {
+    const harness = makeSegmentedHarness({ jobs: [jobView({ status: 'cancelled' })] })
+    const { result } = renderHook(() =>
+      useWritingCompose(baseOptions({ ports: harness.ports })),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    expect(result.current.submission.stage).toBe('cancelled')
+    expect(result.current.submission.candidate).toBeNull()
+    expect(result.current.submission.resumeJobId).toBe('job_1')
+  })
+
+  it('卸载后停止轮询与续跑入口（fake timer 清理）', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = makeSegmentedHarness({ jobs: [jobView({ status: 'queued' })] })
+      const { result, unmount } = renderHook(() =>
+        useWritingCompose(baseOptions({ ports: harness.ports })),
+      )
+      act(() => result.current.setQuery('分段改写'))
+      await act(async () => {
+        await result.current.submit(async () => SAVED)
+      })
+      expect(harness.getJob).toHaveBeenCalledTimes(1)
+      unmount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000)
+      })
+      expect(harness.getJob).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('重试遇到既有 failed Job（202 当前状态 failed）→ 继续轮询并给出 Resume', async () => {
+    const harness = makeSegmentedHarness({
+      jobs: [jobView({ status: 'failed', lastError: 'segment_failed' })],
+      receiptStatuses: ['queued', 'failed'],
+      jobErrorIndexes: [0],
+    })
+    const { result } = renderHook(() =>
+      useWritingCompose(baseOptions({ ports: harness.ports })),
+    )
+    act(() => result.current.setQuery('分段改写'))
+    await act(async () => {
+      await result.current.submit(async () => SAVED)
+    })
+    // 首次轮询传输失败 → 可重试，但尚未确认 Job 可续跑。
+    expect(result.current.submission.stage).toBe('error')
+    expect(result.current.submission.resumeJobId).toBeNull()
+
+    await act(async () => {
+      await result.current.retrySameSubmission()
+    })
+    // 同一幂等键重放拿到既有 Job 的 failed 状态：不得判成 invalid_response。
+    expect(harness.probeCalls).toHaveLength(2)
+    expect(harness.probeCalls[1].contextMode).toBe('auto')
+    expect(result.current.submission.stage).toBe('error')
+    expect(result.current.submission.resumeJobId).toBe('job_1')
+  })
+
+  it('重试遇到既有 running Job（202 当前状态 running）→ 继续轮询直到完成', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = makeSegmentedHarness({
+        jobs: [jobView({ status: 'running' }), jobView({ status: 'completed' })],
+        receiptStatuses: ['queued', 'running'],
+        jobErrorIndexes: [0],
+      })
+      const { result } = renderHook(() =>
+        useWritingCompose(baseOptions({ ports: harness.ports })),
+      )
+      act(() => result.current.setQuery('分段改写'))
+      await act(async () => {
+        await result.current.submit(async () => SAVED)
+      })
+      expect(result.current.submission.stage).toBe('error')
+
+      await act(async () => {
+        await result.current.retrySameSubmission()
+      })
+      expect(result.current.submission.stage).toBe('job_queued')
+      expect(result.current.submission.job?.status).toBe('running')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      expect(result.current.submission.stage).toBe('done')
+      expect(result.current.submission.candidate?.ref).toBe('fwc_1')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('探测未返回时取消 → 不开始轮询；旧探测晚到也不覆盖重发的新 Job', async () => {
+    const harness = makeSegmentedHarness({
+      jobs: [jobView({ jobId: 'job_new', status: 'queued' })],
+    })
+    let resolveFirst!: (value: SegmentedWritingSubmitResult) => void
+    const firstProbe = new Promise<SegmentedWritingSubmitResult>((resolve) => {
+      resolveFirst = resolve
+    })
+    let probeCount = 0
+    const submitSegmentedWriting = vi.fn(() => {
+      probeCount += 1
+      if (probeCount === 1) return firstProbe
+      return Promise.resolve({
+        kind: 'segmented' as const,
+        receipt: { ...SEGMENTED_RECEIPT, job_id: 'job_new' },
+      })
+    })
+    const { result } = renderHook(() =>
+      useWritingCompose(
+        baseOptions({
+          ports: { ...harness.ports, submitSegmentedWriting },
+        }),
+      ),
+    )
+    const flush = async (): Promise<void> => {
+      await act(async () => {
+        for (let index = 0; index < 6; index += 1) await Promise.resolve()
+      })
+    }
+    act(() => result.current.setQuery('分段改写'))
+    act(() => {
+      void result.current.submit(async () => SAVED)
+    })
+    await flush()
+    expect(submitSegmentedWriting).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.cancel())
+    expect(result.current.submission.stage).toBe('cancelled')
+    await act(async () => {
+      resolveFirst({ kind: 'segmented', receipt: SEGMENTED_RECEIPT })
+    })
+    await flush()
+    expect(result.current.submission.stage).toBe('cancelled')
+    expect(harness.getJob).not.toHaveBeenCalled()
+
+    // 取消后立刻重发：新尝试的 Job 生效，旧探测不再能复活/覆盖。
+    act(() => {
+      void result.current.submit(async () => SAVED)
+    })
+    await flush()
+    expect(result.current.submission.stage).toBe('job_queued')
+    expect(result.current.submission.job?.jobId).toBe('job_new')
+    expect(harness.getJob).toHaveBeenCalledTimes(1)
+  })
+})

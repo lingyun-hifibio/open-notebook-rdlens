@@ -32,6 +32,7 @@ import {
   normalizeNoteApiError,
 } from '@/lib/research/notes/note-client'
 import {
+  buildCandidateFragmentSource,
   buildFragmentSource,
   buildFragmentTarget,
   computeInsertedRange,
@@ -48,6 +49,7 @@ import { noteErrorLabelKey } from './note-ui-labels'
 import type {
   ExcerptSourcePayload,
   NoteWorkspaceEditorHandle,
+  WritingCandidatePreview,
 } from './NoteWorkspaceProvider'
 
 export interface ExcerptInsertDialogProps {
@@ -72,6 +74,8 @@ interface PendingInsert {
   readonly kind: 'machine' | 'existing' | 'new'
   readonly noteId: string | null
   readonly request: NoteD2FragmentInsertRequest | NoteD2FragmentCreateRequest
+  /** 目标文档在构造请求时的正文快照（409 后用于计算插入后光标）。 */
+  readonly beforeContent?: string
 }
 
 const SELECTION_ERROR_KEYS: Record<string, string> = {
@@ -129,11 +133,22 @@ export function ExcerptInsertDialog({
 
   const currentNote = editor?.state.note ?? null
   const currentContent = editor?.state.content ?? ''
+  /**
+   * #1501 P12：分段候选模式。目标 Note/选取在生成时锁定（不可改），
+   * 确认来源固定为 `writing_candidate`（版本形 `<rev>:<hash>`）。
+   */
+  const candidate = source?.writingCandidate ?? null
 
   // 打开新来源时复位（对话框不跨来源复用状态）。
   useEffect(() => {
     if (source === null) return
-    const initial = source.initialSelection
+    const initial =
+      source.writingCandidate !== undefined
+        ? {
+            start: source.writingCandidate.selection.start_utf16,
+            end: source.writingCandidate.selection.end_utf16,
+          }
+        : source.initialSelection
     const fallbackEnd = source.text.length
     if (initial !== null && initial !== undefined && initial.end > initial.start) {
       setSelection({ start: initial.start, end: initial.end })
@@ -147,8 +162,16 @@ export function ExcerptInsertDialog({
     setChosenNoteId(null)
     setFreshTarget(null)
     setBusy(false)
-    setTargetKind(currentNote !== null ? 'current' : 'new')
-    setTargetSelection({ start: currentContent.length, end: currentContent.length })
+    if (source.writingCandidate !== undefined) {
+      setTargetKind('existing')
+      setTargetSelection({
+        start: source.writingCandidate.selection.start_utf16,
+        end: source.writingCandidate.selection.end_utf16,
+      })
+    } else {
+      setTargetKind(currentNote !== null ? 'current' : 'new')
+      setTargetSelection({ start: currentContent.length, end: currentContent.length })
+    }
     setNewTitle((source.title || t('research.notes.excerpt.defaultTitle')).slice(0, 80))
     // 只在来源变化时复位；当前文档内容后续变化不影响已打开的确认层。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -162,6 +185,8 @@ export function ExcerptInsertDialog({
 
   const resolvedSelection = useMemo(() => {
     if (source === null) return null
+    // 候选模式的 selection 是原 Note 坐标，不能用于解析候选 Markdown 前缀。
+    if (source.writingCandidate !== undefined) return null
     if (selection.end <= selection.start) return null
     return resolveExcerptSelection(source.text, {
       kind: 'range',
@@ -171,7 +196,11 @@ export function ExcerptInsertDialog({
   }, [selection.end, selection.start, source])
 
   const excerptPreview =
-    resolvedSelection !== null && resolvedSelection.ok ? resolvedSelection.excerpt : ''
+    candidate !== null
+      ? candidate.markdown
+      : resolvedSelection !== null && resolvedSelection.ok
+        ? resolvedSelection.excerpt
+        : ''
 
   async function loadFreshTarget(noteId: string): Promise<void> {
     setLoadingTarget(true)
@@ -199,6 +228,113 @@ export function ExcerptInsertDialog({
     } finally {
       setLoadingTarget(false)
     }
+  }
+
+  /**
+   * #1501 P12：候选确认。目标锁定为生成时的原 Note/原选区，来源固定为
+   * `writing_candidate`（`source_selection` = 候选全文，版本 = 原 Note 快照）。
+   * 覆盖不完整/正文为空时不可应用（按钮同时禁用），不自动改选目标。
+   */
+  async function insertWritingCandidate(cand: WritingCandidatePreview): Promise<void> {
+    if (busy || isAdminReadonly) return
+    setSelectionError(null)
+    setTargetError(null)
+    if (!cand.coverage.complete || cand.markdown.length === 0) {
+      setTargetError('note_request_invalid')
+      return
+    }
+    const target = buildFragmentTarget(cand.noteContent, {
+      start: cand.selection.start_utf16,
+      end: cand.selection.end_utf16,
+    })
+    if (target === null) {
+      setTargetError('note_request_invalid')
+      return
+    }
+    const built = buildCandidateFragmentSource({
+      jobId: cand.jobId,
+      note: {
+        note_id: cand.noteId,
+        note_revision: cand.noteRevision,
+        note_snapshot_hash: cand.noteSnapshotHash,
+      },
+      markdown: cand.markdown,
+    })
+    if (!built.ok) {
+      setSelectionError(SELECTION_ERROR_KEYS[built.reason] ?? 'research.notes.excerpt.errors.empty')
+      return
+    }
+    // 候选 Note 恰是当前打开的文档：走编辑器既有待应用状态机，保证编辑态一致。
+    if (
+      editor !== null &&
+      editor.state.status === 'ready' &&
+      editor.state.note?.note_id === cand.noteId
+    ) {
+      const flush = editor.actions.flushForInsert ?? editor.actions.flushBeforeLeave
+      const blocked = await flush()
+      if (blocked !== null) {
+        setTargetError(
+          blocked === 'conflict'
+            ? 'note_revision_conflict'
+            : blocked === 'restricted'
+              ? 'note_access_restricted'
+              : blocked === 'unknown'
+                ? 'note_store_unavailable'
+                : 'editor_not_saved',
+        )
+        return
+      }
+      if (editor.actions.insertFragment === undefined) {
+        setTargetError('note_edit_schema_unsupported')
+        return
+      }
+      setBusy(true)
+      try {
+        const result = await editor.actions.insertFragment(
+          { target, source: built.source },
+          { start: cand.selection.start_utf16, end: cand.selection.end_utf16 },
+        )
+        if (result.ok) {
+          onInserted(cand.noteId, {
+            start: result.insertedRange.end,
+            end: result.insertedRange.end,
+          })
+          toast({ title: t('research.notes.excerpt.inserted') })
+          onClose()
+          return
+        }
+        setTargetError(result.code)
+        if (result.retryable) {
+          setPendingInsert({
+            kind: 'machine',
+            noteId: cand.noteId,
+            request: {
+              mutation_id: result.pendingMutationId ?? newNoteMutationId(),
+              expected_revision: cand.noteRevision,
+              target,
+              source: built.source,
+            },
+          })
+        }
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    const request: NoteD2FragmentInsertRequest = {
+      mutation_id: newNoteMutationId(),
+      expected_revision: cand.noteRevision,
+      target,
+      source: built.source,
+    }
+    const pending: PendingInsert = {
+      kind: 'existing',
+      noteId: cand.noteId,
+      request,
+      beforeContent: cand.noteContent,
+    }
+    setPendingInsert(pending)
+    await sendPending(pending)
   }
 
   function handleTargetKindChange(kind: TargetKind): void {
@@ -237,6 +373,10 @@ export function ExcerptInsertDialog({
   async function handleInsert(): Promise<void> {
     if (source === null || busy) return
     setTargetError(null)
+    if (source.writingCandidate !== undefined) {
+      await insertWritingCandidate(source.writingCandidate)
+      return
+    }
     const built = buildFragmentSource({
       sourceKind: source.sourceKind,
       sourceId: source.sourceId,
@@ -373,7 +513,7 @@ export function ExcerptInsertDialog({
       const request = pending.request as NoteD2FragmentInsertRequest
       await insertNoteFragmentD2(projectId, noteId, request)
       const fresh = await readBack(noteId)
-      const before = freshTarget?.note.content ?? ''
+      const before = pending.beforeContent ?? freshTarget?.note.content ?? ''
       const inserted = computeInsertedRange(before, fresh.content)
       onInserted(noteId, {
         start: inserted?.end ?? fresh.content.length,
@@ -437,8 +577,17 @@ export function ExcerptInsertDialog({
           <div className="min-w-0">
             <h3 className="text-sm font-semibold">{t('research.notes.excerpt.title')}</h3>
             <p className="truncate text-xs text-muted-foreground" data-testid="excerpt-source-label">
-              {t(sourceKindLabelKey(source.sourceKind))} · {source.title}
-              {source.sourceVersion !== null ? ` · ${source.sourceVersion}` : ''}
+              {source.writingCandidate !== undefined
+                ? t('research.notes.excerpt.sourceKinds.candidate')
+                : t(sourceKindLabelKey(source.sourceKind))}{' '}
+              · {source.title}
+              {source.writingCandidate !== undefined
+                ? ` · ${t('research.notes.editor.revision', {
+                    revision: source.writingCandidate.noteRevision,
+                  })}`
+                : source.sourceVersion !== null
+                  ? ` · ${source.sourceVersion}`
+                  : ''}
             </p>
           </div>
           <Button
@@ -470,20 +619,24 @@ export function ExcerptInsertDialog({
             }}
           />
           <div className="flex flex-wrap items-center gap-3 text-xs">
-            <span data-testid="excerpt-selection-range">
-              {t('research.notes.excerpt.selectionRange', {
-                start: selection.start,
-                end: selection.end,
-              })}
-            </span>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setSelection({ start: 0, end: source.text.length })}
-              data-testid="excerpt-select-all"
-            >
-              {t('research.notes.excerpt.selectAll')}
-            </Button>
+            {candidate === null && (
+              <>
+                <span data-testid="excerpt-selection-range">
+                  {t('research.notes.excerpt.selectionRange', {
+                    start: selection.start,
+                    end: selection.end,
+                  })}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSelection({ start: 0, end: source.text.length })}
+                  data-testid="excerpt-select-all"
+                >
+                  {t('research.notes.excerpt.selectAll')}
+                </Button>
+              </>
+            )}
             <span className="text-muted-foreground">
               {t('research.notes.excerpt.utf16Hint')}
             </span>
@@ -506,6 +659,45 @@ export function ExcerptInsertDialog({
           <p className="text-xs font-medium text-muted-foreground">
             {t('research.notes.excerpt.stepTarget')}
           </p>
+          {candidate !== null ? (
+            <div className="space-y-1" data-testid="excerpt-candidate-target">
+              <p className="text-sm" data-testid="excerpt-candidate-note">
+                {t('research.notes.excerpt.candidate.targetLocked', {
+                  title: candidate.noteTitle,
+                  revision: candidate.noteRevision,
+                })}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {t('research.notes.excerpt.candidate.selectionLocked', {
+                  start: candidate.selection.start_utf16,
+                  end: candidate.selection.end_utf16,
+                })}
+              </p>
+              <p className="text-xs" data-testid="excerpt-candidate-coverage">
+                {t('research.notes.excerpt.candidate.coverage', {
+                  completed: candidate.coverage.completed,
+                  expected: candidate.coverage.expected,
+                })}
+              </p>
+              {candidate.coverage.missing.length > 0 && (
+                <p className="text-xs text-destructive" data-testid="excerpt-candidate-missing">
+                  {t('research.notes.excerpt.candidate.missing', {
+                    segments: candidate.coverage.missing.map((item) => item.index).join(', '),
+                  })}
+                </p>
+              )}
+              {candidate.segments.some((segment) => segment.failure_code !== null) && (
+                <p className="text-xs text-destructive" data-testid="excerpt-candidate-failures">
+                  {t('research.notes.excerpt.candidate.failures', {
+                    segments: candidate.segments
+                      .filter((segment) => segment.failure_code !== null)
+                      .map((segment) => `#${segment.index} ${segment.failure_code ?? ''}`)
+                      .join(', '),
+                  })}
+                </p>
+              )}
+            </div>
+          ) : (
           <div className="space-y-1">
             {currentNote !== null && (
               <label className="flex items-start gap-2 text-sm">
@@ -545,8 +737,9 @@ export function ExcerptInsertDialog({
               <span>{t('research.notes.excerpt.target.existing')}</span>
             </label>
           </div>
+          )}
 
-          {targetKind === 'new' && (
+          {candidate === null && targetKind === 'new' && (
             <div className="space-y-1">
               <Label htmlFor="excerpt-new-title">{t('research.notes.titleLabel')}</Label>
               <Input
@@ -559,7 +752,7 @@ export function ExcerptInsertDialog({
             </div>
           )}
 
-          {targetKind === 'existing' && (
+          {candidate === null && targetKind === 'existing' && (
             <div className="space-y-2">
               {catalog.isLoading && (
                 <p className="text-xs text-muted-foreground">{t('common.loading')}</p>
@@ -652,6 +845,10 @@ export function ExcerptInsertDialog({
                     })()
                     return
                   }
+                  if (source.writingCandidate !== undefined) {
+                    void sendPending(pendingInsert)
+                    return
+                  }
                   const built = buildFragmentSource({
                     sourceKind: source.sourceKind,
                     sourceId: source.sourceId,
@@ -691,7 +888,9 @@ export function ExcerptInsertDialog({
               busy ||
               isAdminReadonly ||
               excerptPreview.length === 0 ||
-              (targetKind === 'existing' && freshTarget === null) ||
+              (candidate !== null &&
+                (!candidate.coverage.complete || candidate.markdown.length === 0)) ||
+              (candidate === null && targetKind === 'existing' && freshTarget === null) ||
               (targetKind === 'new' && newTitle.trim().length === 0)
             }
             data-testid="excerpt-insert"

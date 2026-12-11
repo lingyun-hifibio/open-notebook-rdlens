@@ -28,6 +28,7 @@ vi.mock('../api', async (importOriginal) => {
     buildResearchUrl: apiMocks.buildResearchUrl,
     getResearchChatSession: apiMocks.getResearchChatSession,
     getSourceChatSession: apiMocks.getSourceChatSession,
+    requireResearchGateway: () => '',
   }
 })
 
@@ -42,13 +43,17 @@ vi.mock('@/lib/api/client', async (importOriginal) => {
 
 import {
   createWritingSession,
+  getWritingCandidate,
   getWritingContext,
   locateWritingResultMessage,
   normalizeWritingApiError,
   normalizeWritingHttpFailure,
   parseWritingContextProjection,
   resolveWritingResultMessage,
+  submitSegmentedWriting,
   submitWritingSubmission,
+  WRITING_CONTEXT_HEADER,
+  WRITING_RESUME_HEADER,
   writingOwnerUserId,
   writingResponseLanguage,
 } from './writing-client'
@@ -546,5 +551,445 @@ describe('语言与 owner 映射', () => {
     expect(writingOwnerUserId('-1')).toBeNull()
     expect(writingOwnerUserId('abc')).toBeNull()
     expect(writingOwnerUserId(null)).toBeNull()
+  })
+})
+
+// ── #1501 P12：分段提交 + 候选读回 ──
+
+const SESSION_REF = {
+  domain: 'research',
+  kind: 'global',
+  projectId: 'p_demo',
+  sessionId: 'sess a/1',
+  sourceId: null,
+} as const
+
+const SEGMENTED_RECEIPT = {
+  schema_version: 1,
+  request_id: 'req_1',
+  generation_id: 'gen_1',
+  job_id: 'job_1',
+  plan_ref: 'plan_1',
+  segment_count: 3,
+  status: 'queued',
+  accepted_editor_revision: 7,
+}
+
+/**
+ * Golden：从服务端 `writing_submission.WRITING_RECEIPT_KEYS` / `writing_receipt()`
+ *（origin/main）复制的 10 键 202 受理回执，不手写键集。
+ */
+const SINGLE_RECEIPT = {
+  session_ref: {
+    domain: 'research',
+    kind: 'global',
+    project_id: 'p_demo',
+    session_id: 'sess a/1',
+    source_id: null,
+  },
+  draft_token: 'draft_a',
+  idempotency_key: 'w1_key',
+  acceptance_state: 'accepted',
+  generation_id: 'gen_1',
+  generation_state: 'accepted',
+  accepted_editor_revision: 5,
+  editor_intent_hash: 'b'.repeat(64),
+  submitted_draft_text: '请改写选段',
+  context_report: null,
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as Response
+}
+
+/** 单次路径已有 Job 时，服务端直接回放 SSE（即使探测请求 Accept JSON）。 */
+function sseResponse(status = 200): { response: Response; cancel: ReturnType<typeof vi.fn> } {
+  const cancel = vi.fn(async () => {})
+  const response = {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null,
+    },
+    body: { cancel },
+    json: async () => {
+      throw new SyntaxError('Unexpected token < in JSON')
+    },
+  } as unknown as Response
+  return { response, cancel }
+}
+
+describe('submitSegmentedWriting：202 窄回执与头协商', () => {
+  let fetchMock: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  it('默认 auto：POST 独立请求、仅一次 fetch、不 attach SSE，返回窄回执', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(202, SEGMENTED_RECEIPT))
+    const result = await submitSegmentedWriting({
+      projectId: 'p_demo',
+      sessionRef: SESSION_REF,
+      request: REQUEST,
+      idempotencyKey: 'w1_key',
+    })
+    expect(result).toEqual({ kind: 'segmented', receipt: SEGMENTED_RECEIPT })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(apiMocks.openResearchWritingStream).not.toHaveBeenCalled()
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe(
+      '/v1/research/projects/p_demo/chat/sessions/sess%20a%2F1/writing',
+    )
+    expect(init.method).toBe('POST')
+    expect(init.headers.Accept).toBe('application/json')
+    expect(init.headers['X-Research-Session-Contract']).toBe('research-session-v1')
+    expect(init.headers['X-Research-Contract']).toBe('c05-v1')
+    expect(init.headers[WRITING_CONTEXT_HEADER]).toBe('auto')
+    expect(init.headers['Idempotency-Key']).toBe('w1_key')
+    expect(init.headers[WRITING_RESUME_HEADER]).toBeUndefined()
+    expect(JSON.parse(init.body)).toEqual(REQUEST)
+  })
+
+  it('显式 v1 强制分段；source 会话用 v1 契约头与 source 路径', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(202, SEGMENTED_RECEIPT))
+    await submitSegmentedWriting({
+      projectId: 'p_demo',
+      sessionRef: {
+        domain: 'research',
+        kind: 'source',
+        projectId: 'p_demo',
+        sessionId: 'sess_s',
+        sourceId: 'src_1',
+      },
+      request: REQUEST,
+      idempotencyKey: 'w1_key',
+      contextMode: 'v1',
+    })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe(
+      '/v1/research/projects/p_demo/sources/src_1/chat/sessions/sess_s/writing',
+    )
+    expect(init.headers[WRITING_CONTEXT_HEADER]).toBe('v1')
+    expect(init.headers['X-Research-Contract']).toBe('v1')
+  })
+
+  it('真实 10 键单次回执 → kind single（未知新键忽略；继续既有单次路径）', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(202, SINGLE_RECEIPT))
+    const result = await submitSegmentedWriting({
+      projectId: 'p_demo',
+      sessionRef: SESSION_REF,
+      request: REQUEST,
+      idempotencyKey: 'w1_key',
+    })
+    expect(result).toEqual({ kind: 'single' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValue(
+      jsonResponse(202, { ...SINGLE_RECEIPT, forward_compatible_hint: 'ignored' }),
+    )
+    const tolerant = await submitSegmentedWriting({
+      projectId: 'p_demo',
+      sessionRef: SESSION_REF,
+      request: REQUEST,
+      idempotencyKey: 'w1_key',
+    })
+    expect(tolerant).toEqual({ kind: 'single' })
+  })
+
+  it('显式续跑只加 Resume 头；不合法的续跑 id 不当作续跑', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(202, SEGMENTED_RECEIPT))
+    await submitSegmentedWriting({
+      projectId: 'p_demo',
+      sessionRef: SESSION_REF,
+      request: REQUEST,
+      idempotencyKey: 'w1_key',
+      resumeJobId: 'job_failed_1',
+    })
+    expect(fetchMock.mock.calls[0][1].headers[WRITING_RESUME_HEADER]).toBe('job_failed_1')
+
+    fetchMock.mockClear()
+    await submitSegmentedWriting({
+      projectId: 'p_demo',
+      sessionRef: SESSION_REF,
+      request: REQUEST,
+      idempotencyKey: 'w1_key',
+      resumeJobId: '   ',
+    })
+    expect(fetchMock.mock.calls[0][1].headers[WRITING_RESUME_HEADER]).toBeUndefined()
+  })
+
+  it('重放既有计划的 202 当前状态（running/completed/failed）→ 仍按分段回执接收', async () => {
+    for (const status of ['queued', 'running', 'completed', 'failed'] as const) {
+      fetchMock.mockResolvedValue(
+        jsonResponse(202, { ...SEGMENTED_RECEIPT, status }),
+      )
+      const result = await submitSegmentedWriting({
+        projectId: 'p_demo',
+        sessionRef: SESSION_REF,
+        request: REQUEST,
+        idempotencyKey: 'w1_key',
+      })
+      expect(result).toMatchObject({ kind: 'segmented', receipt: { status } })
+    }
+  })
+
+  it('探测命中既有 Job 的 SSE 回放 → 取消流并回退既有单次传输', async () => {
+    const { response, cancel } = sseResponse(200)
+    fetchMock.mockResolvedValue(response)
+    const result = await submitSegmentedWriting({
+      projectId: 'p_demo',
+      sessionRef: SESSION_REF,
+      request: REQUEST,
+      idempotencyKey: 'w1_key',
+    })
+    expect(result).toEqual({ kind: 'single' })
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('非闭集/非法窄回执 → invalid_response（不冒充受理）', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(202, { ...SEGMENTED_RECEIPT, status: 'paused' }),
+    )
+    await expect(
+      submitSegmentedWriting({
+        projectId: 'p_demo',
+        sessionRef: SESSION_REF,
+        request: REQUEST,
+        idempotencyKey: 'w1_key',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_response' })
+
+    fetchMock.mockResolvedValue(
+      jsonResponse(202, { ...SEGMENTED_RECEIPT, extra: true }),
+    )
+    await expect(
+      submitSegmentedWriting({
+        projectId: 'p_demo',
+        sessionRef: SESSION_REF,
+        request: REQUEST,
+        idempotencyKey: 'w1_key',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
+  it('503/422 稳定码映射为写作错误，不暴露段正文', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(503, {
+        detail: { code: 'writing_segmented_unavailable', message: 'segmented writing disabled' },
+      }),
+    )
+    await expect(
+      submitSegmentedWriting({
+        projectId: 'p_demo',
+        sessionRef: SESSION_REF,
+        request: REQUEST,
+        idempotencyKey: 'w1_key',
+        contextMode: 'v1',
+      }),
+    ).rejects.toMatchObject({ code: 'writing_segmented_unavailable' })
+
+    fetchMock.mockResolvedValue(
+      jsonResponse(422, { detail: { code: 'context_limit_exceeded' } }),
+    )
+    await expect(
+      submitSegmentedWriting({
+        projectId: 'p_demo',
+        sessionRef: SESSION_REF,
+        request: REQUEST,
+        idempotencyKey: 'w1_key',
+      }),
+    ).rejects.toMatchObject({ code: 'context_limit_exceeded' })
+  })
+
+  it('网络失败 → network_error（可重试）', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'))
+    await expect(
+      submitSegmentedWriting({
+        projectId: 'p_demo',
+        sessionRef: SESSION_REF,
+        request: REQUEST,
+        idempotencyKey: 'w1_key',
+      }),
+    ).rejects.toMatchObject({ code: 'network_error', retryable: true })
+  })
+})
+
+describe('getWritingCandidate：只读候选投影', () => {
+  const MARKDOWN = '候选正文'
+  /**
+   * Golden：服务端 `WritingCandidateReadback.to_dict()`（completed）真实 DTO。
+   * GET readback 的 completed 段是 5 键（`writing_candidate_readback`，
+   * writing_candidate.py:815-848）：index/state/failure_code/output_ref/
+   * output_sha256，**不含 start/end**。6 键 `_SEGMENT_KEYS`
+   * （:173-180 / 542-558）只存在于 candidate artifact 内部 schema，不是
+   * GET 读回形状；未完成 Job 的 `_status_readback`（:1288-1313）同样是 5 键。
+   */
+  const CANDIDATE_BODY = {
+    job_id: 'job_1',
+    status: 'completed',
+    candidate: { ref: 'fwc_1', markdown: MARKDOWN, sha256: '9'.repeat(64) },
+    note: {
+      note_id: 'note_abc',
+      note_revision: 4,
+      note_snapshot_hash: 'a'.repeat(64),
+    },
+    // Note 坐标：与候选正文长度不可比（真实 DTO 不要求 end<=markdown.length）。
+    selection: { start_utf16: 0, end_utf16: MARKDOWN.length + 2 },
+    coverage: { complete: true, expected: 3, completed: 3, missing: [] },
+    segments: [
+      {
+        index: 0,
+        state: 'completed',
+        failure_code: null,
+        output_ref: 'fws_job_1-s0',
+        output_sha256: '1'.repeat(64),
+      },
+      {
+        index: 1,
+        state: 'completed',
+        failure_code: null,
+        output_ref: 'fws_job_1-s1',
+        output_sha256: '2'.repeat(64),
+      },
+      {
+        index: 2,
+        state: 'completed',
+        failure_code: null,
+        output_ref: 'fws_job_1-s2',
+        output_sha256: '3'.repeat(64),
+      },
+    ],
+    missing: [],
+    created_at: '2026-12-11T00:00:00Z',
+  }
+  let fetchMock: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  it('GET 带两个契约头且无 Content-Type；成功返回候选与锁定 Note/选区', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, CANDIDATE_BODY))
+    const result = await getWritingCandidate('p_demo', 'job_1', 'global')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.candidate.ref).toBe('fwc_1')
+    expect(result.candidate.markdown).toBe(MARKDOWN)
+    expect(result.candidate.note.note_revision).toBe(4)
+    expect(result.candidate.selection).toEqual({
+      start_utf16: 0,
+      end_utf16: MARKDOWN.length + 2,
+    })
+    expect(result.candidate.segments[0]).toMatchObject({
+      output_ref: 'fws_job_1-s0',
+      state: 'completed',
+      failure_code: null,
+    })
+    expect(result.candidate.segments[0].start_utf16).toBeUndefined()
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/v1/research/projects/p_demo/jobs/job_1/writing-candidate')
+    expect(init.method).toBe('GET')
+    expect(init.headers.Accept).toBe('application/json')
+    expect(init.headers['X-Research-Session-Contract']).toBe('research-session-v1')
+    expect(init.headers['X-Research-Contract']).toBe('c05-v1')
+    expect(init.headers['Content-Type']).toBeUndefined()
+  })
+
+  it('未完成（candidate=null, running）→ notReady，提示可稍后查看', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, {
+        ...CANDIDATE_BODY,
+        status: 'running',
+        candidate: null,
+        coverage: {
+          complete: false,
+          expected: 3,
+          completed: 1,
+          missing: [
+            { index: 1, reason: 'writing_candidate_not_ready' },
+            { index: 2, reason: 'writing_candidate_not_ready' },
+          ],
+        },
+        // `_status_readback`（writing_candidate.py:1288-1313）5 键段：
+        // index/state/failure_code/output_ref/output_sha256。
+        segments: [
+          {
+            index: 0,
+            state: 'completed',
+            failure_code: null,
+            output_ref: 'fws_job_1-s0',
+            output_sha256: '1'.repeat(64),
+          },
+          {
+            index: 1,
+            state: 'pending',
+            failure_code: null,
+            output_ref: null,
+            output_sha256: null,
+          },
+          {
+            index: 2,
+            state: 'pending',
+            failure_code: null,
+            output_ref: null,
+            output_sha256: null,
+          },
+        ],
+        missing: [
+          { index: 1, reason: 'writing_candidate_not_ready' },
+          { index: 2, reason: 'writing_candidate_not_ready' },
+        ],
+      }),
+    )
+    const result = await getWritingCandidate('p_demo', 'job_1', 'global')
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.notReady).toBe(true)
+    expect(result.error.code).toBe('writing_candidate_not_ready')
+  })
+
+  it('404（flag 关闭）→ writing_candidate_unavailable，不冒充会话不存在', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(404, { detail: { code: 'session_not_found' } }),
+    )
+    const result = await getWritingCandidate('p_demo', 'job_1', 'global')
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('writing_candidate_unavailable')
+  })
+
+  it('身份/哈希/选区越界 → invalid_response（fail-closed）', async () => {
+    for (const body of [
+      { ...CANDIDATE_BODY, job_id: 'job_other' },
+      { ...CANDIDATE_BODY, candidate: { ...CANDIDATE_BODY.candidate, sha256: 'short' } },
+      {
+        ...CANDIDATE_BODY,
+        selection: { start_utf16: 3, end_utf16: 3 },
+      },
+      {
+        ...CANDIDATE_BODY,
+        coverage: { complete: true, expected: 3, completed: 3, missing: [{ index: 1, reason: 'x' }] },
+      },
+      {
+        ...CANDIDATE_BODY,
+        segments: [{ index: 0, state: 'completed', failure_code: null }],
+      },
+    ]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse(200, body))
+      const result = await getWritingCandidate('p_demo', 'job_1', 'global')
+      expect(result.ok).toBe(false)
+      if (result.ok) continue
+      expect(result.error.code).toBe('invalid_response')
+    }
   })
 })

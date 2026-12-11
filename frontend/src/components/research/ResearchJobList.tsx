@@ -290,6 +290,7 @@ export function ResearchJobCard({
   onCancel,
   onCoverageRetry,
   onCitationJump,
+  onViewWritingCandidate,
   detail,
   onRequestDetails,
 }: {
@@ -299,6 +300,8 @@ export function ResearchJobCard({
   onCancel?: (jobId: string) => void
   onCoverageRetry?: (jobId: string) => Promise<boolean>
   onCitationJump?: (citation: ResearchCitationDisplayItem) => void
+  /** #1501 P12：`writing_context` 完成后查看候选（仅回调存在时渲染）。 */
+  onViewWritingCandidate?: (jobId: string) => void
   /**
    * #1502 P7：该 Job 的按需详情投影。未提供 = 该消费面不接详情，
    * 卡片只渲染列表行自足字段（不猜测详情）。
@@ -410,6 +413,20 @@ export function ResearchJobCard({
         ) : null
       )}
 
+      {/* #1501 P12：分段写作候选入口（不暴露段正文，只给查看动作）。 */}
+      {job.job_type === 'writing_context' && job.status === 'completed' && (
+        onViewWritingCandidate !== undefined ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onViewWritingCandidate(job.job_id)}
+            data-testid={`view-candidate-${job.job_id}`}
+          >
+            {t('research.notes.writing.candidate.view')}
+          </Button>
+        ) : null
+      )}
+
       {(isCoverage || job.coverage !== undefined) && (
         <CoverageJobDetails
           job={job}
@@ -455,12 +472,14 @@ export function ResearchJobList({
   onCancel,
   onCoverageRetry,
   onCitationJump,
+  onViewWritingCandidate,
 }: {
   jobs: ResearchJob[]
   isCreating: boolean
   onCancel?: (jobId: string) => void
   onCoverageRetry?: (jobId: string) => Promise<boolean>
   onCitationJump?: (citation: ResearchCitationDisplayItem) => void
+  onViewWritingCandidate?: (jobId: string) => void
 }) {
   const { t } = useTranslation()
 
@@ -484,6 +503,7 @@ export function ResearchJobList({
           onCancel={onCancel}
           onCoverageRetry={onCoverageRetry}
           onCitationJump={onCitationJump}
+          onViewWritingCandidate={onViewWritingCandidate}
         />
       ))}
     </div>

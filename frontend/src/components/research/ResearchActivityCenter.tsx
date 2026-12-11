@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
@@ -12,6 +12,9 @@ import {
 import { partitionAndSortJobs } from '@/lib/research/jobs'
 import { readStoredJobIds } from '@/lib/hooks/use-research-jobs'
 import { ResearchJobCard } from './ResearchJobList'
+import { getWritingCandidate } from '@/lib/research/notes/writing-client'
+import { writingApiErrorLabelKey } from '@/lib/research/notes/writing-ui-labels'
+import type { WritingCandidate } from '@/lib/research/notes/writing-types'
 import type { ResearchCitationDisplayItem, ResearchJob } from '@/lib/research/types'
 
 /** History 客户端切片步长：Show more 每批揭示条数（H2：有界 DOM）。 */
@@ -73,6 +76,41 @@ export function ResearchActivityCenter({
     localModelUnavailableMessage,
   )
   const [historyVisibleCount, setHistoryVisibleCount] = useState(HISTORY_SLICE_STEP)
+  // #1501 P12：writing_context 完成后查看候选（只读；应用入口在写作对话框）。
+  const [candidateJobId, setCandidateJobId] = useState<string | null>(null)
+  const [candidate, setCandidate] = useState<WritingCandidate | null>(null)
+  const [candidateLoading, setCandidateLoading] = useState(false)
+  const [candidateError, setCandidateError] = useState<string | null>(null)
+  const candidateRequestRef = useRef(0)
+
+  const viewWritingCandidate = useCallback(
+    (jobId: string): void => {
+      const attempt = candidateRequestRef.current + 1
+      candidateRequestRef.current = attempt
+      setCandidateJobId(jobId)
+      setCandidate(null)
+      setCandidateError(null)
+      setCandidateLoading(true)
+      void (async () => {
+        const result = await getWritingCandidate(projectId, jobId, 'global')
+        if (attempt !== candidateRequestRef.current) return
+        setCandidateLoading(false)
+        if (!result.ok) {
+          setCandidateError(t(writingApiErrorLabelKey(result.error.code)))
+          return
+        }
+        setCandidate(result.candidate)
+      })()
+    },
+    [projectId, t],
+  )
+  const closeWritingCandidate = useCallback((): void => {
+    candidateRequestRef.current += 1
+    setCandidateJobId(null)
+    setCandidate(null)
+    setCandidateError(null)
+    setCandidateLoading(false)
+  }, [])
 
   // Dialog 打开（本组件挂载）→ 全量刷新（对账 + 富化宿主）
   useEffect(() => {
@@ -136,22 +174,67 @@ export function ResearchActivityCenter({
 
   const renderCardList = (items: readonly ResearchJob[]) =>
     items.map((job) => (
-      <ResearchJobCard
-        key={job.job_id}
-        job={job}
-        modelName={job.model_id !== null ? modelNameById[job.model_id] : undefined}
-        onCancel={isAdminReadonly ? undefined : cancel}
-        onCoverageRetry={
-          isAdminReadonly || !canExecute ? undefined : retryCoverage
-        }
-        onCitationJump={onCitationJump}
-        detail={jobDetails?.[job.job_id]}
-        onRequestDetails={
-          isAdminReadonly
-            ? undefined
-            : (jobId) => void ensureJobDetails([jobId], { retryFailed: true })
-        }
-      />
+      <div key={job.job_id} className="space-y-2">
+        <ResearchJobCard
+          job={job}
+          modelName={job.model_id !== null ? modelNameById[job.model_id] : undefined}
+          onCancel={isAdminReadonly ? undefined : cancel}
+          onCoverageRetry={
+            isAdminReadonly || !canExecute ? undefined : retryCoverage
+          }
+          onCitationJump={onCitationJump}
+          detail={jobDetails?.[job.job_id]}
+          onRequestDetails={
+            isAdminReadonly
+              ? undefined
+              : (jobId) => void ensureJobDetails([jobId], { retryFailed: true })
+          }
+          onViewWritingCandidate={viewWritingCandidate}
+        />
+        {candidateJobId === job.job_id && (
+          <div
+            className="space-y-2 rounded-lg border border-dashed p-3 text-xs"
+            data-testid="writing-candidate-inline"
+          >
+            {candidateLoading && (
+              <p className="text-muted-foreground" role="status">
+                {t('research.notes.writing.candidate.loading')}
+              </p>
+            )}
+            {candidateError !== null && (
+              <p className="text-destructive" role="alert" data-testid="writing-candidate-error">
+                {candidateError}
+              </p>
+            )}
+            {candidate !== null && (
+              <>
+                <p className="font-medium">{t('research.notes.writing.candidate.title')}</p>
+                <p data-testid="writing-candidate-inline-coverage">
+                  {t('research.notes.writing.candidate.coverage', {
+                    completed: candidate.coverage.completed,
+                    expected: candidate.coverage.expected,
+                  })}
+                </p>
+                {candidate.coverage.missing.length > 0 && (
+                  <p className="text-destructive">
+                    {t('research.notes.writing.candidate.missing', {
+                      segments: candidate.coverage.missing.map((item) => item.index).join(', '),
+                    })}
+                  </p>
+                )}
+                <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/40 p-2">
+                  {candidate.markdown.length > 8000
+                    ? `${candidate.markdown.slice(0, 8000)}…`
+                    : candidate.markdown}
+                </pre>
+              </>
+            )}
+            <Button variant="ghost" size="sm" onClick={closeWritingCandidate}>
+              {t('research.notes.writing.candidate.close')}
+            </Button>
+          </div>
+        )}
+      </div>
     ))
 
   const listHasContent = active.length > 0 || history.length > 0 || isCreating
