@@ -174,6 +174,14 @@ export type WritingErrorCode =
   | 'session_not_found'
   | 'chat_owner_required'
   | 'generation_failed'
+  // #1501 P12：分段写作新增 HTTP 稳定码（§2.9 前七个；后八个只进 Job 内段失败码）。
+  | 'writing_segmented_unavailable'
+  | 'writing_submission_conflict'
+  | 'writing_resume_job_not_failed'
+  | 'writing_candidate_not_ready'
+  | 'writing_candidate_unavailable'
+  | 'writing_candidate_target_mismatch'
+  | 'writing_candidate_too_large'
   | 'invalid_response'
   | 'network_error'
   | 'unknown_error'
@@ -234,8 +242,12 @@ export type WritingSubmitStage =
   | 'preparing_session'
   | 'preparing_composer'
   | 'submitting'
+  /** #1501 P12：202 窄回执 → 分段 Job 已受理，客户端轮询 Job。 */
+  | 'job_queued'
   | 'streaming'
   | 'fetching_context'
+  /** #1501 P12：Job 完成，正在读回候选稿。 */
+  | 'fetching_candidate'
   | 'done'
   | 'cancelled'
   | 'error'
@@ -255,6 +267,20 @@ export interface WritingSubmissionView {
   readonly error: WritingApiError | null
   /** 本地已断开读取（服务端可能仍在执行；不冒充取消）。 */
   readonly detached: boolean
+  /**
+   * #1501 P12：分段 Job 的只读快照（轮询结果；不含段正文）。
+   * 单次路径恒为 null（状态机形状保持不变）。
+   */
+  readonly job: WritingJobView | null
+  /** #1501 P12：合并后的候选稿（仅 Job completed 且覆盖完整时非空）。 */
+  readonly candidate: WritingCandidate | null
+  /** #1501 P12：候选读回失败原因（不展示服务端正文）。 */
+  readonly candidateError: WritingApiError | null
+  /**
+   * #1501 P12：可显式续跑的旧 Job id（仅 failed/cancelled）。
+   * 非空时 UI 只渲染「续跑」入口（不带 Resume 头不得新建 Job）。
+   */
+  readonly resumeJobId: string | null
 }
 
 /** 静止态（对话框打开时展示既有缓存/上一次结果）。 */
@@ -269,7 +295,126 @@ export const IDLE_WRITING_SUBMISSION: WritingSubmissionView = {
   contextError: null,
   error: null,
   detached: false,
+  job: null,
+  candidate: null,
+  candidateError: null,
+  resumeJobId: null,
 }
+
+// ── #1501 P12：分段写作（Job/候选）传输类型 ──
+
+/**
+ * `X-Research-Writing-Context` 的显式协商值。
+ *
+ * 旧客户端**不发送**该头（缺省=单次协议）；新 Fork 默认 `auto`，
+ * 只有用户显式强制分段时才发送 `v1`。
+ */
+export type WritingContextMode = 'auto' | 'v1'
+
+/** 分段 Job 状态（与 `ResearchJobStatus` 同构，避免跨模块耦合）。 */
+export type WritingJobStatus =
+  | 'queued'
+  | 'running'
+  | 'cancelling'
+  | 'cancelled'
+  | 'completed'
+  | 'failed'
+
+/**
+ * 窄 202 分段受理回执（§1.4）；与既有 10 键单次回执**不共用**键集。
+ */
+export interface WritingSegmentedReceipt {
+  readonly schema_version: number
+  readonly request_id: string
+  readonly generation_id: string
+  readonly job_id: string
+  readonly plan_ref: string
+  readonly segment_count: number
+  readonly status: 'queued'
+  readonly accepted_editor_revision: number
+}
+
+/** 候选稿落点的原 Note 身份（应用时锁定，不允许改选目标）。 */
+export interface WritingCandidateNote {
+  readonly note_id: string
+  readonly note_revision: number
+  readonly note_snapshot_hash: string
+}
+
+/** 候选稿覆盖的原 Note 选区（Note 坐标；应用目标必须逐字相等）。 */
+export interface WritingCandidateSelection {
+  readonly kind: 'range'
+  readonly start_utf16: number
+  readonly end_utf16: number
+}
+
+/** 覆盖度（`complete=false` 时候选不可应用）。 */
+export interface WritingCandidateCoverage {
+  readonly complete: boolean
+  readonly expected: number
+  readonly completed: number
+  /** 缺段下标（升序；服务端给出）。 */
+  readonly missing: readonly number[]
+}
+
+/** 单段状态（只含失败码，不含段正文）。 */
+export interface WritingCandidateSegment {
+  readonly index: number
+  readonly state: string
+  readonly failure_code: string | null
+}
+
+/**
+ * 合并后的候选稿快照。
+ *
+ * `note_revision`/`note_snapshot_hash` 由服务端候选 artifact 权威给出：
+ * 应用时客户端只回传同一身份，服务端仍会重读候选做门禁（§2.8）。
+ */
+export interface WritingCandidate {
+  readonly job_id: string
+  readonly ref: string
+  readonly markdown: string
+  readonly sha256: string
+  readonly note: WritingCandidateNote
+  readonly selection: WritingCandidateSelection
+  readonly coverage: WritingCandidateCoverage
+  readonly segments: readonly WritingCandidateSegment[]
+}
+
+/** `GET /jobs/{job_id}/writing-candidate` 的原始读回形状。 */
+export interface WritingCandidateReadback {
+  readonly job_id: string
+  readonly status: WritingJobStatus
+  readonly candidate: {
+    readonly ref: string
+    readonly markdown: string
+    readonly sha256: string
+  } | null
+  readonly note: WritingCandidateNote | null
+  readonly selection: WritingCandidateSelection | null
+  readonly coverage: WritingCandidateCoverage
+  readonly segments: readonly WritingCandidateSegment[]
+}
+
+/** Job 轮询用的只读投影（不把段正文/服务端 detail 带进 UI）。 */
+export interface WritingJobView {
+  readonly jobId: string
+  readonly jobType: string
+  readonly status: WritingJobStatus
+  readonly stage: string | null
+  readonly progress: number
+  readonly lastError: string | null
+}
+
+/** 候选读回结果；`notReady` 表示 Job 尚未完成（200 + candidate:null）。 */
+export type WritingCandidateResult =
+  | { readonly ok: true; readonly candidate: WritingCandidate }
+  | { readonly ok: false; readonly error: WritingApiError; readonly notReady: boolean }
+
+/** 分段提交的探测结果：单次（继续既有 SSE 路径）或分段 Job 受理。 */
+export type SegmentedWritingSubmitResult =
+  | { readonly kind: 'single' }
+  | { readonly kind: 'segmented'; readonly receipt: WritingSegmentedReceipt }
 
 // ── 容量说明（§6.3；超限 422 不静默截断/改选全文） ──
 

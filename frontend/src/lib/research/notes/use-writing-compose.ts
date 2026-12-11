@@ -27,9 +27,13 @@ import type { ResearchSessionKind, ResearchSessionRef } from '@/lib/research/ses
 import {
   IDLE_WRITING_SUBMISSION,
   type WritingApiError,
+  type WritingCandidateResult,
+  type WritingContextMode,
   type WritingDocumentContext,
   type WritingHistoryMode,
+  type WritingJobView,
   type WritingNoteVerification,
+  type WritingSegmentedReceipt,
   type WritingSelection,
   type WritingSessionCreateResult,
   type WritingSubmissionRequest,
@@ -57,15 +61,21 @@ import {
 } from './writing-cache'
 import {
   createWritingSession,
+  getWritingCandidate,
+  getWritingJob,
   getWritingContext,
+  normalizeWritingApiError,
   normalizeWritingHttpFailure,
   resolveWritingOwnerUserId,
+  submitSegmentedWriting,
   submitWritingSubmission,
   verifyWritingNote,
   writingApiError,
   writingOwnerUserId,
   writingResponseLanguage,
   type CreateWritingSessionInput,
+  type SegmentedWritingSubmitInput,
+  type SegmentedWritingSubmitResult,
   type SubmitWritingInput,
   type WritingContextResult,
 } from './writing-client'
@@ -88,6 +98,26 @@ export interface WritingComposePorts {
     projectId: string,
     sessionRef: ResearchSessionRef,
   ) => Promise<number | null>
+  /**
+   * #1501 P12：带 `X-Research-Writing-Context` 的独立提交探测。
+   * 返回 `single` 时继续既有单次两步传输；返回 `segmented` 时改为轮询 Job。
+   * 可选：既有测试/宿主只注入单次端口时保持旧行为（缺省实现会真实提交）。
+   */
+  readonly submitSegmentedWriting?: (
+    input: SegmentedWritingSubmitInput,
+  ) => Promise<SegmentedWritingSubmitResult>
+  /** #1501 P12：轮询分段 Job（只读投影；不含段正文）。 */
+  readonly getWritingJob?: (
+    projectId: string,
+    jobId: string,
+    kind: ResearchSessionKind,
+  ) => Promise<{ readonly ok: true; readonly job: WritingJobView } | { readonly ok: false; readonly error: WritingApiError }>
+  /** #1501 P12：读回合并候选（Job completed 且覆盖完整时非空）。 */
+  readonly getWritingCandidate?: (
+    projectId: string,
+    jobId: string,
+    kind: ResearchSessionKind,
+  ) => Promise<WritingCandidateResult>
 }
 
 const DEFAULT_PORTS: WritingComposePorts = {
@@ -96,7 +126,19 @@ const DEFAULT_PORTS: WritingComposePorts = {
   getWritingContext,
   verifyNote: verifyWritingNote,
   resolveOwnerUserId: resolveWritingOwnerUserId,
+  submitSegmentedWriting,
+  getWritingJob,
+  getWritingCandidate,
 }
+
+/** 合并后的端口：三个 #1501 P12 端口必有（缺省实现已在 DEFAULT_PORTS）。 */
+type ResolvedWritingComposePorts = WritingComposePorts &
+  Required<
+    Pick<
+      WritingComposePorts,
+      'submitSegmentedWriting' | 'getWritingJob' | 'getWritingCandidate'
+    >
+  >
 
 // ── composer 保存 port（由持有编辑器控制器的调用方适配） ──
 
@@ -201,6 +243,13 @@ export interface UseWritingComposeOptions {
   readonly initialSelection: WritingSelection
   readonly ports?: Partial<WritingComposePorts>
   readonly openSession?: (ref: ResearchSessionRef) => boolean
+  /**
+   * #1501 P12：分段协商值（默认 `auto`；显式 `v1` 才强制分段）。
+   * 只有携带该头的请求才会被服务端升级为 Job；单次路径状态机不因此改变。
+   */
+  readonly writingContextMode?: WritingContextMode
+  /** #1501 P12：Job 轮询间隔（默认 1000ms；测试注入以配合 fake timers）。 */
+  readonly jobPollIntervalMs?: number
   /** 测试注入时钟/随机源。 */
   readonly now?: () => string
   readonly newAttemptId?: () => string
@@ -237,6 +286,11 @@ export interface UseWritingComposeResult {
   retrySameSubmission: () => Promise<void>
   /** 本地中止读取（服务端可能仍在执行；不冒充取消）。 */
   cancel: () => void
+  /**
+   * #1501 P12：失败/取消后的显式续跑（只对 failed/cancelled 的 Job 可用）。
+   * 不带续跑头不得新建 Job；不可续跑时保持原错误可见。
+   */
+  resumeSegmentedJob: () => Promise<void>
   /** 丢弃恢复建议（清理该标签页缓存记录）。 */
   discardRecovery: () => void
   /** 重置为新的写作尝试（关对话框/重新开始）。 */
@@ -295,14 +349,16 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
     initialSelection,
     ports: injectedPorts,
     openSession,
+    writingContextMode = 'auto',
+    jobPollIntervalMs = 1000,
     now,
     newAttemptId,
     newSessionId,
     newIdempotencyKey,
   } = options
 
-  const ports = useMemo<WritingComposePorts>(
-    () => ({ ...DEFAULT_PORTS, ...injectedPorts }),
+  const ports = useMemo<ResolvedWritingComposePorts>(
+    () => ({ ...DEFAULT_PORTS, ...injectedPorts }) as ResolvedWritingComposePorts,
     [injectedPorts],
   )
   // 稳定引用：这些回调进入 useCallback/useEffect 依赖，内联函数会让每次
@@ -372,6 +428,15 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
   const restoreRequestSeqRef = useRef(0)
   /** query debounce 定时器。 */
   const queryPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /**
+   * #1501 P12：Job 轮询定时器与代次。停止条件：Job 终态、不可重试错误、
+   * 用户取消/关闭/reset、作用域切换、卸载；旧代次回调一律丢弃。
+   */
+  const jobPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const jobPollSeqRef = useRef(0)
+  const jobPollFailuresRef = useRef(0)
+  /** 当前分段 Job id（轮询停止后保留用于失败/取消后的显式续跑）。 */
+  const segmentedJobIdRef = useRef<string | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -383,6 +448,11 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
         clearTimeout(queryPersistTimerRef.current)
         queryPersistTimerRef.current = null
       }
+      if (jobPollTimerRef.current !== null) {
+        clearTimeout(jobPollTimerRef.current)
+        jobPollTimerRef.current = null
+      }
+      jobPollSeqRef.current += 1
     }
   }, [])
 
@@ -718,6 +788,13 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
     storedRequestRef.current = null
     sseRef.current = createSseState()
     restoredScopeRef.current = null
+    if (jobPollTimerRef.current !== null) {
+      clearTimeout(jobPollTimerRef.current)
+      jobPollTimerRef.current = null
+    }
+    jobPollSeqRef.current += 1
+    jobPollFailuresRef.current = 0
+    segmentedJobIdRef.current = null
     submitInFlightRef.current = false
     createInFlightRef.current = false
     restoreRequestSeqRef.current += 1
@@ -996,20 +1073,213 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
     [modelId, currentNote, projectId, language],
   )
 
-  const launchSubmission = useCallback(
+  /** #1501 P12：清除 Job 轮询定时器（终态/取消/卸载/作用域切换）。 */
+  const clearJobPolling = useCallback((): void => {
+    if (jobPollTimerRef.current !== null) {
+      clearTimeout(jobPollTimerRef.current)
+      jobPollTimerRef.current = null
+    }
+    jobPollSeqRef.current += 1
+  }, [])
+
+  /**
+   * Job 终态 failed/cancelled：停止轮询并只保留「显式续跑」入口。
+   * 失败码来自稳定映射（不转发服务端 detail/段正文）。
+   */
+  const settleSegmentedTerminal = useCallback(
+    (job: WritingJobView): void => {
+      submitInFlightRef.current = false
+      clearJobPolling()
+      if (job.status === 'cancelled') {
+        updateSubmission({
+          stage: 'cancelled',
+          job,
+          candidate: null,
+          candidateError: null,
+          resumeJobId: job.jobId,
+          error: null,
+          terminal: null,
+          terminalErrorCode: null,
+          detached: false,
+        })
+        return
+      }
+      updateSubmission({
+        stage: 'error',
+        job,
+        candidate: null,
+        candidateError: null,
+        resumeJobId: job.jobId,
+        error: writingApiError('generation_failed', { status: 0, retryable: false }),
+        terminal: 'error',
+        terminalErrorCode: null,
+        detached: false,
+      })
+    },
+    [clearJobPolling, updateSubmission],
+  )
+
+  /**
+   * Job completed 后读回候选；未就绪（artifact 尚未可见）短暂重试，
+   * 非重试错误/耗尽重试 → 可见失败（不伪造空候选）。
+   */
+  const finishSegmentedJob = useCallback(
+    (
+      job: WritingJobView,
+      target: ResearchSessionRef,
+      seq: number,
+      attempt = 0,
+    ): void => {
+      void (async () => {
+        updateSubmission({ stage: 'fetching_candidate', job, candidateError: null })
+        const result = await ports.getWritingCandidate(projectId, job.jobId, target.kind)
+        if (!mountedRef.current || seq !== jobPollSeqRef.current) return
+        if (result.ok) {
+          submitInFlightRef.current = false
+          clearJobPolling()
+          updateSubmission({
+            stage: 'done',
+            job,
+            candidate: result.candidate,
+            candidateError: null,
+            resumeJobId: null,
+            error: null,
+            terminal: 'done',
+            terminalErrorCode: null,
+          })
+          clearCacheAfterDone()
+          return
+        }
+        if (result.notReady && attempt < 3) {
+          jobPollTimerRef.current = setTimeout(() => {
+            jobPollTimerRef.current = null
+            finishSegmentedJob(job, target, seq, attempt + 1)
+          }, jobPollIntervalMs)
+          return
+        }
+        submitInFlightRef.current = false
+        clearJobPolling()
+        updateSubmission({
+          stage: 'error',
+          job,
+          candidate: null,
+          candidateError: result.error,
+          resumeJobId: null,
+          error: result.error,
+          terminal: 'error',
+          terminalErrorCode: null,
+        })
+      })()
+    },
+    [
+      ports,
+      projectId,
+      jobPollIntervalMs,
+      updateSubmission,
+      clearJobPolling,
+      clearCacheAfterDone,
+    ],
+  )
+
+  /**
+   * Job 轮询：queued/running/cancelling → 继续；completed → 读候选；
+   * failed/cancelled → 停止并保留续跑入口。可重试网络错误有限重试后
+   * 停止（不无限静默轮询）；非重试错误立即停止。
+   */
+  const pollWritingJob = useCallback(
+    (jobId: string, target: ResearchSessionRef, seq: number): void => {
+      const scheduleNext = (): void => {
+        if (!mountedRef.current || seq !== jobPollSeqRef.current) return
+        if (jobPollTimerRef.current !== null) clearTimeout(jobPollTimerRef.current)
+        jobPollTimerRef.current = setTimeout(() => {
+          jobPollTimerRef.current = null
+          if (!mountedRef.current || seq !== jobPollSeqRef.current) return
+          void tick()
+        }, jobPollIntervalMs)
+      }
+      const tick = async (): Promise<void> => {
+        if (!mountedRef.current || seq !== jobPollSeqRef.current) return
+        const result = await ports.getWritingJob(projectId, jobId, target.kind)
+        if (!mountedRef.current || seq !== jobPollSeqRef.current) return
+        if (!result.ok) {
+          if (result.error.retryable && jobPollFailuresRef.current < 4) {
+            jobPollFailuresRef.current += 1
+            scheduleNext()
+            return
+          }
+          submitInFlightRef.current = false
+          clearJobPolling()
+          updateSubmission({
+            stage: 'error',
+            error: result.error,
+            resumeJobId: jobId,
+          })
+          return
+        }
+        jobPollFailuresRef.current = 0
+        updateSubmission({ job: result.job })
+        if (result.job.status === 'completed') {
+          finishSegmentedJob(result.job, target, seq)
+          return
+        }
+        if (result.job.status === 'failed' || result.job.status === 'cancelled') {
+          settleSegmentedTerminal(result.job)
+          return
+        }
+        scheduleNext()
+      }
+      void tick()
+    },
+    [
+      ports,
+      projectId,
+      jobPollIntervalMs,
+      updateSubmission,
+      finishSegmentedJob,
+      settleSegmentedTerminal,
+      clearJobPolling,
+    ],
+  )
+
+  /** 窄 202 回执 → 进入 Job 轮询（不 attach SSE）。 */
+  const beginSegmentedPolling = useCallback(
+    (receipt: WritingSegmentedReceipt, target: ResearchSessionRef): void => {
+      segmentedJobIdRef.current = receipt.job_id
+      generationIdRef.current = receipt.generation_id
+      jobPollFailuresRef.current = 0
+      updateSubmission({
+        stage: 'job_queued',
+        generationId: receipt.generation_id,
+        job: {
+          jobId: receipt.job_id,
+          jobType: 'writing_context',
+          status: 'queued',
+          stage: null,
+          progress: 0,
+          lastError: null,
+        },
+        candidate: null,
+        candidateError: null,
+        resumeJobId: null,
+        error: null,
+        terminal: null,
+        terminalErrorCode: null,
+        detached: false,
+      })
+      clearJobPolling()
+      const seq = jobPollSeqRef.current
+      pollWritingJob(receipt.job_id, target, seq)
+    },
+    [clearJobPolling, pollWritingJob, updateSubmission],
+  )
+
+  /** 既有单次两步传输（202 → attach SSE）；探测返回 `single` 时调用。 */
+  const launchSingleSubmission = useCallback(
     (
       target: ResearchSessionRef,
       request: WritingSubmissionRequest,
       idempotencyKey: string,
     ): void => {
-      submittedTargetRef.current = target
-      storedRequestRef.current = request
-      idempotencyKeyRef.current = idempotencyKey
-      generationIdRef.current = null
-      sseRef.current = createSseState()
-      setLastSubmittedQuery(request.query)
-      submitInFlightRef.current = true
-      updateSubmission({ ...IDLE_WRITING_SUBMISSION, stage: 'submitting' })
       const settleError = (error: WritingApiError): void => {
         submitInFlightRef.current = false
         // 传输/HTTP 错误不代表 Generation 已失败（可能根本没开始执行）：
@@ -1060,6 +1330,62 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
       abortRef.current = abort
     },
     [ports, projectId, updateSubmission, handleStreamEvent],
+  )
+
+  /**
+   * 先做一次带 `X-Research-Writing-Context` 的独立提交（默认 auto）：
+   * - 窄 202 → 分段 Job（轮询，不 attach SSE）；
+   * - 10 键回执 → 单次（同 idempotency key 重放既有两步传输，状态机不变）。
+   *
+   * 探测失败时**不**静默改走单次：请求可能已被受理（Job 已建），
+   * 回放交给「原身份重试」，错误如实可见。
+   */
+  const launchSubmission = useCallback(
+    async (
+      target: ResearchSessionRef,
+      request: WritingSubmissionRequest,
+      idempotencyKey: string,
+    ): Promise<void> => {
+      submittedTargetRef.current = target
+      storedRequestRef.current = request
+      idempotencyKeyRef.current = idempotencyKey
+      generationIdRef.current = null
+      segmentedJobIdRef.current = null
+      sseRef.current = createSseState()
+      setLastSubmittedQuery(request.query)
+      submitInFlightRef.current = true
+      updateSubmission({ ...IDLE_WRITING_SUBMISSION, stage: 'submitting' })
+      let probe: SegmentedWritingSubmitResult
+      try {
+        probe = await ports.submitSegmentedWriting({
+          projectId,
+          sessionRef: target,
+          request,
+          idempotencyKey,
+          contextMode: writingContextMode,
+          resumeJobId: null,
+        })
+      } catch (error) {
+        if (!mountedRef.current) return
+        submitInFlightRef.current = false
+        updateSubmission({ stage: 'error', error: normalizeWritingApiError(error) })
+        return
+      }
+      if (!mountedRef.current) return
+      if (probe.kind === 'segmented') {
+        beginSegmentedPolling(probe.receipt, target)
+        return
+      }
+      launchSingleSubmission(target, request, idempotencyKey)
+    },
+    [
+      ports,
+      projectId,
+      writingContextMode,
+      updateSubmission,
+      beginSegmentedPolling,
+      launchSingleSubmission,
+    ],
   )
 
   const submit = useCallback(
@@ -1189,7 +1515,7 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
           createdAt: clock(),
         },
       })
-      launchSubmission(target, request, makeIdempotencyKey())
+      void launchSubmission(target, request, makeIdempotencyKey())
     },
     [
       currentNote,
@@ -1290,7 +1616,7 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
       failCompose('submit', 'unknown')
       return
     }
-    launchSubmission(target, request, idempotencyKeyRef.current ?? makeIdempotencyKey())
+    void launchSubmission(target, request, idempotencyKeyRef.current ?? makeIdempotencyKey())
   }, [
     readCacheRecord,
     ownerUserId,
@@ -1302,13 +1628,86 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
     clearQueryPersistTimer,
   ])
 
+  /**
+   * #1501 P12：失败/取消后的显式续跑。
+   *
+   * 只对 `failed`/`cancelled` 的旧 Job 生效（服务端仍会复核）；用原请求
+   * 身份 + `X-Research-Writing-Resume: <old_job_id>` 创建新 Job，随后重新
+   * 进入 Job 轮询。续跑不复用旧幂等键（新 Job 不得被回放成旧 Job）。
+   */
+  const resumeSegmentedJob = useCallback(async (): Promise<void> => {
+    if (submitInFlightRef.current) return
+    const jobId = segmentedJobIdRef.current
+    const target = submittedTargetRef.current
+    const request = storedRequestRef.current
+    if (jobId === null || target === null || request === null) {
+      failCompose('submit', 'unknown')
+      return
+    }
+    const job = submission.job
+    if (job === null || (job.status !== 'failed' && job.status !== 'cancelled')) {
+      // 不冒充可续跑：非终态 Job 由轮询继续，已完成的候选没有续跑入口。
+      failCompose('submit', 'unknown')
+      return
+    }
+    submitInFlightRef.current = true
+    clearQueryPersistTimer()
+    clearJobPolling()
+    jobPollFailuresRef.current = 0
+    setComposeError(null)
+    updateSubmission({
+      ...IDLE_WRITING_SUBMISSION,
+      stage: 'submitting',
+      resumeJobId: null,
+      error: null,
+    })
+    const idempotencyKey = makeIdempotencyKey()
+    idempotencyKeyRef.current = idempotencyKey
+    let probe: SegmentedWritingSubmitResult
+    try {
+      probe = await ports.submitSegmentedWriting({
+        projectId,
+        sessionRef: target,
+        request,
+        idempotencyKey,
+        contextMode: writingContextMode,
+        resumeJobId: jobId,
+      })
+    } catch (error) {
+      if (!mountedRef.current) return
+      submitInFlightRef.current = false
+      updateSubmission({ stage: 'error', error: normalizeWritingApiError(error) })
+      return
+    }
+    if (!mountedRef.current) return
+    if (probe.kind !== 'segmented') {
+      submitInFlightRef.current = false
+      updateSubmission({ stage: 'error', error: writingApiError('invalid_response', { status: 0 }) })
+      return
+    }
+    beginSegmentedPolling(probe.receipt, target)
+  }, [
+    submission.job,
+    ports,
+    projectId,
+    writingContextMode,
+    clearQueryPersistTimer,
+    clearJobPolling,
+    updateSubmission,
+    beginSegmentedPolling,
+    failCompose,
+    makeIdempotencyKey,
+  ])
+
   const cancel = useCallback((): void => {
     abortRef.current?.('user_cancel')
     abortRef.current = null
+    // 分段 Job：本地停止轮询（服务端仍在执行；不冒充取消）。
+    clearJobPolling()
     submitInFlightRef.current = false
     if (!mountedRef.current) return
     setSubmission((previous) => ({ ...previous, stage: 'cancelled', detached: true }))
-  }, [])
+  }, [clearJobPolling])
 
   const discardRecovery = useCallback((): void => {
     suppressChoicePersistRef.current = false
@@ -1343,6 +1742,9 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
     attemptIdRef.current = null
     idempotencyKeyRef.current = null
     generationIdRef.current = null
+    clearJobPolling()
+    jobPollFailuresRef.current = 0
+    segmentedJobIdRef.current = null
     submittedTargetRef.current = null
     storedRequestRef.current = null
     sseRef.current = createSseState()
@@ -1356,6 +1758,7 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
     historyMode,
     persistChoiceSafely,
     clearQueryPersistTimer,
+    clearJobPolling,
   ])
 
   const setSelection = useCallback((next: WritingSelection): void => {
@@ -1405,6 +1808,7 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
     createSession,
     submit,
     retrySameSubmission,
+    resumeSegmentedJob,
     cancel,
     discardRecovery,
     reset,

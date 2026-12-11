@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
   buildCitationNumbering,
+  buildCandidateFragmentSource,
   citationContentHashMatches,
   joinSourceSnapshotText,
   resolveSourceCitationReading,
@@ -23,6 +24,7 @@ import {
   excerptUtf8Bytes,
   EXCERPT_MAX_UTF8_BYTES,
   isSourceVersionValid,
+  isCitationSourceKind,
   isStableId,
   parseCitationAnchorHref,
   parseNoteSourceVersion,
@@ -33,8 +35,14 @@ import {
   resolveExcerptSelection,
   splitsSurrogatePair,
   splitCitationMarkers,
+  WRITING_CANDIDATE_MAX_UTF8_BYTES,
 } from './excerpt'
-import type { NoteCitationBinding, NoteFragmentSourceDescriptor } from './types'
+import type {
+  NoteCitationBinding,
+  NoteCitationSourceKind,
+  NoteFragmentSourceDescriptor,
+  NoteFragmentSourceKind,
+} from './types'
 
 const HASH = 'a'.repeat(64)
 
@@ -215,7 +223,7 @@ describe('fragment source descriptor', () => {
   const text = '第一段\n\n第二段 😀'
 
   function source(overrides: Partial<{
-    sourceKind: NoteFragmentSourceDescriptor['source_kind']
+    sourceKind: NoteCitationSourceKind
     sourceId: string
     sourceVersion: string | null
     selection: NoteFragmentSourceDescriptor['selection']
@@ -525,5 +533,180 @@ describe('source snapshot join / citation reading (host B3 locator)', () => {
     expect(citationContentHashMatches('abc', sha256('abc'))).toBe(true)
     expect(citationContentHashMatches('abc', sha256('abcd'))).toBe(false)
     expect(citationContentHashMatches('abc', 'not-a-hash')).toBe(false)
+  })
+})
+
+/**
+ * Issue #1501 P11：分段写作候选的摘入源。
+ *
+ * 候选快照正文是合并稿（坐标从 0 开始）；`source_selection` 必须是候选本地全
+ * 区间，不能沿用 Note 的选区坐标。候选版本沿用 Note 的 `<revision>:<hash>`
+ * 形状，但候选不是引用来源（`NoteCitationSourceKind` 仍只有四类）。
+ */
+describe('writing candidate fragment source (#1501 P11)', () => {
+  interface CandidateNoteInput {
+    readonly note_id: string
+    readonly note_revision: number | null
+    readonly note_snapshot_hash: string | null
+  }
+
+  const CANDIDATE_JOB_ID = 'job_1501_p11'
+  const CANDIDATE_NOTE: CandidateNoteInput = {
+    note_id: 'note_1501_p11',
+    note_revision: 7,
+    note_snapshot_hash: HASH,
+  }
+  const CANDIDATE_MARKDOWN = '第一段\n\n第二段 😀'
+
+  function buildCandidate(
+    overrides: Partial<{
+      jobId: string
+      note: CandidateNoteInput
+      markdown: string
+    }> = {},
+  ) {
+    return buildCandidateFragmentSource({
+      jobId: CANDIDATE_JOB_ID,
+      note: CANDIDATE_NOTE,
+      markdown: CANDIDATE_MARKDOWN,
+      ...overrides,
+    })
+  }
+
+  it('builds a writing_candidate source with <revision>:<snapshot_hash> and a local full range', () => {
+    expect(buildCandidate()).toEqual({
+      ok: true,
+      text: CANDIDATE_MARKDOWN,
+      source: {
+        source_kind: 'writing_candidate',
+        source_id: CANDIDATE_JOB_ID,
+        source_version: `7:${HASH}`,
+        expected_content_hash: sha256(CANDIDATE_MARKDOWN),
+        selection: { kind: 'range', start_utf16: 0, end_utf16: CANDIDATE_MARKDOWN.length },
+      },
+    })
+  })
+
+  it('reuses excerpt coordinates/hash instead of rebuilding the candidate body', () => {
+    const result = buildCandidate()
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const resolved = resolveExcerptSelection(
+      CANDIDATE_MARKDOWN,
+      { kind: 'range', start_utf16: 0, end_utf16: CANDIDATE_MARKDOWN.length },
+      WRITING_CANDIDATE_MAX_UTF8_BYTES,
+    )
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(result.text).toBe(resolved.excerpt)
+    expect(result.source.selection).toEqual({
+      kind: 'range',
+      start_utf16: resolved.start,
+      end_utf16: resolved.end,
+    })
+    expect(result.source.expected_content_hash).toBe(excerptContentHash(resolved.excerpt))
+  })
+
+  it('accepts only <revision>:<snapshot_hash> for writing_candidate', () => {
+    expect(isSourceVersionValid('writing_candidate', `1:${HASH}`)).toBe(true)
+    expect(isSourceVersionValid('writing_candidate', `9999999999:${'0'.repeat(64)}`)).toBe(true)
+    const invalidVersions: (string | null)[] = [
+      null,
+      HASH,
+      `:${HASH}`,
+      `-1:${HASH}`,
+      `0:${HASH}`,
+      `07:${HASH}`,
+      '7:',
+      `7:${HASH}:`,
+      `7:${'A'.repeat(64)}`,
+      `7:${'a'.repeat(63)}`,
+      `7:${'a'.repeat(65)}`,
+      `7:${'a'.repeat(63)}g`,
+    ]
+    for (const invalid of invalidVersions) {
+      expect(isSourceVersionValid('writing_candidate', invalid)).toBe(false)
+    }
+  })
+
+  it('keeps writing_candidate out of citation source kinds', () => {
+    expect(isCitationSourceKind('writing_candidate')).toBe(false)
+    for (const kind of ['source', 'chat_message', 'note', 'legacy_insight'] as const) {
+      expect(isCitationSourceKind(kind)).toBe(true)
+    }
+    const citationKinds: NoteCitationSourceKind[] = [
+      'source',
+      'chat_message',
+      'note',
+      'legacy_insight',
+    ]
+    expect(citationKinds).toHaveLength(4)
+    // @ts-expect-error #1501 P11：candidate 只属于片段来源，不是引用来源。
+    const candidateAsCitation: NoteCitationSourceKind = 'writing_candidate'
+    const candidateAsFragment: NoteFragmentSourceKind = 'writing_candidate'
+    expect(candidateAsCitation).toBe('writing_candidate')
+    expect(candidateAsFragment).toBe('writing_candidate')
+  })
+
+  it('fails with the existing 422-mappable invalid_source_version result', () => {
+    const invalidNotes: CandidateNoteInput[] = [
+      { ...CANDIDATE_NOTE, note_revision: null },
+      { ...CANDIDATE_NOTE, note_revision: 0 },
+      { ...CANDIDATE_NOTE, note_revision: -1 },
+      { ...CANDIDATE_NOTE, note_revision: 7.5 },
+      { ...CANDIDATE_NOTE, note_snapshot_hash: null },
+      { ...CANDIDATE_NOTE, note_snapshot_hash: '' },
+      { ...CANDIDATE_NOTE, note_snapshot_hash: 'A'.repeat(64) },
+      { ...CANDIDATE_NOTE, note_id: 'bad id!' },
+    ]
+    for (const note of invalidNotes) {
+      expect(buildCandidate({ note })).toEqual({ ok: false, reason: 'invalid_source_version' })
+    }
+    expect(buildCandidate({ jobId: 'bad id!' })).toEqual({
+      ok: false,
+      reason: 'invalid_source_version',
+    })
+    expect(buildCandidate({ jobId: '' })).toEqual({ ok: false, reason: 'invalid_source_version' })
+  })
+
+  it('rejects an empty candidate body as empty_selection', () => {
+    expect(buildCandidate({ markdown: '' })).toEqual({ ok: false, reason: 'empty_selection' })
+  })
+
+  it('accepts candidates up to 8 MiB while the legacy 1 MiB cap stays', () => {
+    const justOverLegacyCap = 'x'.repeat(EXCERPT_MAX_UTF8_BYTES + 1)
+    expect(resolveExcerptSelection(justOverLegacyCap, { kind: 'full' })).toEqual({
+      ok: false,
+      reason: 'too_large',
+    })
+    const candidateResult = buildCandidate({ markdown: justOverLegacyCap })
+    expect(candidateResult.ok).toBe(true)
+    if (!candidateResult.ok) return
+    expect(candidateResult.source.selection).toEqual({
+      kind: 'range',
+      start_utf16: 0,
+      end_utf16: justOverLegacyCap.length,
+    })
+    const overCandidateCap = 'x'.repeat(WRITING_CANDIDATE_MAX_UTF8_BYTES + 1)
+    expect(buildCandidate({ markdown: overCandidateCap })).toEqual({
+      ok: false,
+      reason: 'too_large',
+    })
+  })
+
+  it('keeps the legacy note descriptor byte-identical', () => {
+    const text = '旧版正文\n\n第二段'
+    const result = buildFragmentSource({
+      sourceKind: 'note',
+      sourceId: 'note_1047',
+      sourceVersion: `3:${HASH}`,
+      text,
+      selection: { kind: 'range', start_utf16: 0, end_utf16: text.length },
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(JSON.stringify(result.source)).toBe(
+      `{"source_kind":"note","source_id":"note_1047","source_version":"3:${HASH}","expected_content_hash":"${sha256(text)}","selection":{"kind":"range","start_utf16":0,"end_utf16":${text.length}}}`,
+    )
   })
 })

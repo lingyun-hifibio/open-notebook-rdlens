@@ -14,6 +14,8 @@
  *   marker 是**显示语法**，零权限/来源语义；未知或畸形 marker 按纯文本展示；
  * - 四类来源快照文本：`source` = `markdown_chunks` 按 `chunk_ordinal` 升序以
  *   `"\n\n"` join；`chat_message`/`legacy_insight`/`note` = 记录 `content` 原串；
+ * - `writing_candidate`（#1501 P11）= 候选合并稿 `merged_markdown` 原串，坐标
+ *   从 0 开始；它不是引用来源，只用于候选摘入的片段来源描述；
  * - `expected_content_hash = sha256(UTF-8(快照文本))` 的小写十六进制；
  * - `selection.range` 的 start/end 是快照文本的 **UTF-16 半开区间**，不得切开
  *   代理对；渲染 DOM 偏移不得直接当 Markdown 偏移（调用方必须经原始 Markdown
@@ -28,6 +30,7 @@ import type {
   NoteCitationSourceKind,
   NoteFragmentSelection,
   NoteFragmentSourceDescriptor,
+  NoteFragmentSourceKind,
   NoteFragmentTargetDescriptor,
   NoteLocator,
 } from './types'
@@ -45,6 +48,9 @@ const NOTE_SOURCE_VERSION_RE = /^([1-9][0-9]{0,9}):([0-9a-f]{64})$/
 
 /** 单次摘入片段 UTF-8 上限（host B3 安全上限 1 MiB，超限 422）。 */
 export const EXCERPT_MAX_UTF8_BYTES = 1024 * 1024
+
+/** #1501 P11：分段写作候选正文上限（D11，8 MiB；候选摘入不走 1 MiB 片段上限）。 */
+export const WRITING_CANDIDATE_MAX_UTF8_BYTES = 8 * 1024 * 1024
 
 /** 摘入选区校验失败原因（稳定、可测试；UI 映射文案后要求用户重选）。 */
 export type ExcerptSelectionFailure =
@@ -222,11 +228,12 @@ export interface ExcerptTextSelection {
 export function resolveExcerptSelection(
   text: string,
   selection: NoteFragmentSelection,
+  maxUtf8Bytes: number = EXCERPT_MAX_UTF8_BYTES,
 ): { readonly ok: true; readonly excerpt: string; readonly start: number; readonly end: number }
   | { readonly ok: false; readonly reason: ExcerptSelectionFailure } {
   if (selection.kind === 'full') {
     if (text.length === 0) return { ok: false, reason: 'empty_selection' }
-    if (excerptUtf8Bytes(text) > EXCERPT_MAX_UTF8_BYTES) {
+    if (excerptUtf8Bytes(text) > maxUtf8Bytes) {
       return { ok: false, reason: 'too_large' }
     }
     return { ok: true, excerpt: text, start: 0, end: text.length }
@@ -249,7 +256,7 @@ export function resolveExcerptSelection(
   }
   const excerpt = text.slice(start, end)
   if (excerpt.length === 0) return { ok: false, reason: 'empty_selection' }
-  if (excerptUtf8Bytes(excerpt) > EXCERPT_MAX_UTF8_BYTES) {
+  if (excerptUtf8Bytes(excerpt) > maxUtf8Bytes) {
     return { ok: false, reason: 'too_large' }
   }
   return { ok: true, excerpt, start, end }
@@ -257,13 +264,13 @@ export function resolveExcerptSelection(
 
 /** 来源版本形状校验（按 source_kind；host `normalize_source_selection` 同口径）。 */
 export function isSourceVersionValid(
-  sourceKind: NoteCitationSourceKind,
+  sourceKind: NoteFragmentSourceKind,
   sourceVersion: string | null,
 ): boolean {
   if (sourceKind === 'source') {
     return typeof sourceVersion === 'string' && sourceVersion.length > 0 && sourceVersion.length <= 128
   }
-  if (sourceKind === 'note') {
+  if (sourceKind === 'note' || sourceKind === 'writing_candidate') {
     return typeof sourceVersion === 'string' && NOTE_SOURCE_VERSION_RE.test(sourceVersion)
   }
   return sourceVersion === null
@@ -305,6 +312,67 @@ export function buildFragmentSource(input: {
       source_version: input.sourceVersion,
       expected_content_hash: excerptContentHash(input.text),
       selection: input.selection,
+    },
+  }
+}
+
+/** 候选读模型中锁定原 Note 的身份（`candidate.note`）。 */
+export interface WritingCandidateNoteIdentity {
+  readonly note_id: string
+  readonly note_revision: number | null
+  readonly note_snapshot_hash: string | null
+}
+
+/** 候选摘入源构造入参（P12 从 `GET writing-candidate` 读模型映射）。 */
+export interface WritingCandidateFragmentSourceInput {
+  readonly jobId: string
+  readonly note: WritingCandidateNoteIdentity
+  /** 候选合并稿 `merged_markdown` 原串；坐标从 0 开始。 */
+  readonly markdown: string
+}
+
+/**
+ * #1501 P11：构造写作候选的片段来源描述。
+ *
+ * 候选快照正文是合并稿，`source_selection` 必须是**候选本地全区间**
+ * `[0, utf16_len(merged_markdown))`；原 Note 的 revision/hash 只用于
+ * `source_version = "<revision>:<snapshot_hash>"`。版本/身份不合法时返回既有
+ * `invalid_source_version`（服务端 422 同口径），不新增错误码。
+ */
+export function buildCandidateFragmentSource(
+  input: WritingCandidateFragmentSourceInput,
+): ExcerptSourceBuildResult {
+  if (!isStableId(input.jobId) || !isStableId(input.note?.note_id)) {
+    return { ok: false, reason: 'invalid_source_version' }
+  }
+  const revision = input.note.note_revision
+  if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) {
+    return { ok: false, reason: 'invalid_source_version' }
+  }
+  const sourceVersion = `${revision}:${input.note.note_snapshot_hash}`
+  if (!isSourceVersionValid('writing_candidate', sourceVersion)) {
+    return { ok: false, reason: 'invalid_source_version' }
+  }
+  const selection: NoteFragmentSelection = {
+    kind: 'range',
+    start_utf16: 0,
+    end_utf16: input.markdown.length,
+  }
+  const resolved = resolveExcerptSelection(
+    input.markdown,
+    selection,
+    WRITING_CANDIDATE_MAX_UTF8_BYTES,
+  )
+  if (!resolved.ok) return resolved
+  return {
+    ok: true,
+    text: resolved.excerpt,
+    source: {
+      source_kind: 'writing_candidate',
+      source_id: input.jobId,
+      source_version: sourceVersion,
+      expected_content_hash: excerptContentHash(input.markdown),
+      selection,
     },
   }
 }

@@ -25,6 +25,8 @@ import {
   getResearchChatSession,
   getSourceChatSession,
   openResearchWritingStream,
+  researchBearerToken,
+  requireResearchGateway,
   type ResearchSessionAcceptReceipt,
 } from '../api'
 import {
@@ -40,6 +42,10 @@ import type { ResearchSseEvent } from '@/lib/research/types'
 import {
   type WritingAccessState,
   type WritingApiError,
+  type WritingCandidate,
+  type WritingCandidateResult,
+  type WritingCandidateSegment,
+  type WritingContextMode,
   type WritingChecks,
   type WritingContextAdoptedTurn,
   type WritingContextCapacity,
@@ -49,7 +55,10 @@ import {
   type WritingContextProjection,
   type WritingErrorCode,
   type WritingHistoryMode,
+  type WritingJobStatus,
+  type WritingJobView,
   type WritingNoteVerification,
+  type WritingSegmentedReceipt,
   type WritingSessionCreateResult,
   type WritingSelection,
   type WritingSubmissionRequest,
@@ -71,10 +80,453 @@ const WRITING_ERROR_CODES: ReadonlySet<string> = new Set<WritingErrorCode>([
   'session_not_found',
   'chat_owner_required',
   'generation_failed',
+  'writing_segmented_unavailable',
+  'writing_submission_conflict',
+  'writing_resume_job_not_failed',
+  'writing_candidate_not_ready',
+  'writing_candidate_unavailable',
+  'writing_candidate_target_mismatch',
+  'writing_candidate_too_large',
   'invalid_response',
   'network_error',
   'unknown_error',
 ])
+
+// ── #1501 P12：分段写作（独立提交 + 候选读回） ──
+
+/** 分段协商头（缺省=旧协议；新 Fork 默认 `auto`，显式 `v1` 才强制分段）。 */
+export const WRITING_CONTEXT_HEADER = 'X-Research-Writing-Context'
+
+/** 失败/取消后的显式续跑头（只带此头才会新建 Job）。 */
+export const WRITING_RESUME_HEADER = 'X-Research-Writing-Resume'
+
+/** 窄 202 分段回执键集（与 10 键单次回执互斥；`§1.4`）。 */
+export const WRITING_SEGMENTED_RECEIPT_KEYS = [
+  'schema_version',
+  'request_id',
+  'generation_id',
+  'job_id',
+  'plan_ref',
+  'segment_count',
+  'status',
+  'accepted_editor_revision',
+] as const
+
+/** 单次 10 键受理回执键集（既有形状；本层只用于分流，不重解析）。 */
+const WRITING_SINGLE_RECEIPT_KEYS = [
+  'schema_version',
+  'generation_id',
+  'input_id',
+  'input_schema_version',
+  'input_hash',
+  'editor_revision',
+  'editor_intent_hash',
+  'draft_token',
+  'idempotency_key',
+  'session_id',
+] as const
+
+/** 候选正文应用上限（D11=8 MiB；客户端同样 fail-closed，不渲染超大正文）。 */
+const WRITING_CANDIDATE_MAX_UTF8_BYTES = 8 * 1024 * 1024
+
+const WRITING_JOB_STATUSES: ReadonlySet<string> = new Set<WritingJobStatus>([
+  'queued',
+  'running',
+  'cancelling',
+  'cancelled',
+  'completed',
+  'failed',
+])
+
+/** 按会话类型选契约头（与 `openResearchWritingStream` 完全一致）。 */
+function writingContractHeader(kind: ResearchSessionRef['kind']): 'c05-v1' | 'v1' {
+  return kind === 'global' ? 'c05-v1' : 'v1'
+}
+
+/** 新协议读/写共用请求头（复刻 `api.ts` 写作变体；不含 SSE `Accept`）。 */
+function writingRequestHeaders(
+  sessionRef: ResearchSessionRef,
+  accept: 'application/json',
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: accept,
+    'X-Research-Contract': writingContractHeader(sessionRef.kind),
+    [SESSION_CONTRACT_HEADER]: SESSION_CONTRACT_VERSION,
+  }
+  const token = researchBearerToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  return headers
+}
+
+export interface SegmentedWritingSubmitInput {
+  readonly projectId: string
+  readonly sessionRef: ResearchSessionRef
+  /** 冻结的 11 键写作请求（与单次路径逐字节相同）。 */
+  readonly request: WritingSubmissionRequest
+  readonly idempotencyKey: string
+  /** 缺省 `auto`（服务端分类）；`: 'v1'` 强制分段。 */
+  readonly contextMode?: WritingContextMode
+  /** 显式续跑：只接受 failed/cancelled 的旧 Job id。 */
+  readonly resumeJobId?: string | null
+}
+
+export type SegmentedWritingSubmitResult =
+  | { readonly kind: 'single' }
+  | { readonly kind: 'segmented'; readonly receipt: WritingSegmentedReceipt }
+
+function invalidWritingResponse(): WritingApiError {
+  return writingApiError('invalid_response', { status: 0, retryable: false })
+}
+
+function parseSegmentedReceipt(body: unknown): WritingSegmentedReceipt | null {
+  if (!isRecord(body) || !hasClosedKeys(body, WRITING_SEGMENTED_RECEIPT_KEYS)) return null
+  if (body.schema_version !== 1) return null
+  if (!isNonEmptyString(body.request_id)) return null
+  if (!isNonEmptyString(body.generation_id)) return null
+  if (!isNonEmptyString(body.job_id)) return null
+  if (!isNonEmptyString(body.plan_ref)) return null
+  if (!isSafeCount(body.segment_count) || body.segment_count < 1) return null
+  if (body.status !== 'queued') return null
+  if (!isSafeCount(body.accepted_editor_revision)) return null
+  return {
+    schema_version: 1,
+    request_id: body.request_id,
+    generation_id: body.generation_id,
+    job_id: body.job_id,
+    plan_ref: body.plan_ref,
+    segment_count: body.segment_count,
+    status: 'queued',
+    accepted_editor_revision: body.accepted_editor_revision,
+  }
+}
+
+/**
+ * 独立分段提交（#1501 P12）。
+ *
+ * 不复用 `openResearchWritingStream` 的 202→SSE 分支（该分支对 10 键回执
+ * 闭合校验会拒绝窄回执），也**不 attach SSE**：
+ * - 分段：返回窄 202 回执，调用方改为轮询 Job；
+ * - `auto` 被服务端分类为单次：返回 `{kind:'single'}`，调用方继续走既有
+ *   单次两步传输（同一 idempotency key 的重放是服务端契约允许的）。
+ *
+ * 头：`X-Research-Session-Contract`、按 kind 的 `X-Research-Contract`、
+ * `X-Research-Writing-Context: auto|v1`，续跑再加
+ * `X-Research-Writing-Resume: <failed_job_id>`。
+ */
+export async function submitSegmentedWriting(
+  input: SegmentedWritingSubmitInput,
+): Promise<SegmentedWritingSubmitResult> {
+  const { projectId, sessionRef, request, idempotencyKey } = input
+  if (
+    !isNonEmptyString(projectId) ||
+    !isNonEmptyString(sessionRef.sessionId) ||
+    !isNonEmptyString(idempotencyKey)
+  ) {
+    throw writingApiError('unknown_error', { status: 0 })
+  }
+  const contextMode = input.contextMode ?? 'auto'
+  const streamPath =
+    sessionRef.kind === 'source'
+      ? `/sources/${sessionRef.sourceId ?? ''}/chat/sessions/${encodeURIComponent(sessionRef.sessionId)}/writing`
+      : `/chat/sessions/${encodeURIComponent(sessionRef.sessionId)}/writing`
+  const headers = writingRequestHeaders(sessionRef, 'application/json')
+  headers['Idempotency-Key'] = idempotencyKey
+  headers[WRITING_CONTEXT_HEADER] = contextMode
+  const resumeJobId = input.resumeJobId?.trim()
+  if (resumeJobId) {
+    headers[WRITING_RESUME_HEADER] = resumeJobId
+  }
+  const url = `${requireResearchGateway()}${buildResearchUrl(projectId, streamPath)}`
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(request),
+    })
+  } catch {
+    throw writingApiError('network_error', { status: 0, retryable: true })
+  }
+  let body: unknown = null
+  try {
+    body = await response.json()
+  } catch {
+    body = null
+  }
+  if (!response.ok) {
+    throw normalizeWritingHttpFailure(response.status, body)
+  }
+  const segmented = parseSegmentedReceipt(body)
+  if (segmented !== null) {
+    return { kind: 'segmented', receipt: segmented }
+  }
+  if (isRecord(body) && hasClosedKeys(body, WRITING_SINGLE_RECEIPT_KEYS)) {
+    return { kind: 'single' }
+  }
+  throw invalidWritingResponse()
+}
+
+function parseCandidateNote(value: unknown) {
+  if (!isRecord(value) || !hasClosedKeys(value, ['note_id', 'note_revision', 'note_snapshot_hash'])) {
+    return null
+  }
+  if (!isNonEmptyString(value.note_id)) return null
+  if (!isSafeCount(value.note_revision) || value.note_revision < 1) return null
+  if (!isHex64(value.note_snapshot_hash)) return null
+  return {
+    note_id: value.note_id,
+    note_revision: value.note_revision,
+    note_snapshot_hash: value.note_snapshot_hash,
+  }
+}
+
+function parseCandidateSelection(value: unknown) {
+  if (!isRecord(value) || value.kind !== 'range') return null
+  if (!isSafeCount(value.start_utf16) || !isSafeCount(value.end_utf16)) return null
+  if (value.end_utf16 <= value.start_utf16) return null
+  return { kind: 'range' as const, start_utf16: value.start_utf16, end_utf16: value.end_utf16 }
+}
+
+function parseCandidateCoverage(value: unknown) {
+  if (
+    !isRecord(value) ||
+    !hasClosedKeys(value, ['complete', 'expected', 'completed', 'missing'])
+  ) {
+    return null
+  }
+  if (typeof value.complete !== 'boolean') return null
+  if (!isSafeCount(value.expected) || !isSafeCount(value.completed)) return null
+  if (!Array.isArray(value.missing) || !value.missing.every((item) => isSafeCount(item))) {
+    return null
+  }
+  return {
+    complete: value.complete,
+    expected: value.expected,
+    completed: value.completed,
+    missing: [...(value.missing as number[])],
+  }
+}
+
+function parseCandidateSegments(value: unknown): WritingCandidateSegment[] | null {
+  if (!Array.isArray(value)) return null
+  const parsed: WritingCandidateSegment[] = []
+  for (const item of value) {
+    if (!isRecord(item) || !hasClosedKeys(item, ['index', 'state', 'failure_code'])) return null
+    if (!isSafeCount(item.index)) return null
+    if (!isNonEmptyString(item.state)) return null
+    if (item.failure_code !== null && !isNonEmptyString(item.failure_code)) return null
+    parsed.push({ index: item.index, state: item.state, failure_code: item.failure_code })
+  }
+  return parsed
+}
+
+/**
+ * 解析 `GET .../jobs/{job_id}/writing-candidate`（§2.7）。
+ *
+ * 只接受按下限校验的只读投影：候选正文/Note/选区/覆盖度/段状态；任何
+ * 越界/超大/身份不闭合的响应按 `invalid_response` fail-closed，绝不渲染
+ * 半合法候选。
+ */
+export function parseWritingCandidateReadback(
+  raw: unknown,
+  expectedJobId?: string,
+): WritingCandidateResult {
+  if (!isRecord(raw)) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  if (!isNonEmptyString(raw.job_id)) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  if (expectedJobId !== undefined && raw.job_id !== expectedJobId) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  if (typeof raw.status !== 'string' || !WRITING_JOB_STATUSES.has(raw.status)) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  const coverage = parseCandidateCoverage(raw.coverage)
+  const segments = parseCandidateSegments(raw.segments)
+  if (coverage === null || segments === null) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  if (raw.candidate === null) {
+    const notReady = raw.status !== 'completed'
+    return {
+      ok: false,
+      notReady,
+      error: writingApiError(
+        notReady ? 'writing_candidate_not_ready' : 'writing_candidate_unavailable',
+        { status: 0, retryable: notReady },
+      ),
+    }
+  }
+  if (!isRecord(raw.candidate)) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  if (!hasClosedKeys(raw.candidate, ['ref', 'markdown', 'sha256'])) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  const { ref, markdown, sha256 } = raw.candidate
+  if (!isNonEmptyString(ref) || typeof markdown !== 'string' || !isHex64(sha256)) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  if (markdown.length === 0) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  if (writingUtf8BytesOf(markdown) > WRITING_CANDIDATE_MAX_UTF8_BYTES) {
+    return {
+      ok: false,
+      error: writingApiError('writing_candidate_too_large', { status: 0, retryable: false }),
+      notReady: false,
+    }
+  }
+  const note = parseCandidateNote(raw.note)
+  const selection = parseCandidateSelection(raw.selection)
+  if (note === null || selection === null) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  if (selection.end_utf16 > markdown.length) {
+    return { ok: false, error: invalidWritingResponse(), notReady: false }
+  }
+  if (raw.status !== 'completed' || coverage.complete === false) {
+    return {
+      ok: false,
+      notReady: raw.status !== 'completed',
+      error: writingApiError('writing_candidate_not_ready', {
+        status: 0,
+        retryable: raw.status !== 'completed',
+      }),
+    }
+  }
+  const candidate: WritingCandidate = {
+    job_id: raw.job_id,
+    ref,
+    markdown,
+    sha256,
+    note,
+    selection,
+    coverage,
+    segments,
+  }
+  return { ok: true, candidate }
+}
+
+/** 候选正文 UTF-8 字节数（候选可远大于 1 MiB，不能复用 excerpt 的 1 MiB 口径）。 */
+function writingUtf8BytesOf(value: string): number {
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(value).length
+  return value.length * 3
+}
+
+/** `GET .../jobs/{job_id}/writing-candidate`（同样带头；只读投影）。 */
+export async function getWritingCandidate(
+  projectId: string,
+  jobId: string,
+  sessionKind: ResearchSessionRef['kind'],
+): Promise<WritingCandidateResult> {
+  if (!isNonEmptyString(projectId) || !isNonEmptyString(jobId)) {
+    return { ok: false, error: writingApiError('unknown_error', { status: 0 }), notReady: false }
+  }
+  const headers = writingRequestHeaders(
+    {
+      domain: 'research',
+      kind: sessionKind,
+      projectId,
+      sessionId: '',
+      sourceId: null,
+    },
+    'application/json',
+  )
+  delete headers['Content-Type']
+  let response: Response
+  try {
+    response = await fetch(
+      `${requireResearchGateway()}${buildResearchUrl(
+        projectId,
+        `/jobs/${encodeURIComponent(jobId)}/writing-candidate`,
+      )}`,
+      { method: 'GET', headers },
+    )
+  } catch {
+    return {
+      ok: false,
+      error: writingApiError('network_error', { status: 0, retryable: true }),
+      notReady: false,
+    }
+  }
+  let body: unknown = null
+  try {
+    body = await response.json()
+  } catch {
+    body = null
+  }
+  if (!response.ok) {
+    const normalized = normalizeWritingHttpFailure(response.status, body)
+    // 读回端点 flag 关闭/不可读时服务端给 404：映射为候选不可用（不冒充会话不存在）。
+    const error =
+      response.status === 404 && normalized.code === 'session_not_found'
+        ? writingApiError('writing_candidate_unavailable', { status: 404, retryable: false })
+        : normalized
+    return { ok: false, error, notReady: false }
+  }
+  return parseWritingCandidateReadback(body, jobId)
+}
+
+/** `GET .../jobs/{job_id}` 的只读投影（轮询；不把段正文带进 UI）。 */
+export async function getWritingJob(
+  projectId: string,
+  jobId: string,
+  sessionKind: ResearchSessionRef['kind'],
+): Promise<{ readonly ok: true; readonly job: WritingJobView } | { readonly ok: false; readonly error: WritingApiError }> {
+  if (!isNonEmptyString(projectId) || !isNonEmptyString(jobId)) {
+    return { ok: false, error: writingApiError('unknown_error', { status: 0 }) }
+  }
+  const headers = writingRequestHeaders(
+    {
+      domain: 'research',
+      kind: sessionKind,
+      projectId,
+      sessionId: '',
+      sourceId: null,
+    },
+    'application/json',
+  )
+  delete headers['Content-Type']
+  let response: Response
+  try {
+    response = await fetch(
+      `${requireResearchGateway()}${buildResearchUrl(projectId, `/jobs/${encodeURIComponent(jobId)}`)}`,
+      { method: 'GET', headers },
+    )
+  } catch {
+    return { ok: false, error: writingApiError('network_error', { status: 0, retryable: true }) }
+  }
+  let body: unknown = null
+  try {
+    body = await response.json()
+  } catch {
+    body = null
+  }
+  if (!response.ok) {
+    return { ok: false, error: normalizeWritingHttpFailure(response.status, body) }
+  }
+  if (!isRecord(body) || !isNonEmptyString(body.job_id)) {
+    return { ok: false, error: invalidWritingResponse() }
+  }
+  if (typeof body.status !== 'string' || !WRITING_JOB_STATUSES.has(body.status)) {
+    return { ok: false, error: invalidWritingResponse() }
+  }
+  return {
+    ok: true,
+    job: {
+      jobId: body.job_id,
+      jobType: isNonEmptyString(body.job_type) ? body.job_type : '',
+      status: body.status as WritingJobStatus,
+      stage: isNonEmptyString(body.stage) ? body.stage : null,
+      progress: isSafeCount(body.progress) ? body.progress : 0,
+      lastError: isNonEmptyString(body.last_error) ? body.last_error : null,
+    },
+  }
+}
 
 const HISTORY_EXCLUDED_REASONS = new Set<string>([
   'history_scope_excluded',

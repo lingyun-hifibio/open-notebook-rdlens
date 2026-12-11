@@ -83,6 +83,9 @@ const SEND_DISABLED_STAGES = new Set([
   'submitting',
   'streaming',
   'fetching_context',
+  // #1501 P12：分段 Job 轮询/读候选期间不允许重复提交。
+  'job_queued',
+  'fetching_candidate',
 ])
 
 function truncate(value: string, max: number): string {
@@ -192,7 +195,6 @@ export function WritingComposeDialog({
     compose.targetRef === null ||
     model.confirmedModelId === null ||
     compose.query.trim().length === 0 ||
-    compose.capacity.overLimit ||
     // 已提交未结算（恢复 unknown，或本次提交为可重试的传输/结果未知错误）：
     // 只能走「原身份重试」，避免 composer flush('submit')=skipped 被误显示为
     // composerFailed（review round-3 MEDIUM-4）。
@@ -298,6 +300,63 @@ export function WritingComposeDialog({
     handleClose,
     t,
   ])
+
+  /**
+   * #1501 P12：查看/应用候选。复用 #1047 摘入确认层（不新增弹窗）：
+   * 候选 Markdown、覆盖度、缺段都在确认层展示；目标锁定为原 Note/原选区，
+   * 确认走 `writing_candidate` 来源；不自动写回、不绕过待应用状态机。
+   */
+  const handleOpenCandidate = useCallback((): void => {
+    const cand = compose.submission.candidate
+    const job = compose.submission.job
+    if (cand === null || job === null || note === null) {
+      setInsertError(t('research.notes.writing.candidate.unavailable'))
+      return
+    }
+    if (noteWorkspace === null || !noteWorkspace.insertionAvailable) {
+      setInsertError(t('research.notes.writing.candidate.unavailable'))
+      return
+    }
+    if (!cand.coverage.complete) {
+      setInsertError(t('research.notes.writing.candidate.incomplete'))
+      return
+    }
+    const candidate = {
+      jobId: job.jobId,
+      candidateRef: cand.ref,
+      noteId: cand.note.note_id,
+      noteTitle: note.title,
+      noteRevision: cand.note.note_revision,
+      noteSnapshotHash: cand.note.note_snapshot_hash,
+      noteContent: note.content,
+      sha256: cand.sha256,
+      markdown: cand.markdown,
+      selection: cand.selection,
+      coverage: cand.coverage,
+      segments: cand.segments,
+    }
+    handleClose()
+    noteWorkspace.openExcerptInsert({
+      sourceKind: 'note',
+      sourceId: job.jobId,
+      sourceVersion: null,
+      text: cand.markdown,
+      title: note.title,
+      initialSelection: null,
+      writingCandidate: candidate,
+    })
+  }, [
+    compose.submission.candidate,
+    compose.submission.job,
+    note,
+    noteWorkspace,
+    handleClose,
+    t,
+  ])
+
+  const handleResumeSegmented = useCallback((): void => {
+    void compose.resumeSegmentedJob()
+  }, [compose])
 
   if (writingBlockedReason !== null) return null
 
@@ -453,6 +512,8 @@ export function WritingComposeDialog({
           {compose.capacity.overLimit && (
             <p className="text-xs text-destructive" role="alert" data-testid="writing-capacity-over">
               {t('research.notes.writing.capacity.overLimit')}
+              {' '}
+              {t('research.notes.writing.capacity.segmentedHint')}
               {compose.capacity.overLimitParts.includes('document_context') && (
                 <> {t('research.notes.writing.capacity.overLimitPartDocument')}</>
               )}
@@ -617,6 +678,16 @@ export function WritingComposeDialog({
                 {t('research.notes.writing.stage.streaming')}
               </p>
             )}
+            {(submission.stage === 'job_queued' ||
+              submission.stage === 'fetching_candidate') && (
+              <p className="text-xs text-muted-foreground" role="status" data-testid="writing-job-status">
+                {submission.stage === 'job_queued'
+                  ? t('research.notes.writing.job.polling', {
+                      status: submission.job?.status ?? 'queued',
+                    })
+                  : t('research.notes.writing.job.fetchingCandidate')}
+              </p>
+            )}
             {submission.thinking.length > 0 && (
               <details className="text-xs text-muted-foreground">
                 <summary>{t('research.notes.writing.result.thinking')}</summary>
@@ -678,6 +749,59 @@ export function WritingComposeDialog({
                 loading={false}
               />
             )}
+            {submission.candidate !== null && (
+              <div
+                className="space-y-1 rounded border p-2 text-xs"
+                data-testid="writing-candidate-card"
+              >
+                <p className="font-medium">{t('research.notes.writing.candidate.title')}</p>
+                <p data-testid="writing-candidate-coverage">
+                  {t('research.notes.writing.candidate.coverage', {
+                    completed: submission.candidate.coverage.completed,
+                    expected: submission.candidate.coverage.expected,
+                  })}
+                </p>
+                {submission.candidate.coverage.missing.length > 0 && (
+                  <p className="text-destructive" data-testid="writing-candidate-missing">
+                    {t('research.notes.writing.candidate.missing', {
+                      segments: submission.candidate.coverage.missing.join(', '),
+                    })}
+                  </p>
+                )}
+                {submission.candidate.segments.some((segment) => segment.failure_code !== null) && (
+                  <p className="text-destructive" data-testid="writing-candidate-failures">
+                    {t('research.notes.writing.candidate.failures', {
+                      segments: submission.candidate.segments
+                        .filter((segment) => segment.failure_code !== null)
+                        .map((segment) => `#${segment.index} ${segment.failure_code ?? ''}`)
+                        .join(', '),
+                    })}
+                  </p>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleOpenCandidate}
+                  disabled={insertBusy || !submission.candidate.coverage.complete}
+                  data-testid="writing-open-candidate"
+                >
+                  {t('research.notes.writing.candidate.open')}
+                </Button>
+              </div>
+            )}
+            {(submission.stage === 'error' || submission.stage === 'cancelled') &&
+              submission.resumeJobId !== null && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleResumeSegmented}
+                  data-testid="writing-resume-job"
+                >
+                  {t('research.notes.writing.candidate.resume')}
+                </Button>
+              )}
             {submission.answer.length > 0 && !busy && (
               <div className="flex flex-wrap items-center gap-2">
                 <Button

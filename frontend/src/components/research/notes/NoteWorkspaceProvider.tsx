@@ -48,8 +48,43 @@ import { ExcerptInsertDialog } from './ExcerptInsertDialog'
 import { NoteCitationReader } from './NoteCitationReader'
 import { WritingComposeDialog, type WritingDialogNoteSnapshot } from './WritingComposeDialog'
 
+/**
+ * #1501 P12：分段写作候选预览（经 `openExcerptInsert` 复用摘入确认层）。
+ * 目标 Note/选区在生成时锁定；`noteRevision` 即应用时的 expected_revision，
+ * `sha256` 参与 candidate 版本形 `<rev>:<hash>`，不存在段正文。
+ */
+export interface WritingCandidatePreview {
+  readonly jobId: string
+  readonly candidateRef: string
+  readonly noteId: string
+  readonly noteTitle: string
+  readonly noteRevision: number
+  /** 原 Note 快照哈希（candidate 版本形 `<revision>:<snapshot_hash>`）。 */
+  readonly noteSnapshotHash: string
+  /** 原 Note 提交时正文（用于锁定目标位置/计算目标哈希，不提交为来源）。 */
+  readonly noteContent: string
+  readonly sha256: string
+  readonly markdown: string
+  readonly selection: {
+    readonly start_utf16: number
+    readonly end_utf16: number
+  }
+  readonly coverage: {
+    readonly complete: boolean
+    readonly expected: number
+    readonly completed: number
+    readonly missing: readonly number[]
+  }
+  readonly segments: readonly {
+    readonly index: number
+    readonly state: string
+    readonly failure_code: string | null
+  }[]
+}
+
 /** 摘入来源描述（快照文本 + 来源身份；文本不提交服务端，只用于确认层/预览）。 */
 export interface ExcerptSourcePayload {
+  /** 既有四类引用来源（候选模式由 `writingCandidate` 分支标识）。 */
   readonly sourceKind: NoteCitationSourceKind
   readonly sourceId: string
   readonly sourceVersion: string | null
@@ -59,6 +94,8 @@ export interface ExcerptSourcePayload {
   readonly title: string
   /** DOM 选区映射得到的初始 UTF-16 区间；null = 由用户在确认层选择。 */
   readonly initialSelection?: { start: number; end: number } | null
+  /** #1501 P12：候选模式（锁定原 Note/原选区，确认走 writing_candidate 来源）。 */
+  readonly writingCandidate?: WritingCandidatePreview
 }
 
 /** NotesPanel 注册给组合根的编辑器句柄（只暴露公共 state/actions）。 */

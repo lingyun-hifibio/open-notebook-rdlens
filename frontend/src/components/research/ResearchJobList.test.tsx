@@ -122,4 +122,40 @@ describe('ResearchJobList', () => {
     render(<ResearchJobList jobs={[]} isCreating={false} onCancel={vi.fn()} />)
     expect(screen.getByText('research.jobsEmpty')).toBeInTheDocument()
   })
+
+  it('#1501 P12：writing_context completed 且提供查看回调时展示候选入口', () => {
+    const onView = vi.fn()
+    render(
+      <ResearchJobList
+        jobs={[
+          job({
+            job_id: 'job_w',
+            job_type: 'writing_context',
+            status: 'completed',
+            progress: 1,
+          }),
+        ]}
+        isCreating={false}
+        onCancel={vi.fn()}
+        onViewWritingCandidate={onView}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('view-candidate-job_w'))
+    expect(onView).toHaveBeenCalledWith('job_w')
+  })
+
+  it('#1501 P12：未提供回调或非 writing_context 时不展示候选入口', () => {
+    render(
+      <ResearchJobList
+        jobs={[
+          job({ job_id: 'job_w', job_type: 'writing_context', status: 'completed' }),
+          job({ job_id: 'job_d', job_type: 'deep_compare', status: 'completed' }),
+        ]}
+        isCreating={false}
+        onCancel={vi.fn()}
+      />,
+    )
+    expect(screen.queryByTestId('view-candidate-job_w')).toBeNull()
+    expect(screen.queryByTestId('view-candidate-job_d')).toBeNull()
+  })
 })
