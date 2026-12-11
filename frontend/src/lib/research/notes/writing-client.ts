@@ -180,6 +180,8 @@ export interface SegmentedWritingSubmitInput {
   readonly contextMode?: WritingContextMode
   /** 显式续跑：只接受 failed/cancelled 的旧 Job id。 */
   readonly resumeJobId?: string | null
+  /** 取消/重发时中止探测请求；服务端可能已受理，由原身份重试回放。 */
+  readonly signal?: AbortSignal
 }
 
 export type SegmentedWritingSubmitResult =
@@ -257,6 +259,7 @@ export async function submitSegmentedWriting(
       method: 'POST',
       headers,
       body: JSON.stringify(request),
+      ...(input.signal ? { signal: input.signal } : {}),
     })
   } catch {
     throw writingApiError('network_error', { status: 0, retryable: true })
@@ -374,7 +377,10 @@ function parseCandidateSegments(value: unknown): WritingCandidateSegment[] | nul
   const parsed: WritingCandidateSegment[] = []
   for (const [position, item] of value.entries()) {
     if (!isRecord(item)) return null
-    const completed = hasClosedKeys(item, [
+    // candidate artifact 的 6 键段（`_SEGMENT_KEYS`，writing_candidate.py:173-180）；
+    // GET readback 的 completed 段是 5 键（`writing_candidate_readback`，:815-848），
+    // 不含 start/end。两种都接受，运行时以 readback 5 键为准。
+    const artifactSegment = hasClosedKeys(item, [
       'index',
       'start_utf16',
       'end_utf16',
@@ -382,19 +388,19 @@ function parseCandidateSegments(value: unknown): WritingCandidateSegment[] | nul
       'output_sha256',
       'state',
     ])
-    const pending = hasClosedKeys(item, [
+    const readbackSegment = hasClosedKeys(item, [
       'index',
       'state',
       'failure_code',
       'output_ref',
       'output_sha256',
     ])
-    if (!completed && !pending) return null
+    if (!artifactSegment && !readbackSegment) return null
     if (!isSafeCount(item.index) || item.index !== position) return null
     if (!isNonEmptyString(item.state)) return null
     if (item.output_ref !== null && !isNonEmptyString(item.output_ref)) return null
     if (item.output_sha256 !== null && !isHex64(item.output_sha256)) return null
-    if (completed) {
+    if (artifactSegment) {
       if (!isSafeCount(item.start_utf16) || !isSafeCount(item.end_utf16)) return null
       if (item.end_utf16 <= item.start_utf16) return null
       if (!isNonEmptyString(item.output_ref) || !isHex64(item.output_sha256)) return null

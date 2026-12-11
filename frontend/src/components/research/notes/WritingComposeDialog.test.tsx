@@ -602,7 +602,7 @@ describe('#1501 P12 分段写作 UI', () => {
     expect(screen.getByTestId('writing-send')).not.toBeDisabled()
   })
 
-  it('202 → Job 卡片；completed 后候选复用摘入确认层并锁定原 Note/选区', async () => {
+  it('202 → Job 卡片；真实 5 键 completed 回读可进候选面板并锁定原 Note/选区', async () => {
     const openExcerptInsert = vi.fn()
     noteWorkspaceMock.value = { insertionAvailable: true, openExcerptInsert }
     clientMocks.submitSegmentedWriting.mockResolvedValue({
@@ -648,8 +648,6 @@ describe('#1501 P12 分段写作 UI', () => {
             index: 0,
             state: 'completed',
             failure_code: null,
-            start_utf16: 0,
-            end_utf16: 2,
             output_ref: 'fws_job_1-s0',
             output_sha256: '1'.repeat(64),
           },
@@ -684,6 +682,7 @@ describe('#1501 P12 分段写作 UI', () => {
       coverage: { complete: true, expected: 3, completed: 3, missing: [] },
       segments: [expect.objectContaining({ output_ref: 'fws_job_1-s0' })],
     })
+    expect(payload.writingCandidate.segments[0].start_utf16).toBeUndefined()
     expect(onClose).toHaveBeenCalled()
   })
 })

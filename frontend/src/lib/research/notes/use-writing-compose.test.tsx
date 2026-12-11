@@ -21,6 +21,7 @@ import {
   type WritingCacheScope,
 } from './writing-cache'
 import { buildWritingSubmissionRequest } from './writing-intent'
+import type { SegmentedWritingSubmitResult } from './writing-client'
 import type {
   WritingCandidate,
   WritingContextProjection,
@@ -1110,8 +1111,6 @@ const CANDIDATE: WritingCandidate = {
       index: 0,
       state: 'completed',
       failure_code: null,
-      start_utf16: 0,
-      end_utf16: 2,
       output_ref: 'fws_job_1-s0',
       output_sha256: '1'.repeat(64),
     },
@@ -1425,5 +1424,60 @@ describe('#1501 P12 分段 Job：job_queued/轮询/终态/续跑', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('探测未返回时取消 → 不开始轮询；旧探测晚到也不覆盖重发的新 Job', async () => {
+    const harness = makeSegmentedHarness({
+      jobs: [jobView({ jobId: 'job_new', status: 'queued' })],
+    })
+    let resolveFirst!: (value: SegmentedWritingSubmitResult) => void
+    const firstProbe = new Promise<SegmentedWritingSubmitResult>((resolve) => {
+      resolveFirst = resolve
+    })
+    let probeCount = 0
+    const submitSegmentedWriting = vi.fn(() => {
+      probeCount += 1
+      if (probeCount === 1) return firstProbe
+      return Promise.resolve({
+        kind: 'segmented' as const,
+        receipt: { ...SEGMENTED_RECEIPT, job_id: 'job_new' },
+      })
+    })
+    const { result } = renderHook(() =>
+      useWritingCompose(
+        baseOptions({
+          ports: { ...harness.ports, submitSegmentedWriting },
+        }),
+      ),
+    )
+    const flush = async (): Promise<void> => {
+      await act(async () => {
+        for (let index = 0; index < 6; index += 1) await Promise.resolve()
+      })
+    }
+    act(() => result.current.setQuery('分段改写'))
+    act(() => {
+      void result.current.submit(async () => SAVED)
+    })
+    await flush()
+    expect(submitSegmentedWriting).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.cancel())
+    expect(result.current.submission.stage).toBe('cancelled')
+    await act(async () => {
+      resolveFirst({ kind: 'segmented', receipt: SEGMENTED_RECEIPT })
+    })
+    await flush()
+    expect(result.current.submission.stage).toBe('cancelled')
+    expect(harness.getJob).not.toHaveBeenCalled()
+
+    // 取消后立刻重发：新尝试的 Job 生效，旧探测不再能复活/覆盖。
+    act(() => {
+      void result.current.submit(async () => SAVED)
+    })
+    await flush()
+    expect(result.current.submission.stage).toBe('job_queued')
+    expect(result.current.submission.job?.jobId).toBe('job_new')
+    expect(harness.getJob).toHaveBeenCalledTimes(1)
   })
 })

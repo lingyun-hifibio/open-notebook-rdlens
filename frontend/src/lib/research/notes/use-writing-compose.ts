@@ -406,6 +406,10 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
   /** 最近一次 accepted 的 generation_id（严格等值推进）。 */
   const generationIdRef = useRef<string | null>(null)
   const abortRef = useRef<((reason?: 'user_cancel') => void) | null>(null)
+  // 竞态栅栏：提交/续跑/取消/重置共享一个单调序号；每个 await 之后只有
+  // 仍是最新尝试才能改动状态或开始轮询（review-3 M1）。
+  const attemptSeqRef = useRef(0)
+  const probeAbortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
   /** 当前最近一次提交使用的目标会话（重放时仍用它）。 */
   const submittedTargetRef = useRef<ResearchSessionRef | null>(null)
@@ -1353,7 +1357,13 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
       target: ResearchSessionRef,
       request: WritingSubmissionRequest,
       idempotencyKey: string,
+      attemptSeq?: number,
     ): Promise<void> => {
+      const seq = attemptSeq ?? attemptSeqRef.current + 1
+      attemptSeqRef.current = seq
+      probeAbortRef.current?.abort()
+      const probeController = new AbortController()
+      probeAbortRef.current = probeController
       submittedTargetRef.current = target
       storedRequestRef.current = request
       idempotencyKeyRef.current = idempotencyKey
@@ -1372,14 +1382,16 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
           idempotencyKey,
           contextMode: writingContextMode,
           resumeJobId: null,
+          signal: probeController.signal,
         })
       } catch (error) {
-        if (!mountedRef.current) return
+        if (seq !== attemptSeqRef.current || !mountedRef.current) return
         submitInFlightRef.current = false
         updateSubmission({ stage: 'error', error: normalizeWritingApiError(error) })
         return
       }
-      if (!mountedRef.current) return
+      if (seq !== attemptSeqRef.current || !mountedRef.current) return
+      if (probeAbortRef.current === probeController) probeAbortRef.current = null
       if (probe.kind === 'segmented') {
         beginSegmentedPolling(probe.receipt, target)
         return
@@ -1440,6 +1452,8 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
         return
       }
       submitInFlightRef.current = true
+      const seq = attemptSeqRef.current + 1
+      attemptSeqRef.current = seq
       // 提交会接管缓存记录：先清掉 400ms query debounce，避免其稍后把
       // choice 写回并遮蔽 lastSubmission（round-3 MEDIUM-4）。
       clearQueryPersistTimer()
@@ -1457,6 +1471,7 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
         } catch {
           owner = null
         }
+        if (seq !== attemptSeqRef.current) return
         if (!mountedRef.current) {
           submitInFlightRef.current = false
           return
@@ -1470,6 +1485,7 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
       }
 
       const saved = await saveComposer(query)
+      if (seq !== attemptSeqRef.current) return
       if (!mountedRef.current) {
         submitInFlightRef.current = false
         return
@@ -1523,7 +1539,7 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
           createdAt: clock(),
         },
       })
-      void launchSubmission(target, request, makeIdempotencyKey())
+      void launchSubmission(target, request, makeIdempotencyKey(), seq)
     },
     [
       currentNote,
@@ -1557,6 +1573,8 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
   const retrySameSubmission = useCallback(async (): Promise<void> => {
     // 同一次提交只允许一条在途重试；重复点击不产生第二个请求/幂等键。
     if (submitInFlightRef.current) return
+    const seq = attemptSeqRef.current + 1
+    attemptSeqRef.current = seq
     clearQueryPersistTimer()
     setComposeError(null)
     const record = readCacheRecord()
@@ -1590,6 +1608,7 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
       } catch {
         owner = null
       }
+      if (seq !== attemptSeqRef.current) return
       if (!mountedRef.current) return
     }
     if (owner === null) {
@@ -1624,7 +1643,12 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
       failCompose('submit', 'unknown')
       return
     }
-    void launchSubmission(target, request, idempotencyKeyRef.current ?? makeIdempotencyKey())
+    void launchSubmission(
+      target,
+      request,
+      idempotencyKeyRef.current ?? makeIdempotencyKey(),
+      seq,
+    )
   }, [
     readCacheRecord,
     ownerUserId,
@@ -1659,6 +1683,11 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
       return
     }
     submitInFlightRef.current = true
+    const seq = attemptSeqRef.current + 1
+    attemptSeqRef.current = seq
+    probeAbortRef.current?.abort()
+    const probeController = new AbortController()
+    probeAbortRef.current = probeController
     clearQueryPersistTimer()
     clearJobPolling()
     jobPollFailuresRef.current = 0
@@ -1681,14 +1710,16 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
         // 服务端只允许 v1 续跑（auto+Resume → 409 writing_resume_job_not_failed）。
         contextMode: 'v1',
         resumeJobId: jobId,
+        signal: probeController.signal,
       })
     } catch (error) {
-      if (!mountedRef.current) return
+      if (seq !== attemptSeqRef.current || !mountedRef.current) return
       submitInFlightRef.current = false
       updateSubmission({ stage: 'error', error: normalizeWritingApiError(error) })
       return
     }
-    if (!mountedRef.current) return
+    if (seq !== attemptSeqRef.current || !mountedRef.current) return
+    if (probeAbortRef.current === probeController) probeAbortRef.current = null
     if (probe.kind !== 'segmented') {
       submitInFlightRef.current = false
       updateSubmission({ stage: 'error', error: writingApiError('invalid_response', { status: 0 }) })
@@ -1708,6 +1739,10 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
   ])
 
   const cancel = useCallback((): void => {
+    // 先失效旧尝试：探测/续跑在 await 后不得再复活 UI 或开始轮询。
+    attemptSeqRef.current += 1
+    probeAbortRef.current?.abort()
+    probeAbortRef.current = null
     abortRef.current?.('user_cancel')
     abortRef.current = null
     // 分段 Job：本地停止轮询（服务端仍在执行；不冒充取消）。
@@ -1718,6 +1753,9 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
   }, [clearJobPolling])
 
   const discardRecovery = useCallback((): void => {
+    attemptSeqRef.current += 1
+    probeAbortRef.current?.abort()
+    probeAbortRef.current = null
     suppressChoicePersistRef.current = false
     if (cacheScope !== null) removeWritingCacheRecord(cacheScope)
     setRecovery(null)
@@ -1732,6 +1770,9 @@ export function useWritingCompose(options: UseWritingComposeOptions): UseWriting
   }, [cacheScope])
 
   const reset = useCallback((): void => {
+    attemptSeqRef.current += 1
+    probeAbortRef.current?.abort()
+    probeAbortRef.current = null
     abortRef.current?.('user_cancel')
     abortRef.current = null
     submitInFlightRef.current = false

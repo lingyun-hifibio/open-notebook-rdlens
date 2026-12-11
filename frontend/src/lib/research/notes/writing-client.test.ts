@@ -827,10 +827,11 @@ describe('getWritingCandidate：只读候选投影', () => {
   const MARKDOWN = '候选正文'
   /**
    * Golden：服务端 `WritingCandidateReadback.to_dict()`（completed）真实 DTO。
-   * completed 段由 `_parse_segments` 产出 6 键（含 `state`），
-   * writing_candidate.py:173-180 / 542-558；`to_dict` 原样透传（:794-812）。
-   * 未完成 Job 的段是 `_status_readback` 的 5 键形状（含 `failure_code`，
-   * :1288-1313），见下方 notReady 用例——两种形状都由后端真实产出，不混用。
+   * GET readback 的 completed 段是 5 键（`writing_candidate_readback`，
+   * writing_candidate.py:815-848）：index/state/failure_code/output_ref/
+   * output_sha256，**不含 start/end**。6 键 `_SEGMENT_KEYS`
+   * （:173-180 / 542-558）只存在于 candidate artifact 内部 schema，不是
+   * GET 读回形状；未完成 Job 的 `_status_readback`（:1288-1313）同样是 5 键。
    */
   const CANDIDATE_BODY = {
     job_id: 'job_1',
@@ -847,27 +848,24 @@ describe('getWritingCandidate：只读候选投影', () => {
     segments: [
       {
         index: 0,
-        start_utf16: 0,
-        end_utf16: 2,
+        state: 'completed',
+        failure_code: null,
         output_ref: 'fws_job_1-s0',
         output_sha256: '1'.repeat(64),
-        state: 'completed',
       },
       {
         index: 1,
-        start_utf16: 2,
-        end_utf16: 4,
+        state: 'completed',
+        failure_code: null,
         output_ref: 'fws_job_1-s1',
         output_sha256: '2'.repeat(64),
-        state: 'completed',
       },
       {
         index: 2,
-        start_utf16: 4,
-        end_utf16: 6,
+        state: 'completed',
+        failure_code: null,
         output_ref: 'fws_job_1-s2',
         output_sha256: '3'.repeat(64),
-        state: 'completed',
       },
     ],
     missing: [],
@@ -894,9 +892,10 @@ describe('getWritingCandidate：只读候选投影', () => {
     })
     expect(result.candidate.segments[0]).toMatchObject({
       output_ref: 'fws_job_1-s0',
-      start_utf16: 0,
+      state: 'completed',
       failure_code: null,
     })
+    expect(result.candidate.segments[0].start_utf16).toBeUndefined()
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe('/v1/research/projects/p_demo/jobs/job_1/writing-candidate')
     expect(init.method).toBe('GET')
