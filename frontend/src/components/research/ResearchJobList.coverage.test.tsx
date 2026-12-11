@@ -83,4 +83,53 @@ describe('ResearchJobList coverage section（COV-09）', () => {
     )
     expect(screen.queryByTestId('coverage-job-details')).not.toBeInTheDocument()
   })
+
+  it('P10b：target_units 的 no_relevant_evidence 经列表集成渲染为三态标签', () => {
+    const coverageJob = job({
+      job_id: 'job_cov_p10',
+      job_type: 'research_coverage',
+      coverage: {
+        synthesis_scope: 'all_selected',
+        contract_version: 'v1',
+        execution_plan_version: 'v2',
+        prompt_bundle_version: 'v1',
+        generation_id: 'gen_1',
+        manifest: { entries: [{ source_id: 'src-1', document_id: 'doc-1', document_revision: 'v1' }] },
+        target_units: [
+          {
+            ordinal: 0,
+            source_id: 'src-1',
+            document_id: 'doc-1',
+            document_revision: 'v1',
+            state: 'no_relevant_evidence',
+            failure_code: null,
+            failure_reason: null,
+            failure_detail: null,
+            citation_count: 0,
+            evidence_state: 'no_citable_evidence',
+            chunk_count: 1,
+            token_estimate: 10,
+            relevance_verdict: 'no_relevant_evidence',
+            relevance_reason: 'no match',
+          },
+        ],
+        target_coverage: { requested: 1, analyzed: 1, failed: 0, status: 'complete' },
+        verification_status: 'verified',
+      },
+    })
+    render(
+      <ResearchJobList
+        jobs={[coverageJob]}
+        isCreating={false}
+        onCancel={onCancel}
+        onCoverageRetry={onRetry}
+      />,
+    )
+    const line = screen.getByTestId('coverage-target-doc-1')
+    expect(line).toHaveTextContent('research.coverage.unitState.analyzed')
+    expect(screen.getByTestId('coverage-target-relevance-doc-1')).toHaveTextContent(
+      'research.coverage.relevance.noRelevantEvidence',
+    )
+    expect(line.textContent ?? '').not.toContain('research.coverage.relevance.notJudged')
+  })
 })

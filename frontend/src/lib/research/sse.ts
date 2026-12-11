@@ -24,6 +24,7 @@ import type {
   ResearchSseType,
   ResearchTokenUsage,
 } from './types'
+import { parseContextExecution, type ContextExecution } from './execution-state'
 import {
   parseNoteContextRefWire,
   parseSessionRef,
@@ -105,6 +106,11 @@ export interface ResearchSseState {
    */
   workPurpose: ResearchWorkPurpose | null
   workPurposeSource: ResearchWorkPurposeSource | null
+  /**
+   * #1502 P6：执行事实（`context-execution-v1`）。缺失保持 null（渲染层
+   * 显示「未知（未记录）」）；携带后随后续事件透传，不被无该键的事件清空。
+   */
+  contextExecution: ContextExecution | null
   /** 乱序事件缓冲（按 event_id 升序），内部状态 */
   pending: ResearchSseEvent[]
 }
@@ -131,6 +137,7 @@ export function createSseState(): ResearchSseState {
     contextCoverage: null,
     workPurpose: null,
     workPurposeSource: null,
+    contextExecution: null,
     pending: [],
   }
 }
@@ -438,6 +445,10 @@ export function parseResearchEvent(payload: unknown): ResearchSseEvent | null {
   // RDLens #1500 P10 C2：error 事件顶层 note_context_ref（宽松解析，畸形整组丢弃）。
   const noteContextRef = parseNoteContextRefWire(payload.note_context_ref)
   if (noteContextRef !== null) event.note_context_ref = noteContextRef
+  // #1502 P6：执行事实块（`context-execution-v1`）。畸形/缺失整块丢弃，
+  // 渲染层回退「未知（未记录）」，绝不伪造 sent/not_sent 或 0 值。
+  const contextExecution = parseContextExecution(payload.context_execution)
+  if (contextExecution !== null) event.context_execution = contextExecution
   // #1106（W1 PR-B）：usage 事件的持久化工作目的两键（与消息详情/completed
   // 重放同一事实源）。只在 usage 事件消费；两键必须自洽成对，否则整组丢弃
   // （不猜值、不跨事件拼接）。
@@ -474,6 +485,9 @@ function applyOne(state: ResearchSseState, event: ResearchSseEvent): ResearchSse
     accepted: event.accepted ? (projectAcceptedReceipt(event.accepted) ?? state.accepted) : state.accepted,
     contextReport: event.context_report ? projectContextReport(event.context_report) : state.contextReport,
     contextCoverage: event.context_coverage ?? state.contextCoverage,
+    // #1502 P6：执行事实跨事件透传（done/usage 均可携带；后续不带该键的
+    // 事件不得清空已收到的执行事实）。
+    contextExecution: event.context_execution ?? state.contextExecution,
   }
   switch (event.type) {
     case 'thinking':

@@ -42,6 +42,11 @@ export interface TargetReaderOpenRequest {
   documentRef: TargetReaderDocumentRef | null
   /** 0-based 初始页提示（citation page_idx / source initial_page_idx）。 */
   initialPageIdx: number | null
+  /**
+   * #1482：思维导图引用 → 精确版本读取。存在时详情/页图必须走
+   * `.../mind-maps/{jobId}/sources/...`，**绝不回退**到最新版 source 端点。
+   */
+  mindMap?: { jobId: string }
 }
 
 function normalizePageIdx(value: number | null | undefined): number | null {
@@ -87,6 +92,39 @@ export function sourceReaderRequest(input: {
     messageId: null,
     documentRef: null,
     initialPageIdx: normalizePageIdx(input.initialPageIdx ?? null),
+  }
+}
+
+/**
+ * #1482：思维导图引用入口。版本成对参数来自该份文档的 citation；
+ * 缺任一项时返回 null（调用方禁用入口，不按最新版兜底）。
+ */
+export function mindMapReaderRequest(input: {
+  jobId: string
+  sourceId: string
+  documentId: string | null
+  documentVersion: string | null
+  pageIdx: number | null
+}): TargetReaderOpenRequest | null {
+  const { jobId, sourceId, documentId, documentVersion } = input
+  if (
+    jobId.length === 0 ||
+    sourceId.length === 0 ||
+    documentId === null ||
+    documentId.length === 0 ||
+    documentVersion === null ||
+    documentVersion.length === 0
+  ) {
+    return null
+  }
+  return {
+    origin: 'citation',
+    sourceId,
+    citation: null,
+    messageId: null,
+    documentRef: { documentId, documentVersion },
+    initialPageIdx: normalizePageIdx(input.pageIdx),
+    mindMap: { jobId },
   }
 }
 

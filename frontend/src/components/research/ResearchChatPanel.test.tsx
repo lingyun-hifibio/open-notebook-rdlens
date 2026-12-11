@@ -679,6 +679,58 @@ describe('ResearchChatPanel coverage scope（COV-09 + RWV2-11 K3）', () => {
     expect(screen.getByTestId('coverage-target-doc-2')).toHaveTextContent('document_unit_terminal')
   })
 
+  it('coverage turn（P8）：逐篇 target_units 与执行事实槽', () => {
+    const base = coverageJob()
+    const job = {
+      ...base,
+      context_execution: {
+        contract: 'context-execution-v1',
+        current: {
+          send: 'sent',
+          reason: 'completed',
+          modelCalls: 1,
+          usage: { inputTokens: 10, outputTokens: 4, estimated: false },
+          stageKey: 'per_doc_analysis',
+        },
+        task: { send: 'unknown', reason: 'unrecorded', modelCalls: null, usage: null, stageKey: null },
+      },
+      coverage: {
+        ...base.coverage!,
+        target_results: [],
+        target_units: [
+          {
+            ordinal: 0, source_id: 'src-1', document_id: 'doc-ok', document_revision: 'v1',
+            state: 'analyzed', failure_code: null, failure_reason: null, failure_detail: null,
+            citation_count: 1, evidence_state: 'citable', chunk_count: 2, token_estimate: 80,
+          },
+          {
+            ordinal: 1, source_id: 'src-2', document_id: 'doc-skip', document_revision: 'v1',
+            state: 'not_processed', failure_code: 'retrieval_not_ready', failure_reason: 'retrieval_not_ready',
+            failure_detail: null, citation_count: null, evidence_state: 'unknown', chunk_count: null, token_estimate: null,
+          },
+        ],
+        target_progress: { requested: 2, analyzed: 1, failed: 0, not_processed: 1, running: 0 },
+      },
+    } as never
+    renderPanel(
+      [
+        { ...turn({ role: 'user', content: '覆盖全部所选来源', id: 'u1' }) },
+        turn({ status: 'done', coverageJobId: 'job_cov' }),
+      ],
+      vi.fn(),
+      { coverageJobs: [job] },
+    )
+    expect(screen.getByTestId('coverage-target-doc-ok')).toHaveTextContent(
+      'research.coverage.evidence.withCitations',
+    )
+    expect(screen.getByTestId('coverage-target-doc-skip')).toHaveTextContent(
+      'research.coverage.notProcessed',
+    )
+    const slot = screen.getByTestId('coverage-execution-facts')
+    expect(slot.textContent).toContain('research.execution.send.sent')
+    expect(screen.getByTestId('coverage-chat-execution')).toBeInTheDocument()
+  })
+
   // ── #358：Coverage 能力门禁（§17.2） ──
 
   it('#358：能力关闭 → all_selected 禁用 + 能力说明（fail-closed）', () => {
@@ -2584,6 +2636,48 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
     expect(screen.getAllByText('第一轮问题')).toHaveLength(1)
     expect(screen.getAllByText('第一轮答案')).toHaveLength(1)
     expect(document.querySelector('[data-message-id="msg_u_real"]')).not.toBeNull()
+  })
+
+  it('#1502 P6（复审修复）：刷新回填——assistant 行的执行事实回填到 durable user 徽标', () => {
+    // 后端只给 assistant 行注入 context_execution；durable 回放逐行映射后
+    // user 轮没有事实，渲染层必须从相邻 assistant 轮回填，而不是恒「未记录」。
+    const wireFacts = {
+      contract: 'context-execution-v1',
+      current: {
+        send: 'sent',
+        reason: 'completed',
+        model_calls: 1,
+        usage: { input_tokens: 3, output_tokens: 2 },
+      },
+      task: {
+        send: 'sent',
+        reason: 'completed',
+        model_calls: 1,
+        usage: { input_tokens: 3, output_tokens: 2 },
+      },
+    }
+    const durableUser = messageRowToTurn({
+      message_id: 'msg_u_backfill',
+      role: 'user',
+      content: '回填问题',
+    } as never)
+    const durableAssistant = messageRowToTurn({
+      message_id: `msg_${'b'.repeat(32)}_assistant`,
+      role: 'assistant',
+      content: '回填答案',
+      context_execution: wireFacts,
+    } as never)
+    expect(durableUser?.contextExecution).toBeUndefined()
+    expect(durableAssistant?.contextExecution).not.toBeNull()
+    renderSessionPanel({
+      turns: [durableUser!, durableAssistant!],
+      conversation: conversationStub(null, []),
+    })
+    const badge = screen.getByTestId('chat-turn-execution')
+    expect(badge.getAttribute('data-send')).toBe('sent')
+    expect(badge.textContent).toContain('research.execution.send.sent')
+    expect(badge.textContent).not.toContain('research.execution.sendUnknownValue')
+    expect(badge.textContent).not.toContain('research.execution.reason.unrecorded')
   })
 })
 // PR-6（3E）：布局结构（§8.4）、切换后焦点（§8.2）、锚点不抢焦点（§8.3）。

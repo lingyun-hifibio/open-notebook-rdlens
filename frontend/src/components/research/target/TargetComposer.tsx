@@ -1,7 +1,14 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, ChevronDown, GitCompareArrows, Telescope } from 'lucide-react'
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  GitCompareArrows,
+  Telescope,
+  Workflow,
+} from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
@@ -53,6 +60,9 @@ export function TargetComposer({
   onSend,
   onOpenCompare,
   compareAvailable,
+  onOpenMindMap,
+  mindMapAvailable = false,
+  mindMapBlockedReason = null,
   secondaryBlockedReason,
   compactScopeChip,
   onCompactScopeChipActivate,
@@ -79,6 +89,11 @@ export function TargetComposer({
   onSend: (text: string) => Promise<boolean>
   onOpenCompare: () => void
   compareAvailable: boolean
+  /** #1482：思维导图入口（`capabilities.mind_map_read === true` 时渲染）。 */
+  onOpenMindMap?: () => void
+  mindMapAvailable?: boolean
+  /** #1482：能力/模型/只读等入口阻断原因（选材不参与，选材在对话框内完成）。 */
+  mindMapBlockedReason?: string | null
   /** 空 selected 时次级操作的阻断原因（与 composer 同源，F4） */
   secondaryBlockedReason: string | null
   /** §3.3 compact + 右栏打开时的当前范围紧凑标签 */
@@ -345,6 +360,24 @@ export function TargetComposer({
           <GitCompareArrows aria-hidden="true" className="h-3.5 w-3.5" />
           {t('research.target.secondary.compare')}
         </Button>
+        {onOpenMindMap !== undefined ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-8 gap-1 px-2 text-xs"
+            disabled={!mindMapAvailable}
+            title={mindMapBlockedReason ?? undefined}
+            aria-describedby={
+              mindMapBlockedReason !== null ? 'rdlens-target-mind-map-reason' : undefined
+            }
+            onClick={onOpenMindMap}
+            data-testid="rdlens-target-secondary-mind-map"
+          >
+            <Workflow aria-hidden="true" className="h-3.5 w-3.5" />
+            {t('research.target.secondary.mindMap')}
+          </Button>
+        ) : null}
         {/* P6 前深入研究没有真实执行：只显示不可用原因，不建假任务、不弹确认。 */}
         <Button
           type="button"
@@ -359,6 +392,16 @@ export function TargetComposer({
           {t('research.target.secondary.deepResearch')}
         </Button>
       </div>
+      {mindMapBlockedReason !== null ? (
+        <p
+          id="rdlens-target-mind-map-reason"
+          className="text-xs"
+          data-testid="rdlens-target-secondary-mind-map-blocked"
+          style={{ color: 'var(--rdlens-ink-muted)' }}
+        >
+          {mindMapBlockedReason}
+        </p>
+      ) : null}
       {/* 空 selected 时与 composer 同源阻断：说明原因与下一步（F4/BEH-03）。 */}
       {secondaryBlockedReason !== null && (
         <p

@@ -51,6 +51,10 @@ import type {
   ResearchExecutionPreferences,
   ResearchJob,
   ResearchLongReportResponse,
+  ResearchMindMapCreateRequest,
+  ResearchMindMapCreateResponse,
+  ResearchMindMapDocument,
+  ResearchMindMapSummary,
   ResearchModelsResponse,
   ResearchSearchOutcome,
   ResearchSearchRecordDetail,
@@ -80,6 +84,7 @@ import type {
 } from '@/lib/types/research'
 import { saveIdempotencyKey } from './save-idempotency'
 import {
+  CONTEXT_EXECUTION_HEADER,
   NOTE_CONTEXT_CONTRACT_VERSION,
   NOTE_CONTEXT_HEADER,
   SESSION_CONTRACT_HEADER,
@@ -88,6 +93,7 @@ import {
   type NoteContextSynthesisScope,
   type ResearchSessionRef,
 } from './session-contract'
+import { CONTEXT_EXECUTION_CONTRACT } from './execution-state'
 import type { WritingSubmissionRequest } from './notes/writing-types'
 import { isNoteContextHandoffEnabled } from './note-context-handoff'
 
@@ -1003,8 +1009,134 @@ export async function createCompare(
 export async function getJob(projectId: string, jobId: string): Promise<ResearchJob> {
   const response = await apiClient.get<ResearchJob>(
     researchPath(projectId, 'jobs', jobId),
+    // #1502 P7（复审 Med）：Job 详情是执行事实的第二读面——不挂协商头时
+    // 后端按「未记录」返回，Job 卡会恒显示「未知（未记录）」。只挂执行
+    // 事实头，不借用 session 头（Job 不是会话读面）。
+    { headers: executionFactsHeaders },
   )
   return response.data
+}
+
+// ── #1482 思维导图（后端 PR1 只读/生成 API） ──
+
+/**
+ * 创建思维导图 Job（202）。
+ *
+ * - 幂等键由调用方在**一次用户发起**内保持稳定（重试/consent 确认复用同键），
+ *   新的生成必须换新键；
+ * - 请求体只含已解析的 `source_ids`、模型与可选 focus/语言；服务端在受理
+ *   时点解析版本/资格，前端不自行补来源；
+ * - 响应缺 `job_id` 按非法处理（不进入“已受理”状态）。
+ */
+export async function createMindMap(
+  projectId: string,
+  body: ResearchMindMapCreateRequest,
+  options: { idempotencyKey: string; signal?: AbortSignal },
+): Promise<ResearchMindMapCreateResponse> {
+  const response = await apiClient.post<ResearchMindMapCreateResponse>(
+    researchPath(projectId, 'mind-maps', 'jobs'),
+    body,
+    {
+      headers: {
+        'X-Research-Contract': 'v1',
+        'Idempotency-Key': options.idempotencyKey,
+      },
+      ...(options.signal ? { signal: options.signal } : {}),
+    },
+  )
+  return response.data
+}
+
+/** 历史导图列表（只含已完成/部分完成 Artifact；keyset 游标）。 */
+export async function listMindMaps(
+  projectId: string,
+  params: { cursor?: string; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<ResearchPage<ResearchMindMapSummary>> {
+  const response = await apiClient.get<ResearchPage<ResearchMindMapSummary>>(
+    researchPath(projectId, 'mind-maps'),
+    { params, ...(signal ? { signal } : {}) },
+  )
+  return response.data
+}
+
+/** 单份导图文档（只读；完成后不可变）。 */
+export async function getMindMap(
+  projectId: string,
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<ResearchMindMapDocument> {
+  const response = await apiClient.get<ResearchMindMapDocument>(
+    researchPath(projectId, 'mind-maps', jobId),
+    signal ? { signal } : {},
+  )
+  return response.data
+}
+
+/**
+ * 精确版本的导图来源详情（页面用）。
+ *
+ * 必须成对携带 `doc_id`/`doc_version`；服务端按**当时引用的版本**读取，
+ * 版本退役/不一致 → 410 `mind_map_version_unavailable`，**不回退最新版**。
+ */
+export async function getMindMapSourceDocument(
+  projectId: string,
+  jobId: string,
+  sourceId: string,
+  ref: SourceDocumentRef,
+  signal?: AbortSignal,
+): Promise<ResearchSourceDetail> {
+  const response = await apiClient.get<ResearchSourceDetail>(
+    researchPath(
+      projectId,
+      'mind-maps',
+      jobId,
+      'sources',
+      encodeURIComponent(sourceId),
+      'document',
+    ),
+    {
+      params: {
+        doc_id: ref.documentId,
+        doc_version: ref.documentVersion,
+      },
+      ...(signal ? { signal } : {}),
+    },
+  )
+  return response.data
+}
+
+/** 精确版本的导图来源页图（blob；错误归一化为 `ResearchMediaError`）。 */
+export async function getMindMapSourcePageImage(
+  projectId: string,
+  jobId: string,
+  sourceId: string,
+  pageIdx: number,
+  ref: SourceDocumentRef,
+): Promise<Blob> {
+  try {
+    const response = await apiClient.get<Blob>(
+      researchPath(
+        projectId,
+        'mind-maps',
+        jobId,
+        'sources',
+        encodeURIComponent(sourceId),
+        'pages',
+        String(pageIdx),
+      ),
+      {
+        params: {
+          doc_id: ref.documentId,
+          doc_version: ref.documentVersion,
+        },
+        responseType: 'blob',
+      },
+    )
+    return response.data
+  } catch (error) {
+    throw await toResearchMediaError(error)
+  }
 }
 
 /**
@@ -1256,7 +1388,9 @@ export async function getSourceChatSession(
     researchPath(projectId, 'sources', sourceId, 'chat', 'sessions', sessionId),
     {
       ...(Object.keys(query).length === 0 ? {} : { params: query }),
-      ...(sessionContract === true ? { headers: sessionContractHeaders } : {}),
+      // 第四轮审查（#1502 P6）：详情读面同时协商执行事实——只挂 session 头
+      // 时服务端不下发 `context_execution`，刷新回填恒为「未记录」。
+      ...(sessionContract === true ? { headers: sessionExecutionHeaders } : {}),
     },
   )
   if (onResponseMeta !== undefined) {
@@ -1336,6 +1470,21 @@ export interface ResearchGlobalChatSessionDetail {
   messages: ResearchGlobalChatMessage[]
   cards: ResearchGlobalChatCard[]
   next_cursor: string | null
+  /**
+   * #1482 PR4：绑定节点会话（`X-Research-Mind-Map: v1`）的加性字段。
+   * 非绑定会话缺省；绑定会话的 5 个绑定键与 create 响应同源。
+   */
+  session_ref?: Record<string, unknown>
+  editor_revision?: number
+  editor_state?: unknown
+  state_warnings?: unknown
+  created?: boolean
+  editor_intent_hash?: string | null
+  mind_map_job_id?: string
+  mind_map_node_id?: string
+  mind_map_artifact_id?: string | null
+  first_turn_state?: string
+  first_turn_idempotency_key?: string | null
 }
 
 /**
@@ -1362,6 +1511,13 @@ export async function getResearchChatSession(
     order?: ResearchChatMessageOrder
     sessionContract?: boolean
     /**
+     * #1482 PR4：绑定节点会话读面。为 true 时同时携带
+     * `X-Research-Session-Contract` + `X-Research-Mind-Map: v1`，响应多出
+     * 绑定键与节点 editor 句柄。绑定行的全局 editor GET/PUT 404，节点
+     * 句柄只从 create/本读面获取。
+     */
+    mindMap?: boolean
+    /**
      * Issue #1013（D1-E-2）§2.3/§2.11：响应头观察（`X-Research-Message-
      * Projection` 投影版本）。只在调用方确实需要版本失败关闭时传；不改变
      * 请求形状/返回体。
@@ -1369,18 +1525,26 @@ export async function getResearchChatSession(
     onResponseMeta?: (headers: { get(name: string): string | null }) => void
   } = {},
 ): Promise<ResearchGlobalChatSessionDetail> {
-  const { cursor, limit, order, sessionContract, onResponseMeta } = params
+  const { cursor, limit, order, sessionContract, mindMap, onResponseMeta } = params
   const query: Record<string, string | number> = {}
   if (cursor !== undefined) query.cursor = cursor
   if (limit !== undefined) query.limit = limit
   if (order !== undefined) query.order = order
+  const readHeaders =
+    mindMap === true
+      ? mindMapSessionHeaders
+      : sessionContract === true
+        ? sessionExecutionHeaders
+        : null
   const response = await apiClient.get<ResearchGlobalChatSessionDetail>(
     researchPath(projectId, 'chat', 'sessions', sessionId),
     {
       ...(Object.keys(query).length === 0 ? {} : { params: query }),
       // PR-5b（§6.7/§9.5）：只有新会话协议路径显式请求 session DTO 扩展；
       // legacy 调用不携带该头，返回形状/行为保持不变（Lead 裁决 D2）。
-      ...(sessionContract === true ? { headers: sessionContractHeaders } : {}),
+      // 第四轮审查（#1502 P6）：同一次详情读同时协商执行事实，否则刷新回填
+      // 的 user 徽标拿不到 `context_execution`（恒「未知（未记录）」）。
+      ...(readHeaders === null ? {} : { headers: readHeaders }),
     },
   )
   if (onResponseMeta !== undefined) {
@@ -1495,6 +1659,11 @@ export interface ResearchChatSessionStreamOptions extends ResearchChatStreamCall
   editorIntentHash: string
   /** 新协议固定 `focused`（DESIGN §6.2）；缺省即 focused */
   contextLevel?: 'focused'
+  /**
+   * #1482 PR4：绑定思维导图节点的会话提交。附加 `X-Research-Mind-Map: v1`，
+   * body 可携带 `first_turn_idempotency_key`（首轮）。
+   */
+  mindMap?: boolean
   /** `s1_` 提交幂等键（重连/重放必须复用同一值） */
   idempotencyKey: string
   /** 断线重连的 Last-Event-ID（0 = 从头开始） */
@@ -1866,9 +2035,19 @@ function openResearchStreamImpl(
     // `session_contract_unsupported`）。
     headers[SESSION_CONTRACT_HEADER] = SESSION_CONTRACT_VERSION
   }
+  if (sessionOptions !== null && sessionOptions.mindMap === true) {
+    // #1482 PR4：节点绑定会话提交；服务端据此接受首轮幂等键并覆盖
+    // 模型/语言/范围（客户端仍显式传 frozen 值以便 contract 校验）。
+    headers[MIND_MAP_SESSION_HEADER] = MIND_MAP_SESSION_CONTRACT
+  }
   if (sessionOptions !== null && noteContextNegotiationEnabled) {
     // #1500 P10（D1=A）：协商头只挂在会话提交 POST；legacy/写作变体不挂。
     headers[NOTE_CONTEXT_HEADER] = NOTE_CONTEXT_CONTRACT_VERSION
+  }
+  if (sessionOptions !== null) {
+    // #1502 P6：会话提交（含 PR-7 attach 重连）协商执行事实投影；
+    // legacy 与写作变体不挂（它们不消费 `context_execution`）。
+    headers[CONTEXT_EXECUTION_HEADER] = CONTEXT_EXECUTION_CONTRACT
   }
   if (token) {
     headers.Authorization = `Bearer ${token}`
@@ -2281,6 +2460,42 @@ const sessionContractHeaders = {
 } as const
 
 /**
+ * 执行事实协商头（#1502 P6）：只声明 `context-execution-v1`，不携带
+ * session 契约。
+ *
+ * Job 详情不是会话读面，不能复用 `sessionExecutionHeaders`（会多挂
+ * `X-Research-Session-Contract`，把 Job GET 误标成会话请求）。
+ */
+const executionFactsHeaders = {
+  [CONTEXT_EXECUTION_HEADER]: CONTEXT_EXECUTION_CONTRACT,
+} as const
+
+/**
+ * 会话读面协商头（详情 GET / 查回 GET / 兑换 POST）：session 契约 +
+ * `#1502 P6` 执行事实投影。
+ *
+ * 只挂其中一个头会让服务端不返回 `context_execution`：详情读面缺执行头时
+ * 刷新回填的 user 徽标恒为「未知（未记录）」——与本 PR 的诚实呈现目标相悖。
+ */
+const sessionExecutionHeaders = {
+  ...sessionContractHeaders,
+  ...executionFactsHeaders,
+} as const
+
+/** #1482 PR4：思维导图节点绑定会话协议头。 */
+export const MIND_MAP_SESSION_HEADER = 'X-Research-Mind-Map' as const
+export const MIND_MAP_SESSION_CONTRACT = 'v1' as const
+
+/**
+ * 绑定节点会话请求头：节点 create/读面必须同时带 session 契约 + 导图契约；
+ * 读面再带执行事实投影（与全局详情一致）。
+ */
+const mindMapSessionHeaders = {
+  ...sessionExecutionHeaders,
+  [MIND_MAP_SESSION_HEADER]: MIND_MAP_SESSION_CONTRACT,
+} as const
+
+/**
  * `GET /v1/research/projects/{project_id}/chat/sessions`（list_query → list_response）。
  *
  * 返回**原始 JSON**：`list_response` 的严格校验由调用方经
@@ -2307,6 +2522,11 @@ export interface CreateChatSessionInput {
   sourceId?: string | null
   /** 客户端生成，`^[A-Za-z0-9_-]{1,128}$`；网络重试必须复用同一值（§4.3）。 */
   sessionId: string
+  /**
+   * #1482 PR4：绑定思维导图节点。与 `sessionId` 一起提交；服务端要求成对，
+   * 绑定行的全局 editor GET/PUT 404，节点 editor 句柄只从 create 响应获取。
+   */
+  mindMap?: { jobId: string; nodeId: string } | null
 }
 
 /**
@@ -2326,8 +2546,21 @@ export async function createChatSession(
       : researchPath(projectId, 'chat', 'sessions')
   const response = await apiClient.post<unknown>(
     path,
-    { session_id: input.sessionId },
-    { headers: sessionContractHeaders },
+    {
+      session_id: input.sessionId,
+      ...(input.mindMap === null || input.mindMap === undefined
+        ? {}
+        : {
+            mind_map_job_id: input.mindMap.jobId,
+            mind_map_node_id: input.mindMap.nodeId,
+          }),
+    },
+    {
+      headers:
+        input.mindMap === null || input.mindMap === undefined
+          ? sessionContractHeaders
+          : mindMapSessionHeaders,
+    },
   )
   return response.data
 }
@@ -2434,7 +2667,7 @@ export async function getChatSubmission(
     chatSubmissionPath(projectId, target, sessionId, draftToken),
     {
       headers: {
-        ...sessionContractHeaders,
+        ...sessionExecutionHeaders,
         ...(noteContextNegotiationEnabled
           ? { [NOTE_CONTEXT_HEADER]: NOTE_CONTEXT_CONTRACT_VERSION }
           : {}),
@@ -2488,7 +2721,7 @@ export async function exchangeNoteContext(
     body,
     {
       headers: {
-        ...sessionContractHeaders,
+        ...sessionExecutionHeaders,
         ...(noteContextNegotiationEnabled
           ? { [NOTE_CONTEXT_HEADER]: NOTE_CONTEXT_CONTRACT_VERSION }
           : {}),

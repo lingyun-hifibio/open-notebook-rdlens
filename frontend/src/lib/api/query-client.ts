@@ -57,6 +57,11 @@ export const QUERY_KEYS = {
   // #1016 D1-G：主题概览回访（Owner 专属只读面；POST 生成同域）。工作台内
   // 实际查询键另加身份段（见下方 identity 判别键）。
   researchTopicOverview: (projectId: string) => ['research', projectId, 'topic-overview'] as const,
+  // #1482 思维导图（历史列表 keyset cursor / 单份文档）。工作台内实际查询
+  // 键另加身份段（见下方 identity 判别键）。
+  researchMindMaps: (projectId: string) => ['research', projectId, 'mind-maps'] as const,
+  researchMindMap: (projectId: string, jobId: string) =>
+    ['research', projectId, 'mind-maps', jobId] as const,
 }
 
 /**
@@ -224,6 +229,21 @@ export function researchTopicOverviewIdentityKey(
   identity: ResearchQueryIdentity,
 ): readonly unknown[] {
   return researchQueryKey(identity, 'topic-overview')
+}
+
+/** 判别键：思维导图历史列表（#1482）。 */
+export function researchMindMapsIdentityKey(
+  identity: ResearchQueryIdentity,
+): readonly unknown[] {
+  return researchQueryKey(identity, 'mind-maps')
+}
+
+/** 判别键：单份思维导图文档（#1482）。 */
+export function researchMindMapIdentityKey(
+  identity: ResearchQueryIdentity,
+  jobId: string,
+): readonly unknown[] {
+  return researchQueryKey(identity, 'mind-maps', jobId)
 }
 
 function identityFromQuery(query: Query): ResearchQueryIdentity | null {

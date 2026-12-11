@@ -107,6 +107,14 @@ vi.mock('@/components/research/ExportSection', () => ({
   ExportSection: () => <div data-testid="export-section" />,
 }))
 
+// NoteWorkspaceProvider 需要 ResearchWorkspaceContext + QueryClient（应用根与
+// 真实 Shell 提供）；本文件是页面组合层测试，Notes 编排不在被测范围，故与
+// ResearchWorkspace/Workbench 等一致地替身化，避免引入无关依赖。
+vi.mock('@/components/research/notes/NoteWorkspaceProvider', () => ({
+  NoteWorkspaceProvider: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+  useNoteWorkspaceOptional: () => null,
+}))
+
 // Issue #1011 F11：记录组合根传给 source chat 的**全部 props**（断言不含
 // global 单篇限定/scope 输入）。
 const sourceChatProps = vi.hoisted(() => ({

@@ -6,6 +6,7 @@
  * 每个事件带单调递增 `event_id`（从 1 开始，每事件 +1）。
  */
 
+import type { ContextExecution } from './execution-state'
 import type {
   ResearchSessionRef,
   WireChatAnchor,
@@ -154,6 +155,8 @@ export interface ResearchSseEvent {
   work_purpose_source?: 'explicit' | 'inferred' | 'default_legacy' | 'not_recorded'
   /** RDLens #1500 P10：error 事件携带的交接投影（形状非法整组丢弃）。 */
   note_context_ref?: ResearchNoteContextRefWire
+  /** #1502 P6：执行事实投影（`context-execution-v1`；形状非法整组丢弃）。 */
+  context_execution?: ContextExecution
 }
 
 export type ResearchJobStatus = 'queued' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed'
@@ -187,6 +190,172 @@ export interface ResearchJob {
    * `not_recorded`；任何状态都不得被 UI 渲染成「校验通过」。
    */
   verification_record?: ResearchVerificationRecord
+  /**
+   * #1482 PR2：mind_map Job 的加性投影（列表/详情均返回；只描述任务，
+   * 不含树/正文）。缺失或畸形一律按无可展示信息处理（fail-closed）。
+   */
+  mind_map?: ResearchMindMapJobView
+  /**
+   * #1502 P7：Job 详情的执行事实投影（`context-execution-v1`，P1 冻结的
+   * 加性 wire 契约）。列表行不携带；缺失/畸形/外来契约一律按「未记录」
+   * 呈现（`send=unknown`），不得据此推断未发送。
+   */
+  context_execution?: ContextExecution
+}
+
+/** #1482：mind_map Artifact 的完成态（`complete` 或来源覆盖不全的 `partial`）。 */
+export type ResearchMindMapStatus = 'complete' | 'partial'
+
+/** #1482：思维导图节点（`nodes` 为扁平数组，顺序唯一真源是 `children_order`）。 */
+export interface ResearchMindMapNode {
+  node_id: string
+  parent_id: string | null
+  kind: string
+  stance: string
+  title: string
+  summary: string
+  citation_ids: number[]
+  children_order: string[]
+  evidence_status: string
+  /** 读面投影：子树存在不可读引用时为 false，标题/摘要已被服务端遮蔽 */
+  available?: boolean
+  /** 读面投影：子树内引用来源的排序去重列表 */
+  source_deps?: string[]
+}
+
+/** #1482：导图引用；撤权时服务端删除 `original_text` 并置 `available=false`。 */
+export interface ResearchMindMapCitation {
+  citation_id: number
+  project_id?: string
+  source_id: string
+  doc_id: string
+  doc_version: string
+  chunk_id: string
+  page_idx: number | null
+  fragment_start?: number | null
+  fragment_end?: number | null
+  original_text?: string
+  available?: boolean
+}
+
+/** #1482：导图来源与处理状态。 */
+export interface ResearchMindMapSource {
+  source_id: string
+  doc_id: string
+  doc_version: string
+  title: string
+  state: string
+  reason_code: string | null
+  processed_chunks: number
+  total_chunks: number
+}
+
+export interface ResearchMindMapBatch {
+  batch_id: string
+  source_ids: string[]
+  input_tokens: number
+  output_reserve: number
+  state: string
+}
+
+export interface ResearchMindMapCoverage {
+  selected_sources: number
+  processed_sources: number
+  partial_sources: number
+  batches?: ResearchMindMapBatch[]
+  unprocessed?: Array<{ source_id: string; reason_code: string | null }>
+}
+
+/** #1482：`GET .../mind-maps/{job_id}` 完整导图文档（或历史读面）。 */
+export interface ResearchMindMapDocument {
+  schema_version?: string
+  job_id: string
+  generation_id?: string
+  project_id?: string
+  model?: {
+    model_id?: string | null
+    provider_id?: string | null
+    execution_revision?: number | null
+  }
+  response_language?: string | null
+  focus?: string | null
+  status: ResearchMindMapStatus
+  sources: ResearchMindMapSource[]
+  coverage: ResearchMindMapCoverage
+  root_node_id: string
+  nodes: ResearchMindMapNode[]
+  hierarchy_edges?: Array<{ parent_id: string; child_id: string; order: number }>
+  citations: ResearchMindMapCitation[]
+  quality?: {
+    reviewed?: boolean
+    issues?: unknown[]
+    truncated_topics?: unknown[]
+    cross_batch_check?: string
+  }
+}
+
+/** #1482：`GET .../mind-maps` 历史列表条目。 */
+export interface ResearchMindMapSummary {
+  job_id: string
+  artifact_ref?: string | null
+  status: ResearchMindMapStatus
+  focus?: string | null
+  model_id?: string | null
+  response_language?: string | null
+  source_count: number
+  processed_sources: number
+  partial_sources: number
+  unprocessed_count: number
+  unprocessed?: Array<{ source_id: string; reason_code: string | null }>
+  created_at: string | null
+  can_retry?: boolean
+}
+
+export interface ResearchMindMapJobSelectionItem {
+  source_id: string
+  doc_id?: string | null
+  doc_version?: string | null
+  reason_code?: string | null
+}
+
+/** #1482：Job 的 mind_map 加性投影（不含树/正文）。 */
+export interface ResearchMindMapJobView {
+  status: string | null
+  progress_stage: string | null
+  coverage: {
+    selected: number
+    processed: number
+    partial: number
+    unprocessed_count: number
+  }
+  selection: {
+    selected: ResearchMindMapJobSelectionItem[]
+    eligible: ResearchMindMapJobSelectionItem[]
+    excluded: ResearchMindMapJobSelectionItem[]
+  }
+  failure: {
+    code: string
+    message: string
+    retryable: boolean
+    affected_sources: string[]
+  } | null
+  artifact_available: boolean
+  model_id: string | null
+  response_language: string | null
+}
+
+export interface ResearchMindMapCreateRequest {
+  source_ids: string[]
+  model_id: string | null
+  response_language?: 'zh' | 'en'
+  focus?: string
+}
+
+export interface ResearchMindMapCreateResponse {
+  request_id?: string
+  generation_id: string
+  job_id: string
+  status: ResearchJobStatus | string
 }
 
 export interface ResearchEvidenceItem {
@@ -324,6 +493,16 @@ export interface ResearchCapabilities {
    * 不由该集合推断任何记录的值（不读就不猜）。
    */
   purpose_sources?: unknown
+  /**
+   * #1482（加性）：思维导图能力位。三者均严格 `=== true` 才启用对应 UI，
+   * 缺失/非法/旧后端一律 fail-closed（读取见 `mind-map.readMindMapCapabilities`）。
+   * - `mind_map_read`：历史/查看入口（仅需 flag on）；
+   * - `mind_map_create`：创建入口（还需外部模型/外发同意）；
+   * - `mind_map_node_chat`：本阶段恒 false，前端不渲染节点对话。
+   */
+  mind_map_read?: unknown
+  mind_map_create?: unknown
+  mind_map_node_chat?: unknown
 }
 
 /** GET models 响应（#358：能力与模型同一次返回，避免两次请求间竞态） */
@@ -461,6 +640,11 @@ export interface ResearchChatRequest {
    * null）。推断只发生在服务端（仅 headed global Chat）。
    */
   work_purpose?: 'document_qa' | 'exploration' | 'writing'
+  /**
+   * #1482 PR4：绑定节点会话的首轮幂等键。仅首轮携带；网络重试复用同键，
+   * 成功后后续轮省略（服务端以会话绑定行判定首轮是否已受理）。
+   */
+  first_turn_idempotency_key?: string
 }
 
 /** COV-08 §12.1：调用方显式选择相关证据回答或覆盖全部所选来源 */
@@ -483,11 +667,59 @@ export interface ResearchCoverageTargetCoverage {
   status: 'complete' | 'partial' | 'failed'
 }
 
+/**
+ * P10b（#1502）additive：逐篇相关性三态。
+ *
+ * v9 记录才写入；v8/旧记录读面为 `not_judged`（后端不回填、不猜）。
+ */
+export type ResearchCoverageRelevanceVerdict =
+  | 'relevant'
+  | 'no_relevant_evidence'
+  | 'not_judged'
+
+/**
+ * P5（#1609）additive：逐篇目标事实行（GET /jobs/{id} coverage.target_units）。
+ *
+ * 后端按提交 manifest 的 ordinal 全量产出，前端不重排、不合并不去重；
+ * `state` 是终态事实，`failure_reason` 是稳定原因词表（未知值按原文显示）。
+ * P10b（#1502）：v9 起 `state` 可派生为 `no_relevant_evidence`（仍计入
+ * analyzed），并携带逐篇 `relevance_verdict`/`relevance_reason`。
+ */
+export interface ResearchCoverageTargetUnit {
+  ordinal: number
+  source_id: string
+  document_id: string
+  document_revision: string
+  state: 'analyzed' | 'failed' | 'not_processed' | 'running' | 'no_relevant_evidence'
+  failure_code: string | null
+  failure_reason: string | null
+  failure_detail: Record<string, number> | null
+  citation_count: number | null
+  evidence_state: 'citable' | 'no_citable_evidence' | 'unknown'
+  chunk_count: number | null
+  token_estimate: number | null
+  /** P10b additive：逐篇相关性判定；旧 v8/缺失 → `not_judged`（不猜） */
+  relevance_verdict?: ResearchCoverageRelevanceVerdict
+  /** P10b additive：`no_relevant_evidence` 时的可读原因；其余为 null */
+  relevance_reason?: string | null
+}
+
+/** P5（#1609）additive：逐篇进度计数（含未处理/处理中，与 target_coverage 并存） */
+export interface ResearchCoverageTargetProgress {
+  requested: number
+  analyzed: number
+  failed: number
+  not_processed: number
+  running: number
+}
+
 /** 提交时固定的 Source/revision snapshot（Manifest 条目，§7.5） */
 export interface ResearchCoverageManifestEntry {
   source_id: string
   document_id: string
   document_revision: string
+  /** P5 additive：提交序（旧记录缺失时按数组序兜底） */
+  ordinal?: number
 }
 
 /** 关联 Generation 的稳定状态表达（outcome_unknown 的 API 形态，§12.2） */
@@ -509,7 +741,17 @@ export interface ResearchCoverageJobView {
   stages?: { name: string; status: string }[]
   manifest?: { entries: ResearchCoverageManifestEntry[] }
   target_results?: ResearchCoverageTargetResult[]
+  /** P5 additive：逐篇事实行优先读面；缺失时回退 target_results/manifest */
+  target_units?: ResearchCoverageTargetUnit[]
+  /** P5 additive：逐篇进度计数（含 not_processed/running） */
+  target_progress?: ResearchCoverageTargetProgress
   target_coverage?: ResearchCoverageTargetCoverage
+  /**
+   * P5 additive：证据契约（document_only / question_in_prompt）。
+   * 前端只作提示，不据此改变判定语义。
+   */
+  evidence_scope?: string
+  question_in_prompt?: boolean
   verification_status?: 'verified' | 'critic_issues' | 'degraded'
   critic_issues?: unknown[]
   report_ref?: string

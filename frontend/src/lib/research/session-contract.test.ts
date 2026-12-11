@@ -290,6 +290,101 @@ describe('session-contract: submission_response 状态矩阵', () => {
     expect(parseSubmissionResponse(base).ok).toBe(true)
   })
 
+  it('not_observed 携带 context_execution：整体合法且投影正确（#1502 P6 第三轮审查）', () => {
+    // 回归：context_execution 曾被并入 not_observed 的 nullish 派生矩阵，
+    // 携带执行事实的 not_observed 响应会把整份 submission_response 判成
+    // invalid。它不是该矩阵的派生字段（受理前被阻止/replay 也带事实）。
+    const contextExecution = {
+      contract: 'context-execution-v1',
+      current: {
+        send: 'unknown',
+        reason: 'pre_accept_blocked',
+        model_calls: 0,
+        usage: null,
+        stage_key: 'stage_1',
+      },
+      task: {
+        send: 'unknown',
+        reason: 'pre_accept_blocked',
+        model_calls: 0,
+        usage: null,
+      },
+    }
+    const parsed = parseSubmissionResponse({ ...base, context_execution: contextExecution })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value.acceptanceState).toBe('not_observed')
+    expect(parsed.value.generationId).toBeNull()
+    expect(parsed.value.contextExecution).toEqual({
+      contract: 'context-execution-v1',
+      current: {
+        send: 'unknown',
+        reason: 'pre_accept_blocked',
+        modelCalls: 0,
+        usage: null,
+        stageKey: 'stage_1',
+      },
+      task: {
+        send: 'unknown',
+        reason: 'pre_accept_blocked',
+        modelCalls: 0,
+        usage: null,
+        stageKey: null,
+      },
+    })
+    // 缺失仍是「未记录」（null），不算协议冲突。
+    const missing = parseSubmissionResponse(base)
+    expect(missing.ok).toBe(true)
+    if (missing.ok) expect(missing.value.contextExecution).toBeNull()
+    // 出现但非对象：整体 invalid，不静默降级成「未记录」。
+    expect(parseSubmissionResponse({ ...base, context_execution: 'bogus' }).ok).toBe(false)
+  })
+
+  it.each([
+    ['accepted', { acceptance_state: 'accepted', generation_id: 'gen_1', generation_state: 'running' }],
+    ['terminal', { acceptance_state: 'terminal', generation_id: 'gen_1', generation_state: 'completed' }],
+    [
+      'outcome_unknown',
+      { acceptance_state: 'outcome_unknown', generation_id: 'gen_1', generation_state: 'outcome_unknown' },
+    ],
+  ] as const)(
+    '第四轮审查：%s 分支 context_execution 非对象 → 整体 invalid（与 not_observed 统一）',
+    (_state, overrides) => {
+      // 回归：accepted/terminal/outcome_unknown 曾走宽松附加，非对象被静默
+      // 降级成 null（「未记录」）——同一响应形状按 acceptance_state 给出不同
+      // 结论。现四个状态共用 `parseContextExecutionSlot`。
+      const row = {
+        ...base,
+        ...overrides,
+        accepted_editor_revision: 5,
+        editor_intent_hash: HASH,
+        submitted_draft_text: 'x',
+      }
+      expect(parseSubmissionResponse(row).ok).toBe(true)
+      for (const bogus of ['bogus', 1, [], true]) {
+        expect(parseSubmissionResponse({ ...row, context_execution: bogus }).ok).toBe(false)
+      }
+      // 显式 null 仍是「未记录」，不是协议冲突。
+      const explicitNull = parseSubmissionResponse({ ...row, context_execution: null })
+      expect(explicitNull.ok).toBe(true)
+      if (explicitNull.ok) expect(explicitNull.value.contextExecution).toBeNull()
+      // 合法对象照常投影（不是把所有出现都判 invalid）。
+      const parsed = parseSubmissionResponse({
+        ...row,
+        context_execution: {
+          contract: 'context-execution-v1',
+          current: { send: 'sent', reason: 'completed', model_calls: 1, usage: null, stage_key: 'stage_1' },
+          task: { send: 'sent', reason: 'completed', model_calls: 1, usage: null },
+        },
+      })
+      expect(parsed.ok).toBe(true)
+      if (parsed.ok) {
+        expect(parsed.value.contextExecution?.current.send).toBe('sent')
+        expect(parsed.value.contextExecution?.task.stageKey).toBeNull()
+      }
+    },
+  )
+
   it('accepted：generation_state ∈ accepted/running/job_queued 且派生字段齐全', () => {
     const accepted = {
       ...base,
@@ -929,7 +1024,7 @@ describe('#1500 P10 协商常量', () => {
 })
 
 describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () => {
-  it('A1 旧 10 键响应：键序/键集/逐字节 JSON 与 P10 前一致，不出现 noteContext', () => {
+  it('A1 旧 10 键响应：既有键序/键集/JSON 稳定（P6 追加 contextExecution: null），不出现 noteContext', () => {
     const parsed = parseSubmissionResponse(noteSubmission())
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
@@ -944,6 +1039,8 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
       'editorIntentHash',
       'submittedDraftText',
       'contextReport',
+      // #1502 P6：submission_response 投影追加执行事实槽位（旧响应为 null）。
+      'contextExecution',
     ])
     expect(JSON.stringify(parsed.value)).toBe(
       JSON.stringify({
@@ -963,12 +1060,13 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
         editorIntentHash: HASH,
         submittedDraftText: 'hello',
         contextReport: null,
+        contextExecution: null,
       }),
     )
     expect(parsed.value).not.toHaveProperty('noteContext')
   })
 
-  it('A2 合法 ref：noteContext 完整投影，其余 10 字段不变', () => {
+  it('A2 合法 ref：noteContext 完整投影，其余既有字段不变', () => {
     const parsed = parseSubmissionResponse(
       noteSubmission({
         note_context_ref: noteContextWire({ redemption: redeemedNoteRedemption() }),
@@ -1008,19 +1106,21 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
         retryable: false,
       },
     })
-    expect(Object.keys(parsed.value)).toHaveLength(11)
+    // #1500 P10：11 键；#1502 P6：追加 contextExecution → 12 键。
+    expect(Object.keys(parsed.value)).toHaveLength(12)
     expect(parsed.value.generationId).toBe('gen_1')
     expect(parsed.value.draftToken).toBe('draft_initial')
   })
 
-  it('A3 畸形 ref：整组丢弃但主 DTO 仍 ok，10 字段照常', () => {
+  it('A3 畸形 ref：整组丢弃但主 DTO 仍 ok，既有字段照常', () => {
     const parsed = parseSubmissionResponse(
       noteSubmission({ note_context_ref: { ref: 'nch_short' } }),
     )
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.value).not.toHaveProperty('noteContext')
-    expect(Object.keys(parsed.value)).toHaveLength(10)
+    // 10 个既有键 + P6 的 contextExecution = 11。
+    expect(Object.keys(parsed.value)).toHaveLength(11)
     expect(parsed.value.acceptanceState).toBe('accepted')
   })
 

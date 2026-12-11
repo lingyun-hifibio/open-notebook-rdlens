@@ -333,7 +333,8 @@ export function TargetReaderBody({
             >
               {t('research.target.reader.figureUnavailable')}
             </p>
-            {downloadButton('rdlens-target-reader-figure-download')}
+            {media.canDownload !== false &&
+              downloadButton('rdlens-target-reader-figure-download')}
             {downloadFailed && (
               <p
                 className="text-xs"
@@ -405,6 +406,38 @@ export function TargetReaderBody({
     )
   }
 
+  // 2c) #1482：思维导图精确版本已退役/不一致（410）→ 明确说明，不回退最新版。
+  if (
+    request.mindMap !== undefined &&
+    (media.detailFailureCode === 'mind_map_version_unavailable' ||
+      (media.detailFailureStatus === 410 && media.detailFailureCode === null))
+  ) {
+    return bodyRoot(
+      <p
+        className="text-sm"
+        role="status"
+        style={{ color: 'var(--rdlens-warning)' }}
+        data-testid="rdlens-target-reader-version-unavailable"
+      >
+        {t('research.mindMapWorkspace.reader.versionUnavailable')}
+      </p>,
+    )
+  }
+
+  // 2d) #1482：导图引用的来源已撤权/不可读 → 不展示任何正文/摘录。
+  if (request.mindMap !== undefined && detailFailure === 'forbidden') {
+    return bodyRoot(
+      <p
+        className="text-sm"
+        role="status"
+        style={{ color: 'var(--rdlens-warning)' }}
+        data-testid="rdlens-target-reader-mind-map-source-unavailable"
+      >
+        {t('research.mindMapWorkspace.reader.sourceUnavailable')}
+      </p>,
+    )
+  }
+
   // 3) 撤权（410 envelope）：清空正文/页图，只给受限说明 + 下载入口（若可用）。
   // 页图/下载子请求的 410 与详情 410 同义（NORMATIVE 14：不伪装成页不可用）。
   if (media.restricted) {
@@ -427,7 +460,8 @@ export function TargetReaderBody({
         <p className="text-sm" role="status" style={{ color: 'var(--rdlens-warning)' }}>
           {t('research.target.reader.restricted')}
         </p>
-        {downloadButton('rdlens-target-reader-restricted-download')}
+        {media.canDownload !== false &&
+          downloadButton('rdlens-target-reader-restricted-download')}
         {downloadFailed && (
           <p
             className="text-xs"

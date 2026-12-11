@@ -898,6 +898,113 @@ describe('#1500 P10 协商头挂载点（C-03 P10）', () => {
   })
 })
 
+describe('#1502 P6 执行事实协商头挂载点', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  })
+
+  it('session 提交 POST 携带 X-Research-Context-Execution: context-execution-v1', () => {
+    const fetchMock = stubSseFetch()
+    const abort = researchApi.openResearchChatStream(sessionStreamOptions())
+    abort('terminal_reached')
+    const headers = fetchHeaders(fetchMock)
+    expect(headers['X-Research-Context-Execution']).toBe('context-execution-v1')
+    // 不挤掉既有会话契约头（只增不减）
+    expect(headers['X-Research-Session-Contract']).toBe('research-session-v1')
+  })
+
+  it('legacy 提交不挂执行事实协商头（旧端点零变化）', () => {
+    const fetchMock = stubSseFetch()
+    const abort = researchApi.openResearchChatStream({
+      projectId: P,
+      path: '/chat',
+      request: { query: 'q1', model_id: 'm-test' },
+      onEvent: () => {},
+    })
+    abort('terminal_reached')
+    expect(fetchHeaders(fetchMock)['X-Research-Context-Execution']).toBeUndefined()
+  })
+
+  it('getChatSubmission 查回携带执行事实协商头（刷新沿用协商）', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.getChatSubmission(P, { kind: 'global' }, 'sess_1', 'draft_1'),
+    )
+    expect(captured.headers?.['X-Research-Context-Execution']).toBe('context-execution-v1')
+    expect(captured.headers?.['X-Research-Session-Contract']).toBe('research-session-v1')
+  })
+
+  // 第四轮审查（Med）：Job 详情读面未挂执行头 → 后端不投影执行事实，
+  // Job 卡恒「未记录」。Job 不是会话读面，只挂执行头，不挂 session 头。
+  it('getJob 详情 GET 携带执行事实协商头，但不携带 session 契约头', async () => {
+    installAdapter()
+    const captured = await capture(() => researchApi.getJob(P, 'job_1'))
+    expect(captured.method).toBe('GET')
+    expect(captured.url).toBe(`/v1/research/projects/${P}/jobs/job_1`)
+    expect(captured.headers?.['X-Research-Context-Execution']).toBe('context-execution-v1')
+    expect(captured.headers?.['X-Research-Session-Contract']).toBeUndefined()
+  })
+
+  it('exchangeNoteContext 提交携带执行事实协商头', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.exchangeNoteContext(P, {
+        noteContextRef: NOTE_REF,
+        synthesisScope: 'relevant',
+        sessionId: 'sess_1',
+        draftToken: 'draft_1',
+        executionEpoch: 12,
+        modelId: 'model-frozen',
+        kind: 'global',
+      }),
+    )
+    expect(captured.headers?.['X-Research-Context-Execution']).toBe('context-execution-v1')
+    expect(captured.headers?.['X-Research-Session-Contract']).toBe('research-session-v1')
+  })
+
+  // 第四轮审查（High）：详情读面此前只挂 session 头——服务端因此不下发
+  // `context_execution`，刷新回填的 user 徽标恒「未知（未记录）」。
+  it('getResearchChatSession 详情 GET 同时携带 session + 执行事实协商头', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.getResearchChatSession(P, 'sess_1', {
+        order: 'desc',
+        limit: 50,
+        sessionContract: true,
+      }),
+    )
+    expect(captured.method).toBe('GET')
+    expect(captured.url).toBe(`/v1/research/projects/${P}/chat/sessions/sess_1`)
+    expect(captured.headers?.['X-Research-Session-Contract']).toBe('research-session-v1')
+    expect(captured.headers?.['X-Research-Context-Execution']).toBe('context-execution-v1')
+  })
+
+  it('getSourceChatSession 详情 GET 同时携带 session + 执行事实协商头', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.getSourceChatSession(P, 'src_1', 'sess_1', {
+        order: 'desc',
+        limit: 50,
+        sessionContract: true,
+      }),
+    )
+    expect(captured.method).toBe('GET')
+    expect(captured.url).toBe(`/v1/research/projects/${P}/sources/src_1/chat/sessions/sess_1`)
+    expect(captured.headers?.['X-Research-Session-Contract']).toBe('research-session-v1')
+    expect(captured.headers?.['X-Research-Context-Execution']).toBe('context-execution-v1')
+  })
+
+  it('详情 GET 未声明 sessionContract（legacy）时不挂任何协商头（只增不减）', async () => {
+    installAdapter()
+    const captured = await capture(() =>
+      researchApi.getResearchChatSession(P, 'sess_1', { order: 'desc', limit: 50 }),
+    )
+    expect(captured.headers?.['X-Research-Session-Contract']).toBeUndefined()
+    expect(captured.headers?.['X-Research-Context-Execution']).toBeUndefined()
+  })
+})
+
 describe('#1500 P10 查回/兑换传输', () => {
   afterEach(() => {
     vi.unstubAllGlobals()

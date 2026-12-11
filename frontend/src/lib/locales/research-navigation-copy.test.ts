@@ -49,7 +49,7 @@ describe('#445 导航文案契约', () => {
     }
   })
 
-  it('#1500 P11：交接卡标题本地化；notObserved 改为「原会话未受理（草稿保留）」', () => {
+  it('#1500 P11 交接卡标题本地化；#1502 P7 notObserved 改为「提交状态未记录（草稿保留）」', () => {
     const en = localizedResearch(enUS) as {
       noteContext: { title: string }
       submission: { notObserved: string }
@@ -60,9 +60,11 @@ describe('#445 导航文案契约', () => {
     }
     expect(en.noteContext.title).toBe('Continue in background')
     expect(zh.noteContext.title).toBe('转为后台任务')
+    // #1502 P7：旧文案「原会话未受理」断言了未观测的事实（可能已提交/计费），
+    // 契约改为只陈述未记录状态并保留草稿事实。
     expect(en.submission.notObserved).toBe(
-      'Original submission was not accepted (draft kept)',
+      'Submission status was not recorded (draft kept)',
     )
-    expect(zh.submission.notObserved).toBe('原会话未受理（草稿保留）')
+    expect(zh.submission.notObserved).toBe('提交状态未记录（草稿保留）')
   })
 })

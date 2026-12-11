@@ -65,6 +65,9 @@ export function TargetConversation({
   onOpenRightPane,
   onOpenCompare,
   compareAvailable,
+  onOpenMindMap,
+  mindMapAvailable = false,
+  mindMapBlockedReason = null,
   secondaryBlockedReason,
   compactScopeChip,
   onCompactScopeChipActivate,
@@ -99,6 +102,10 @@ export function TargetConversation({
   /** @deprecated #1429：同上，组件内不再使用。 */
   searchAvailable?: boolean
   compareAvailable: boolean
+  /** #1482：打开思维导图中央视图（`mind_map_read` 严格 true 时渲染入口）。 */
+  onOpenMindMap?: () => void
+  mindMapAvailable?: boolean
+  mindMapBlockedReason?: string | null
   /** 空 selected 时次级操作的阻断原因（F4，与 composer 同源） */
   secondaryBlockedReason: string | null
   compactScopeChip: string | null
@@ -437,6 +444,9 @@ export function TargetConversation({
             onSend={conversation.send}
             onOpenCompare={onOpenCompare}
             compareAvailable={compareAvailable}
+            onOpenMindMap={onOpenMindMap}
+            mindMapAvailable={mindMapAvailable}
+            mindMapBlockedReason={mindMapBlockedReason}
             secondaryBlockedReason={secondaryBlockedReason}
             compactScopeChip={compactScopeChip}
             onCompactScopeChipActivate={onCompactScopeChipActivate}

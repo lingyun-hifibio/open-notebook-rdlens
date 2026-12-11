@@ -45,6 +45,8 @@ const fixtureRows = vi.hoisted(() => ({
 }))
 
 const media = vi.hoisted(() => ({ wide: false }))
+// #1482：思维导图能力位（默认 false = 入口不渲染，既有用例布局不变）。
+const mindMapFixture = vi.hoisted(() => ({ read: false, create: false }))
 const conversationFixture = vi.hoisted(() => ({
   send: vi.fn(async () => true),
   openSession: vi.fn(),
@@ -277,7 +279,11 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
       canExecute: true,
       blockedReason: null,
       confirmedModelId: 'model_1',
+      confirmedModelIsExternal: true,
       localModelUnavailableMessage: null,
+      mindMapRead: mindMapFixture.read,
+      mindMapCreate: mindMapFixture.create,
+      mindMapNodeChat: false,
     }),
   }
 })
@@ -310,6 +316,26 @@ vi.mock('@/lib/hooks/use-research-topic-overview', () => ({
     isPending: false,
     reset: vi.fn(),
     mutateAsync: vi.fn(),
+  }),
+}))
+
+vi.mock('@/lib/hooks/use-research-mind-maps', () => ({
+  useResearchMindMaps: () => ({
+    data: { pages: [{ items: [], next_cursor: null }] },
+    isLoading: false,
+    isError: false,
+    hasNextPage: false,
+    isFetchingNextPage: false,
+    refetch: vi.fn(),
+    fetchNextPage: vi.fn(),
+  }),
+  useResearchMindMap: () => ({
+    data: null,
+    isLoading: false,
+    isFetching: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
   }),
 }))
 
@@ -961,13 +987,16 @@ function ScopeProbe() {
   )
 }
 
-function renderShell(projectName: string | null = 'Project Alpha') {
+function renderShell(
+  projectName: string | null = 'Project Alpha',
+  role: 'owner' | 'admin_readonly' = 'owner',
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <QueryClientProvider client={queryClient}>
-      <ResearchWorkspaceProvider projectId="proj_1" role="owner" userId="user_1">
+      <ResearchWorkspaceProvider projectId="proj_1" role={role} userId="user_1">
         <ResearchScopeProvider userId="user_1" projectId="proj_1">
           <ResearchHostProvider projectName={projectName}>
             <TargetShell />
@@ -983,6 +1012,8 @@ beforeEach(() => {
   cleanup()
   window.localStorage.clear()
   media.wide = false
+  mindMapFixture.read = false
+  mindMapFixture.create = false
   conversationFixture.sessions = sessionFixture()
   conversationFixture.flags.canExecute = true
   conversationFixture.flags.noActiveSession = false
@@ -2425,5 +2456,57 @@ describe('W3 #1191 目标壳编辑器 overlay 接线', () => {
         }
       ).revealNoteInCatalog.mock.calls.at(-1),
     ).toEqual(['note_w3'])
+  })
+})
+
+describe('#1482 思维导图入口电接线', () => {
+  it('read=false 时禁用入口并给原因', () => {
+    renderShell()
+    const disabled = screen.getByTestId('rdlens-target-secondary-mind-map')
+    expect(disabled).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('rdlens-target-secondary-mind-map-blocked').textContent).toContain(
+      'research.mindMapWorkspace.read.notFound',
+    )
+  })
+
+  it('read=true/create=false 时入口仍可查看已有导图，新建在面板内显式阻断', () => {
+    mindMapFixture.read = true
+    mindMapFixture.create = false
+    renderShell()
+    const entry = screen.getByTestId('rdlens-target-secondary-mind-map')
+    expect(entry).toHaveProperty('disabled', false)
+    expect(screen.queryByTestId('rdlens-target-secondary-mind-map-blocked')).toBeNull()
+
+    fireEvent.click(entry)
+    expect(screen.getByTestId('rdlens-mind-map-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-mind-map-create')).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('rdlens-mind-map-create-blocked').textContent).toContain(
+      'research.mindMapWorkspace.create.disabled',
+    )
+  })
+
+  it('admin_readonly 时仍可按 read 进入查看，入口不因只读置灰', () => {
+    mindMapFixture.read = true
+    mindMapFixture.create = true
+    renderShell('Project Alpha', 'admin_readonly')
+    const entry = screen.getByTestId('rdlens-target-secondary-mind-map')
+    expect(entry).toHaveProperty('disabled', false)
+    fireEvent.click(entry)
+    expect(screen.getByTestId('rdlens-mind-map-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-mind-map-create')).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('rdlens-mind-map-create-blocked').textContent).toContain(
+      'research.mindMapWorkspace.create.adminReadonly',
+    )
+  })
+
+  it('capability 开时从次级操作进入中央视图并可返回', () => {
+    mindMapFixture.read = true
+    mindMapFixture.create = true
+    renderShell()
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-mind-map'))
+    expect(screen.getByTestId('rdlens-target-secondary-mindmap')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-mind-map-panel')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-back'))
+    expect(screen.getByTestId('rdlens-target-conversation')).toBeInTheDocument()
   })
 })

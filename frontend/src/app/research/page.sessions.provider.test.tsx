@@ -52,6 +52,14 @@ vi.mock('@/components/research/ResearchEgressConsentDialog', () => ({
   ResearchEgressConsentDialog: () => null,
 }))
 
+// NoteWorkspaceProvider 需要 ResearchWorkspaceContext + QueryClient（应用根与
+// 真实 Shell 提供）；本文件是页面组合层测试，Notes 编排不在被测范围，故与
+// ResearchWorkspace/Workbench 等一致地替身化，避免引入无关依赖。
+vi.mock('@/components/research/notes/NoteWorkspaceProvider', () => ({
+  NoteWorkspaceProvider: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+  useNoteWorkspaceOptional: () => null,
+}))
+
 vi.mock('@/components/research/ResearchLayout', () => ({
   ResearchLayout: ({ children }: { children: ReactNode }) => (
     <div data-testid="research-layout">{children}</div>

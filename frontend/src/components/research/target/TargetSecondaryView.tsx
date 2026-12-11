@@ -19,6 +19,7 @@ export function TargetSecondaryView({
   view,
   onBack,
   compare,
+  mindMapPanel = null,
   scopeBlockedText = null,
 }: {
   view: Exclude<TargetCenterView, 'conversation'>
@@ -28,7 +29,7 @@ export function TargetSecondaryView({
    * 范围被清空，也不派发比较，避免误以为仍有可比较范围。
    */
   scopeBlockedText?: string | null
-  compare: {
+  compare?: {
     isCreating: boolean
     error: string | null
     errorCode: string | null
@@ -38,6 +39,11 @@ export function TargetSecondaryView({
     /** #1017：`capabilities.c05.entries.compare.execution_ready === true` */
     c05Ready: boolean
   }
+  /**
+   * #1482：思维导图中央视图面板。与 Compare 不同，范围为空/创建不可用时
+   * **不阻断历史浏览**——面板内部自行给出真实创建禁用原因。
+   */
+  mindMapPanel?: React.ReactNode
 }) {
   const { t } = useTranslation()
   const { projectId } = useResearchWorkspace()
@@ -62,11 +68,17 @@ export function TargetSecondaryView({
           {t('research.target.conversation.backToConversation')}
         </Button>
         <h2 className="rdlens-serif min-w-0 truncate text-base font-medium">
-          {t('research.target.secondary.compare')}
+          {view === 'mindmap'
+            ? t('research.target.secondary.mindMap')
+            : t('research.target.secondary.compare')}
         </h2>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
-        {scopeBlockedText !== null ? (
+        {view === 'mindmap' ? (
+          <div data-testid="rdlens-target-secondary-panel" className="h-full min-h-0">
+            {mindMapPanel}
+          </div>
+        ) : compare === undefined ? null : scopeBlockedText !== null ? (
           <div
             role="alert"
             className="space-y-3 p-6"

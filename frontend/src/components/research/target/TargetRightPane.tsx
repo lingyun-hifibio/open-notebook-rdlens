@@ -1,15 +1,18 @@
 'use client'
 
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 import { useResearchSources } from '@/lib/hooks/use-research'
+import { useResearchJobsController } from '@/components/research/ResearchJobsProvider'
 import type { UseResearchSessionsResult } from '@/lib/hooks/use-research-sessions'
 import { formatResearchTimestamp } from '@/lib/research/format'
 import type { ResearchJob } from '@/lib/research/types'
+import type { ResearchJobDetails } from '@/lib/hooks/use-research-jobs'
+import { resolveJobStage } from '@/lib/research/jobs'
 import type { ResearchSessionRef } from '@/lib/research/session-contract'
 import { sessionRefEquals } from '@/lib/research/session-contract'
 import type { ResearchSource } from '@/lib/types/research'
@@ -18,6 +21,8 @@ import {
 } from '../ResearchSessionSwitcher'
 import { translateOrFallback } from '@/lib/locales/translate-or-fallback'
 import { TargetOutcomesPane } from './TargetOutcomesPane'
+import { ExecutionFacts, ResearchJobDetailFacts, jobStageText } from '../ResearchJobList'
+import { CoverageJobDetails } from '../CoverageJobDetails'
 import {
   TARGET_RIGHT_PANE_TITLE_KEYS,
   type TargetCitationPreview,
@@ -67,10 +72,15 @@ export function TargetRightPane({
   onNewSession,
   onAskThisSource,
   jobs,
+  jobDetails,
+  onEnsureJobDetails,
+  onCoverageRetry,
   canPinSingleSource,
   readerReady,
   onOpenCitationOriginal,
   onOpenSourceOriginal,
+  mindMapReadable = false,
+  onOpenMindMap,
 }: {
   kind: TargetRightPaneKind
   onClose: () => void
@@ -82,6 +92,23 @@ export function TargetRightPane({
   onNewSession: () => void
   onAskThisSource: (sourceId: string) => void
   jobs: readonly ResearchJob[]
+  /**
+   * #1502 P7：按需取回的单 Job 详情投影。目标壳任务历史不并读详情——列表
+   * 行自足，展开某条任务时才回源，冷刷新后的终态任务同样可取。
+   */
+  jobDetails?: ResearchJobDetails
+  /** #1502 P7：按需详情回源（授权拒绝时清详情并停读）。 */
+  onEnsureJobDetails?: (
+    jobIds: readonly string[],
+    opts?: { retryFailed?: boolean },
+  ) => Promise<void>
+  /**
+   * COV-09 §12.2：outcome_unknown 的显式人工重试（确认计费风险后真正发
+   * `POST /jobs/{id}/retry`，新幂等键）。必须来自 Jobs 控制器真实
+   * `retryCoverage`——**不能**复用上面的详情回源（ready 详情短路且恒真，
+   * 点击「重试」会静默无效）。undefined（Admin 只读/模型禁用）时不渲染入口。
+   */
+  onCoverageRetry?: (jobId: string) => Promise<boolean>
   /** 单篇 pin 只能绑定到当前活动会话（BEH-02/F3） */
   canPinSingleSource: boolean
   /** W2 #1077：D1-E 阅读能力就绪（fail-closed：非严格 true = 不可用） */
@@ -90,9 +117,20 @@ export function TargetRightPane({
   onOpenCitationOriginal: (source: ResearchSource) => void
   /** W2 #1077：资料预览「打开原文」（按最新版读取） */
   onOpenSourceOriginal: (source: ResearchSource) => void
+  /** #1482：`capabilities.mind_map_read === true` 时才提供导图入口。 */
+  mindMapReadable?: boolean
+  /** #1482：打开思维导图中央视图（任务历史行）。 */
+  onOpenMindMap?: (jobId: string) => void
 }) {
   const { t, language } = useTranslation()
-  const { projectId } = useResearchWorkspace()
+  const { projectId, isAdminReadonly } = useResearchWorkspace()
+  // COV-09 §12.2：目标壳卡沿用**唯一** Jobs 控制器（RWV2-40，context 单例），
+  // 计费重试必须走真实 `retryCoverage`——它发 `POST /jobs/{id}/retry`（新
+  // 幂等键），而非详情回源（ready 详情短路且恒真 → 点击静默无效）。Admin
+  // 只读在消费层省略入口（RWV2-40：按钮由角色决定可见性）。
+  const jobsController = useResearchJobsController()
+  const coverageRetry =
+    onCoverageRetry ?? (isAdminReadonly ? undefined : jobsController.retryCoverage)
   const closeRef = useRef<HTMLButtonElement | null>(null)
   const sourcesQuery = useResearchSources(projectId)
   const title = t(TARGET_RIGHT_PANE_TITLE_KEYS[kind])
@@ -205,7 +243,17 @@ export function TargetRightPane({
         {/* #1191 W3-G1：成果目录接入 d2-v1 W3 目录（编排/状态机由常驻
             `TargetNotesWorkspaceProvider` 持有，右栏只渲染目录与入口）。 */}
         {kind === 'outcomes' && <TargetOutcomesPane />}
-        {kind === 'tasks' && <TaskHistory jobs={jobs} locale={language} />}
+        {kind === 'tasks' && (
+          <TaskHistory
+            jobs={jobs}
+            jobDetails={jobDetails}
+            onEnsureJobDetails={onEnsureJobDetails}
+            onCoverageRetry={coverageRetry}
+            locale={language}
+            mindMapReadable={mindMapReadable}
+            onOpenMindMap={onOpenMindMap}
+          />
+        )}
       </div>
     </aside>
   )
@@ -603,14 +651,67 @@ function ConversationHistory({
   )
 }
 
+const MAX_TASK_DETAIL_ROWS = 20
+
+/**
+ * #1502 P7：目标壳任务历史。
+ *
+ * 列表行只渲染自足字段（job_id / 状态 / 阶段 / 执行事实摘要），**不**在
+ * 挂载时逐行并读详情（避免 N+1 与冷刷新抖动）；可见行首屏最多
+ * `MAX_TASK_DETAIL_ROWS` 条按需取详情，展开某条时再确保其详情在位。
+ * 三次呈现都遵守同一诚实规则：阶段未记录 = 「未知（未记录）」，发送事实
+ * 缺段 = 未知，绝不猜测为「未发送」。
+ */
 function TaskHistory({
   jobs,
+  jobDetails,
+  onEnsureJobDetails,
+  onCoverageRetry,
   locale,
+  mindMapReadable,
+  onOpenMindMap,
 }: {
   jobs: readonly ResearchJob[]
+  jobDetails?: ResearchJobDetails
+  onEnsureJobDetails?: (
+    jobIds: readonly string[],
+    opts?: { retryFailed?: boolean },
+  ) => Promise<void>
+  onCoverageRetry?: (jobId: string) => Promise<boolean>
   locale: string
+  mindMapReadable: boolean
+  onOpenMindMap?: (jobId: string) => void
 }) {
   const { t } = useTranslation()
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const visibleIdsKey = jobs
+    .slice(0, MAX_TASK_DETAIL_ROWS)
+    .map((job) => job.job_id)
+    .join(',')
+
+  // 可见行按需取详情（含 localStorage 无缓存的终态任务）。依赖集合化后
+  // 的 key，避免每次轮询渲染触发重复回源。
+  useEffect(() => {
+    if (onEnsureJobDetails === undefined) return
+    const ids = visibleIdsKey.split(',').filter((id) => id.length > 0)
+    if (ids.length === 0) return
+    void onEnsureJobDetails(ids)
+  }, [onEnsureJobDetails, visibleIdsKey])
+
+  const toggleDetail = (jobId: string): void => {
+    const willOpen = !expanded.has(jobId)
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(jobId)) next.delete(jobId)
+      else next.add(jobId)
+      return next
+    })
+    // 用户展开是显式动作：失败的详情允许重试一次。
+    if (willOpen && onEnsureJobDetails !== undefined) {
+      void onEnsureJobDetails([jobId], { retryFailed: true })
+    }
+  }
+
   return (
     <div className="space-y-3 px-5 py-4" data-testid="rdlens-target-tasks-panel">
       {jobs.length === 0 ? (
@@ -627,29 +728,97 @@ function TaskHistory({
               JOB_STATUS_KEYS[job.status],
               job.status,
             )
+            const stage = resolveJobStage(job.stage)
+            const stageText = jobStageText(stage, t)
+            const detail = jobDetails?.[job.job_id]
+            const detailView = detail?.job ?? job
             return (
               <li
                 key={job.job_id}
                 className="min-w-0 space-y-0.5 rounded px-1 py-1"
                 data-testid="rdlens-target-task-item"
                 data-task-status={job.status}
+                data-detail-status={detail?.status ?? 'idle'}
               >
                 <p className="truncate text-sm" title={job.job_id}>
                   {job.job_id}
                 </p>
                 <p className="text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
                   {status}
+                  {job.job_type === 'mind_map' && ` · ${t('research.mindMapWorkspace.title')}`}
                   {created !== null && ` · ${t('research.target.rightPane.taskCreated')}: ${created}`}
                   {job.model_id !== null && ` · ${t('research.target.rightPane.taskModel')}: ${job.model_id}`}
                 </p>
+                <p
+                  className="text-xs"
+                  style={{ color: 'var(--rdlens-ink-muted)' }}
+                  data-testid="rdlens-target-task-stage"
+                >
+                  {t('research.jobsStage')}: {stageText}
+                </p>
+                <ExecutionFacts
+                  job={job}
+                  testId="rdlens-target-task-execution"
+                />
+                <details
+                  className="text-xs"
+                  onToggle={(event) => {
+                    if (event.currentTarget.open) toggleDetail(job.job_id)
+                    else if (expanded.has(job.job_id)) toggleDetail(job.job_id)
+                  }}
+                  data-testid="rdlens-target-task-details"
+                >
+                  <summary className="cursor-pointer text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
+                    {t('research.target.rightPane.taskDetailsOpen')}
+                  </summary>
+                  <ResearchJobDetailFacts
+                    job={detailView}
+                    detail={detail}
+                    locale={locale}
+                    onRetry={
+                      onEnsureJobDetails === undefined
+                        ? undefined
+                        : (jobId) => void onEnsureJobDetails([jobId], { retryFailed: true })
+                    }
+                  />
+                  {/* #1502 P8：research_coverage 的逐篇状态/计数复用旧壳
+                      CoverageJobDetails；详情只来自 P7 的 jobDetails（denied
+                      时 detailView 回退列表行 → 显示同步中，不泄漏受限段）。 */}
+                  {job.job_type === 'research_coverage' ||
+                  job.coverage !== undefined ||
+                  detailView.coverage !== undefined ? (
+                    <div className="mt-2">
+                      <CoverageJobDetails
+                        job={detailView}
+                        onRetry={onCoverageRetry}
+                        executionFactsSlot={
+                          <ExecutionFacts
+                            job={detailView}
+                            testId="rdlens-target-task-coverage-execution"
+                          />
+                        }
+                      />
+                    </div>
+                  ) : null}
+                </details>
+                {mindMapReadable &&
+                job.job_type === 'mind_map' &&
+                onOpenMindMap !== undefined ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="rdlens-target-task-open-mind-map"
+                    onClick={() => onOpenMindMap(job.job_id)}
+                  >
+                    {t('research.target.rightPane.openMindMap')}
+                  </Button>
+                ) : null}
               </li>
             )
           })}
         </ul>
       )}
-      <p className="text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
-        {t('research.target.rightPane.tasksUnavailable')}
-      </p>
     </div>
   )
 }
