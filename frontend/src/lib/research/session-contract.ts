@@ -99,6 +99,9 @@ export interface ResearchSessionCapabilities {
 /** 用户可选的综合范围（服务端只接受这两个值）。 */
 export type NoteContextSynthesisScope = 'relevant' | 'all_selected'
 
+/** #144：估算调用次数所用窗口来源（wire 可选字段，缺省视为未提供）。 */
+export type NoteContextCallsWindow = 'engine_measured' | 'model_declared'
+
 /** 交接兑换状态（服务端唯一真源）。 */
 export type NoteContextRedemptionState = 'offered' | 'redeemed' | 'expired' | 'unavailable'
 
@@ -144,6 +147,15 @@ export interface ResearchNoteContextProjection {
   readonly model: NoteContextModelProjection
   readonly frozen: NoteContextFrozenProjection
   readonly redemption: NoteContextRedemptionProjection
+  /**
+   * #144：可选量级估算。旧宿主/202/lookup 投影不带 → null/false，
+   * 卡片据此保持零变化。
+   */
+  readonly estimatedNoteTokens: number | null
+  readonly estimatedCalls: number | null
+  readonly estimatedCallsWindow: NoteContextCallsWindow | null
+  /** soft 档：选择全部所选提交前需本地二次确认。 */
+  readonly requiresConfirmation: boolean
 }
 
 /** 客户端稳定错误码（02 §7 中属于客户端侧的两个）。 */
@@ -1222,12 +1234,25 @@ function isNoteContextScope(value: unknown): value is NoteContextSynthesisScope 
   return value === 'relevant' || value === 'all_selected'
 }
 
+function isNoteContextCallsWindow(value: unknown): value is NoteContextCallsWindow {
+  return value === 'engine_measured' || value === 'model_declared'
+}
+
 function isNoteContextRedemptionState(value: unknown): value is NoteContextRedemptionState {
   return value === 'offered' || value === 'redeemed' || value === 'expired' || value === 'unavailable'
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+}
+
+/** 键是否存在（JS 对象上的显式 undefined 也算“存在但非法”）。 */
+function hasOwn(value: JsonObject, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key)
 }
 
 function isNullableString(value: unknown): value is string | null {
@@ -1316,6 +1341,22 @@ export function parseNoteContextRefWire(value: unknown): ResearchNoteContextRefW
   ) {
     return null
   }
+  // #144：四个可选顶层字段。缺失即合法（映射为 null/false）；存在但
+  // 类型/范围非法 → 整组丢弃，避免估算字段反噬主 DTO。
+  if (hasOwn(value, 'estimated_note_tokens') && !isNonNegativeInteger(value.estimated_note_tokens)) {
+    return null
+  }
+  if (hasOwn(value, 'estimated_calls') && !isPositiveInteger(value.estimated_calls)) {
+    return null
+  }
+  if (hasOwn(value, 'estimated_calls_window')) {
+    // 窗口来源必须伴随调用次数，否则无法解释该提示。
+    if (!hasOwn(value, 'estimated_calls')) return null
+    if (!isNoteContextCallsWindow(value.estimated_calls_window)) return null
+  }
+  if (hasOwn(value, 'requires_confirmation') && typeof value.requires_confirmation !== 'boolean') {
+    return null
+  }
   return value as unknown as ResearchNoteContextRefWire
 }
 
@@ -1358,6 +1399,10 @@ export function projectNoteContextRef(wire: ResearchNoteContextRefWire): Researc
       jobId: wire.redemption.job_id,
       retryable: wire.redemption.retryable,
     },
+    estimatedNoteTokens: wire.estimated_note_tokens ?? null,
+    estimatedCalls: wire.estimated_calls ?? null,
+    estimatedCallsWindow: wire.estimated_calls_window ?? null,
+    requiresConfirmation: wire.requires_confirmation ?? false,
   }
 }
 

@@ -46,6 +46,10 @@ const projection: ResearchNoteContextProjection = {
     jobId: null,
     retryable: false,
   },
+  estimatedNoteTokens: null,
+  estimatedCalls: null,
+  estimatedCallsWindow: null,
+  requiresConfirmation: false,
 }
 
 function handoff(

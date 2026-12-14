@@ -63,6 +63,11 @@ const projection = (
     jobId: null,
     retryable: false,
   },
+  // #144：旧宿主不提供估算字段 → 卡片只显示 notes/chars 量级。
+  estimatedNoteTokens: null,
+  estimatedCalls: null,
+  estimatedCallsWindow: null,
+  requiresConfirmation: false,
   ...overrides,
 })
 
@@ -209,16 +214,23 @@ describe('NoteContextHandoffCard：入口与投影', () => {
     expect(onChooseScope).toHaveBeenCalledWith('all_selected')
   })
 
-  it('范围不可用：radio 禁用并显示 scopeUnavailable', () => {
+  it('hard 档：不渲染 all_selected，默认 relevant 且显示 scopeUnavailable', () => {
+    const onChooseScope = vi.fn()
     renderCard({
       handoff: handoff({
         projection: projection({ synthesisScopes: ['relevant'] }),
+        // 旧状态残留 all_selected 也不能留下悬空选中态。
+        chosenScope: 'all_selected',
       }),
+      onChooseScope,
     })
     expect(
-      screen.getByTestId('chat-note-context-scope-all-selected'),
-    ).toBeDisabled()
+      screen.queryByTestId('chat-note-context-scope-all-selected'),
+    ).not.toBeInTheDocument()
+    expect(screen.getByTestId('chat-note-context-scope-relevant')).toBeChecked()
     expect(screen.getByText('research.noteContext.scopeUnavailable')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-note-context-submit'))
+    expect(onChooseScope).toHaveBeenCalledWith('relevant')
   })
 
   it('zeroSend=true 才显示零发送行', () => {
@@ -450,5 +462,141 @@ describe('NoteContextHandoffCard：终态', () => {
     expect(screen.getByTestId('chat-note-context-attempts')).toHaveTextContent(
       'research.noteContext.attempts',
     )
+  })
+})
+
+describe('NoteContextHandoffCard：#144 笔记量级与 soft 二次确认', () => {
+  it('量级行：notes/chars 常在，calls 与 tokens 按需追加并紧凑格式化', () => {
+    const { unmount } = renderCard()
+    const base = screen.getByTestId('chat-note-context-magnitude')
+    expect(base).toHaveTextContent('research.noteContext.magnitudeNotes|2')
+    expect(base).toHaveTextContent('research.noteContext.magnitudeChars|2000')
+    expect(base.textContent ?? '').not.toContain('research.noteContext.estimateCalls')
+    expect(base.textContent ?? '').not.toContain('research.noteContext.estimateTokens')
+    unmount()
+
+    renderCard({
+      handoff: handoff({
+        projection: projection({
+          estimatedCalls: 12,
+          estimatedNoteTokens: 12_500,
+        }),
+      }),
+    })
+    const scaled = screen.getByTestId('chat-note-context-magnitude')
+    expect(scaled).toHaveTextContent('research.noteContext.estimateCalls|12')
+    expect(scaled).toHaveTextContent('research.noteContext.estimateTokens|12.5k')
+  })
+
+  it('量级行：百万级 tokens 用 M，整数不显示 .0', () => {
+    renderCard({
+      handoff: handoff({
+        projection: projection({ estimatedNoteTokens: 1_300_000 }),
+      }),
+    })
+    expect(screen.getByTestId('chat-note-context-magnitude')).toHaveTextContent(
+      'research.noteContext.estimateTokens|1.3M',
+    )
+  })
+
+  it('窗口来源提示：model_declared / engine_measured 分别渲染', () => {
+    const { unmount } = renderCard({
+      handoff: handoff({
+        projection: projection({
+          estimatedCalls: 3,
+          estimatedCallsWindow: 'model_declared',
+        }),
+      }),
+    })
+    const declared = screen.getByTestId('chat-note-context-calls-window')
+    expect(declared).toHaveAttribute('data-window', 'model_declared')
+    expect(declared).toHaveTextContent('research.noteContext.callsWindowDeclared')
+    unmount()
+
+    renderCard({
+      handoff: handoff({
+        projection: projection({
+          estimatedCalls: 3,
+          estimatedCallsWindow: 'engine_measured',
+        }),
+      }),
+    })
+    const measured = screen.getByTestId('chat-note-context-calls-window')
+    expect(measured).toHaveAttribute('data-window', 'engine_measured')
+    expect(measured).toHaveTextContent('research.noteContext.callsWindowMeasured')
+  })
+
+  it('无估算字段：不渲染窗口来源提示', () => {
+    renderCard()
+    expect(
+      screen.queryByTestId('chat-note-context-calls-window'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('soft 两段式：首点提交只展开确认，继续才回调一次', () => {
+    const onChooseScope = vi.fn()
+    renderCard({
+      handoff: handoff({
+        projection: projection({
+          estimatedCalls: 2,
+          requiresConfirmation: true,
+        }),
+      }),
+      onChooseScope,
+    })
+    fireEvent.click(screen.getByTestId('chat-note-context-scope-all-selected'))
+    fireEvent.click(screen.getByTestId('chat-note-context-submit'))
+    // 未确认前不得触发宿主回调。
+    expect(onChooseScope).not.toHaveBeenCalled()
+    expect(screen.getByTestId('chat-note-context-confirm')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-note-context-confirm-continue'))
+    expect(onChooseScope).toHaveBeenCalledTimes(1)
+    expect(onChooseScope).toHaveBeenCalledWith('all_selected')
+    expect(screen.queryByTestId('chat-note-context-confirm')).not.toBeInTheDocument()
+  })
+
+  it('soft 两段式：取消复位，不回调且可再次展开', () => {
+    const onChooseScope = vi.fn()
+    renderCard({
+      handoff: handoff({
+        projection: projection({ requiresConfirmation: true }),
+      }),
+      onChooseScope,
+    })
+    fireEvent.click(screen.getByTestId('chat-note-context-scope-all-selected'))
+    fireEvent.click(screen.getByTestId('chat-note-context-submit'))
+    fireEvent.click(screen.getByTestId('chat-note-context-confirm-cancel'))
+    expect(onChooseScope).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('chat-note-context-confirm')).not.toBeInTheDocument()
+    expect(screen.getByTestId('chat-note-context-scope-all-selected')).toBeChecked()
+    fireEvent.click(screen.getByTestId('chat-note-context-submit'))
+    expect(screen.getByTestId('chat-note-context-confirm')).toBeInTheDocument()
+  })
+
+  it('requires_confirmation=false：all_selected 直接提交', () => {
+    const onChooseScope = vi.fn()
+    renderCard({ onChooseScope })
+    fireEvent.click(screen.getByTestId('chat-note-context-scope-all-selected'))
+    fireEvent.click(screen.getByTestId('chat-note-context-submit'))
+    expect(onChooseScope).toHaveBeenCalledTimes(1)
+    expect(onChooseScope).toHaveBeenCalledWith('all_selected')
+    expect(screen.queryByTestId('chat-note-context-confirm')).not.toBeInTheDocument()
+  })
+
+  it('切回 relevant 会关闭已展开的确认面板', () => {
+    const onChooseScope = vi.fn()
+    renderCard({
+      handoff: handoff({
+        projection: projection({ requiresConfirmation: true }),
+      }),
+      onChooseScope,
+    })
+    fireEvent.click(screen.getByTestId('chat-note-context-scope-all-selected'))
+    fireEvent.click(screen.getByTestId('chat-note-context-submit'))
+    expect(screen.getByTestId('chat-note-context-confirm')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-note-context-scope-relevant'))
+    expect(screen.queryByTestId('chat-note-context-confirm')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-note-context-submit'))
+    expect(onChooseScope).toHaveBeenCalledWith('relevant')
   })
 })

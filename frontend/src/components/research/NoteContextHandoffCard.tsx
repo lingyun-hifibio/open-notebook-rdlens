@@ -44,6 +44,26 @@ interface Gate {
 }
 
 /**
+ * #144：量级行的紧凑格式（仅展示）。千位以下原样，千位以上 12.5k，
+ * 百万以上 1.3M；整数去掉 `.0` 尾巴。
+ */
+function formatCompactCount(value: number): string {
+  const units: ReadonlyArray<readonly [number, string]> = [
+    [1_000_000_000, 'B'],
+    [1_000_000, 'M'],
+    [1_000, 'k'],
+  ]
+  for (const [size, suffix] of units) {
+    if (Math.abs(value) >= size) {
+      const rounded = Math.round((value / size) * 10) / 10
+      const text = Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)
+      return `${text}${suffix}`
+    }
+  }
+  return String(value)
+}
+
+/**
  * #1500 P11：长笔记上下文交接卡。
  *
  * 只是 P10 状态的展示层——phase/尝试次数/错误码全部来自 `handoff`，
@@ -66,15 +86,23 @@ export function NoteContextHandoffCard({
 }: NoteContextHandoffCardProps) {
   const { t } = useTranslation()
   const titleId = useId()
+  const confirmTitleId = useId()
   const on = enabled ?? isNoteContextHandoffEnabled()
   const projection = handoff?.projection ?? null
   const [selectedScope, setSelectedScope] =
     useState<NoteContextSynthesisScope>('relevant')
+  const [confirmingAllSelected, setConfirmingAllSelected] = useState(false)
 
   const ref = projection?.ref ?? null
   useEffect(() => {
     if (!handoff) return
-    setSelectedScope(handoff.chosenScope ?? 'relevant')
+    const allAvailable =
+      handoff.projection?.synthesisScopes.includes('all_selected') ?? false
+    const chosen = handoff.chosenScope ?? 'relevant'
+    // hard 档不提供 all_selected：即使旧状态残留该选择也回落到 relevant，
+    // 避免禁用/不渲染的选项留下悬空选中态。
+    setSelectedScope(chosen === 'all_selected' && !allAvailable ? 'relevant' : chosen)
+    setConfirmingAllSelected(false)
     // 只在交接 ref 变化时重置：同一交接内 chosenScope 的后续更新
     // （例如兑换中）不应覆盖用户尚未提交的范围选择。
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅随投影 ref 重置
@@ -211,7 +239,24 @@ export function NoteContextHandoffCard({
 
   const chooseScope = () => {
     if (gate !== null || exchanging) return
+    // soft 档全文覆盖是纯前端两段式：第一次点击只展开本地确认，
+    // 不触发宿主回调；服务端不做手势校验。
+    if (selectedScope === 'all_selected' && projection.requiresConfirmation) {
+      setConfirmingAllSelected(true)
+      return
+    }
     onChooseScope(selectedScope)
+  }
+
+  const confirmAllSelected = () => {
+    if (gate !== null || exchanging) return
+    setConfirmingAllSelected(false)
+    onChooseScope('all_selected')
+  }
+
+  const selectScope = (scope: NoteContextSynthesisScope) => {
+    setSelectedScope(scope)
+    setConfirmingAllSelected(false)
   }
 
   return (
@@ -247,6 +292,49 @@ export function NoteContextHandoffCard({
           {hint}
         </p>
       )}
+
+      <p
+        data-testid="chat-note-context-magnitude"
+        className="mt-1 text-xs text-muted-foreground"
+      >
+        {t('research.noteContext.magnitudeNotes', {
+          count: projection.frozen.notes,
+        })}
+        {' · '}
+        {t('research.noteContext.magnitudeChars', {
+          count: projection.frozen.noteChars,
+        })}
+        {projection.estimatedCalls !== null ? (
+          <>
+            {' · '}
+            {t('research.noteContext.estimateCalls', {
+              count: projection.estimatedCalls,
+            })}
+          </>
+        ) : null}
+        {projection.estimatedNoteTokens !== null ? (
+          <>
+            {' · '}
+            {t('research.noteContext.estimateTokens', {
+              tokens: formatCompactCount(projection.estimatedNoteTokens),
+            })}
+          </>
+        ) : null}
+      </p>
+
+      {projection.estimatedCallsWindow !== null ? (
+        <p
+          data-testid="chat-note-context-calls-window"
+          data-window={projection.estimatedCallsWindow}
+          className="mt-1 text-xs text-muted-foreground"
+        >
+          {t(
+            projection.estimatedCallsWindow === 'model_declared'
+              ? 'research.noteContext.callsWindowDeclared'
+              : 'research.noteContext.callsWindowMeasured',
+          )}
+        </p>
+      ) : null}
 
       {phase === 'projected' || exchanging || phase === 'redeemed' ? (
         <p className="mt-1 text-xs text-muted-foreground">
@@ -302,38 +390,37 @@ export function NoteContextHandoffCard({
           aria-label={t('research.noteContext.title')}
           disabled={exchanging}
         >
-          {(['relevant', 'all_selected'] as const).map((scope) => {
-            const available =
-              scope === 'relevant' || allSelectedAvailable
-            const hintKey =
-              scope === 'relevant'
-                ? 'research.noteContext.scopeRelevantHint'
-                : 'research.noteContext.scopeAllSelectedHint'
-            return (
-              <label
-                key={scope}
-                className="flex items-start gap-2 text-xs text-muted-foreground"
-              >
-                <input
-                  type="radio"
-                  name={`note-context-scope-${projection.ref}`}
-                  data-testid={`chat-note-context-scope-${
-                    scope === 'relevant' ? 'relevant' : 'all-selected'
-                  }`}
-                  checked={selectedScope === scope}
-                  disabled={!available}
-                  onChange={() => setSelectedScope(scope)}
-                />
-                <span>
-                  <span className="font-medium text-foreground">
-                    {t(noteContextScopeLabelKey(scope))}
+          {(['relevant', 'all_selected'] as const)
+            .filter((scope) => scope === 'relevant' || allSelectedAvailable)
+            .map((scope) => {
+              const hintKey =
+                scope === 'relevant'
+                  ? 'research.noteContext.scopeRelevantHint'
+                  : 'research.noteContext.scopeAllSelectedHint'
+              return (
+                <label
+                  key={scope}
+                  className="flex items-start gap-2 text-xs text-muted-foreground"
+                >
+                  <input
+                    type="radio"
+                    name={`note-context-scope-${projection.ref}`}
+                    data-testid={`chat-note-context-scope-${
+                      scope === 'relevant' ? 'relevant' : 'all-selected'
+                    }`}
+                    checked={selectedScope === scope}
+                    onChange={() => selectScope(scope)}
+                  />
+                  <span>
+                    <span className="font-medium text-foreground">
+                      {t(noteContextScopeLabelKey(scope))}
+                    </span>
+                    {' — '}
+                    {t(hintKey)}
                   </span>
-                  {' — '}
-                  {t(hintKey)}
-                </span>
-              </label>
-            )
-          })}
+                </label>
+              )
+            })}
           {!allSelectedAvailable && (
             <p className="text-xs text-amber-700 dark:text-amber-300">
               {t('research.noteContext.scopeUnavailable')}
@@ -375,6 +462,41 @@ export function NoteContextHandoffCard({
           >
             {t('research.noteContext.resubmit')}
           </button>
+        </div>
+      ) : null}
+
+      {confirmingAllSelected && (showSubmit || canRetry) ? (
+        <div
+          data-testid="chat-note-context-confirm"
+          role="alertdialog"
+          aria-labelledby={confirmTitleId}
+          className="mt-2 rounded-md border border-amber-300/60 bg-amber-50/60 p-2 dark:border-amber-500/40 dark:bg-amber-950/20"
+        >
+          <p id={confirmTitleId} className="text-xs font-medium text-foreground">
+            {t('research.noteContext.confirmAllSelectedTitle')}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t('research.noteContext.confirmAllSelectedBody')}
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="chat-note-context-confirm-continue"
+              className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={exchanging || gate !== null}
+              onClick={confirmAllSelected}
+            >
+              {t('research.noteContext.confirmContinue')}
+            </button>
+            <button
+              type="button"
+              data-testid="chat-note-context-confirm-cancel"
+              className="text-xs font-medium text-muted-foreground underline underline-offset-2"
+              onClick={() => setConfirmingAllSelected(false)}
+            >
+              {t('research.noteContext.confirmCancel')}
+            </button>
+          </div>
         </div>
       ) : null}
 
