@@ -16,10 +16,15 @@ import {
   Plus,
   RotateCcw,
 } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import type { MindMapNodeChatHost } from './MindMapNodeChatHost'
+import type {
+  MindMapLayout,
+  MindMapLayoutNode,
+  MindMapViewport,
+} from '@/lib/research/mind-map-layout'
 import {
   buildMindMapTree,
   findMindMapNode,
@@ -46,6 +51,10 @@ interface MindMapTreeProps {
   /** <lg（1024px）：节点 sheet 为 fixed 全屏，需要 dialog 语义与关闭出口。 */
   isSheet?: boolean
   view: { scale: number; x: number; y: number }
+  /** 桌面画布布局；由面板统一计算传入（唯一来源）。 */
+  layout: MindMapLayout
+  /** 画布 content box 尺寸变化（供面板做 fit/缩放；窄屏也会上报）。 */
+  onViewportResize: (size: MindMapViewport) => void
   t: (key: string, options?: Record<string, unknown>) => string
   canvasRef: React.RefObject<HTMLDivElement | null>
   onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => void
@@ -69,6 +78,38 @@ interface MindMapTreeProps {
   onCloseNode?: () => void
 }
 
+/** 父节点右中点 → 子节点左中点的水平三次贝塞尔。 */
+function mindMapEdgePath(from: MindMapLayoutNode, to: MindMapLayoutNode): string {
+  const x1 = from.x + from.width
+  const y1 = from.y + from.height / 2
+  const x2 = to.x
+  const y2 = to.y + to.height / 2
+  const dx = (x2 - x1) / 2
+  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+}
+
+/**
+ * 画布 content box 尺寸：`clientWidth/clientHeight` 含 p-4 内边距，而 transform
+ * 原点在 content box 左上角；直接上报整盒会让 fit 居中偏移 16px。
+ */
+function measureCanvasContentBox(element: HTMLElement): MindMapViewport {
+  const style = getComputedStyle(element)
+  return {
+    width: Math.max(
+      0,
+      element.clientWidth -
+        (Number.parseFloat(style.paddingLeft) || 0) -
+        (Number.parseFloat(style.paddingRight) || 0),
+    ),
+    height: Math.max(
+      0,
+      element.clientHeight -
+        (Number.parseFloat(style.paddingTop) || 0) -
+        (Number.parseFloat(style.paddingBottom) || 0),
+    ),
+  }
+}
+
 export function MindMapTree({
   document,
   rows,
@@ -78,6 +119,8 @@ export function MindMapTree({
   isNarrow,
   isSheet = false,
   view,
+  layout,
+  onViewportResize,
   t,
   canvasRef,
   onPointerDown,
@@ -107,6 +150,35 @@ export function MindMapTree({
     nodeChatHost !== undefined && nodeChatHost !== null && nodeChatEnabled === true
   const hasNodeChat = nodePane !== undefined || hostedPane
   const sheetOpen = hasNodeChat && selectedNode !== null && isSheet
+
+  const layoutNodeById = useMemo(() => {
+    const byId = new Map<string, MindMapLayoutNode>()
+    for (const item of layout.nodes) byId.set(item.node_id, item)
+    return byId
+  }, [layout])
+
+  const onViewportResizeRef = useRef(onViewportResize)
+  onViewportResizeRef.current = onViewportResize
+  const lastViewportReportRef = useRef<MindMapViewport | null>(null)
+
+  useLayoutEffect(() => {
+    const element = canvasRef.current
+    if (element === null) return undefined
+    const report = (): void => {
+      const size = measureCanvasContentBox(element)
+      if (size.width <= 0 || size.height <= 0) return
+      const last = lastViewportReportRef.current
+      if (last !== null && last.width === size.width && last.height === size.height) return
+      lastViewportReportRef.current = size
+      onViewportResizeRef.current(size)
+    }
+    report()
+    // jsdom 无 ResizeObserver：必须 guard，缺失时只上报首帧尺寸。
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver(report)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [canvasRef])
 
   useEffect(() => {
     if (!sheetOpen) return undefined
@@ -231,117 +303,254 @@ export function MindMapTree({
             </span>
           ) : null}
         </div>
+        {/* 桌面画布用 transform 平移、不使用原生滚动：overflow-hidden + scroll 归零，
+            避免 fit 缩放后按未变换布局盒出现滚动条；窄屏大纲仍走原生滚动。 */}
         <div
           ref={canvasRef}
-          className="min-h-0 flex-1 overflow-auto p-4"
+          className={
+            isNarrow
+              ? 'min-h-0 flex-1 overflow-auto p-4'
+              : 'min-h-0 flex-1 overflow-hidden p-4'
+          }
           style={{ cursor: isNarrow ? undefined : 'grab', touchAction: isNarrow ? undefined : 'none' }}
           data-testid="rdlens-mind-map-canvas"
+          data-mind-map-layout={isNarrow ? 'outline' : 'canvas'}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onEndDrag}
           onPointerCancel={onEndDrag}
-        >
-          <ul
-            role="tree"
-            aria-label={t('research.mindMapWorkspace.read.treeAria')}
-            className="w-max min-w-full space-y-1"
-            style={
-              isNarrow
-                ? undefined
-                : {
-                    transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
-                    transformOrigin: 'top left',
-                  }
+          onScroll={(event) => {
+            // 窄屏靠原生滚动导航；桌面 focus()/程序化滚动仍可能移动容器，一律归零。
+            if (isNarrow) return
+            const element = event.currentTarget
+            if (element.scrollLeft || element.scrollTop) {
+              element.scrollLeft = 0
+              element.scrollTop = 0
             }
-          >
-            {rows.map(({ node, depth, hasChildren }) => {
-              const unavailable = node.available !== true
-              const isCollapsed = collapsed.has(node.node_id)
-              const selected = selectedNodeId === node.node_id
-              return (
-                <li
-                  key={node.node_id}
-                  role="treeitem"
-                  aria-level={depth + 1}
-                  aria-selected={selected}
-                  aria-expanded={hasChildren ? !isCollapsed : undefined}
-                  className="list-none"
-                >
-                  <div
-                    className="flex items-center gap-1"
-                    style={{ paddingLeft: isNarrow ? depth * 18 : 0 }}
+          }}
+        >
+          {isNarrow ? (
+            <ul
+              role="tree"
+              aria-label={t('research.mindMapWorkspace.read.treeAria')}
+              className="w-max min-w-full space-y-1"
+            >
+              {rows.map(({ node, depth, hasChildren }) => {
+                const unavailable = node.available !== true
+                const isCollapsed = collapsed.has(node.node_id)
+                const selected = selectedNodeId === node.node_id
+                return (
+                  <li
+                    key={node.node_id}
+                    role="treeitem"
+                    aria-level={depth + 1}
+                    aria-selected={selected}
+                    aria-expanded={hasChildren ? !isCollapsed : undefined}
+                    className="list-none"
                   >
-                    {hasChildren ? (
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        aria-label={
-                          isCollapsed
-                            ? t('research.mindMapWorkspace.read.expand')
-                            : t('research.mindMapWorkspace.read.collapse')
-                        }
-                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-[var(--rdlens-hover)]"
-                        onClick={() => onToggleCollapsed(node.node_id)}
-                        data-testid="rdlens-mind-map-toggle"
-                      >
-                        {isCollapsed ? (
-                          <ChevronRight aria-hidden="true" className="h-4 w-4" />
-                        ) : (
-                          <ChevronDown aria-hidden="true" className="h-4 w-4" />
-                        )}
-                      </button>
-                    ) : (
-                      <span className="h-6 w-6 shrink-0" aria-hidden="true" />
-                    )}
-                    <button
-                      ref={(element) => registerNode(node.node_id, element)}
-                      type="button"
-                      tabIndex={
-                        focusedNodeId === node.node_id ||
-                        (focusedNodeId === null && depth === 0)
-                          ? 0
-                          : -1
-                      }
-                      className="max-w-[min(34rem,75vw)] rounded border px-3 py-1.5 text-left text-sm"
-                      style={{
-                        borderColor: selected ? 'var(--rdlens-accent)' : 'var(--rdlens-line)',
-                        background: selected ? 'var(--rdlens-hover)' : 'transparent',
-                        opacity: unavailable ? 0.7 : 1,
-                      }}
-                      data-mind-map-node={node.node_id}
-                      data-testid="rdlens-mind-map-node"
-                      aria-disabled={unavailable ? 'true' : undefined}
-                      onClick={() => onSelectNode(node.node_id)}
-                      onFocus={() => onNodeFocus(node.node_id)}
-                      onKeyDown={(event) => onTreeKeyDown(event, node.node_id)}
+                    <div
+                      className="flex items-center gap-1"
+                      style={{ paddingLeft: depth * 18 }}
                     >
-                      <span className="block break-words font-medium">{node.title}</span>
-                      {node.summary.length > 0 ? (
-                        <span
-                          className="mt-0.5 block break-words text-xs"
-                          style={{ color: 'var(--rdlens-ink-muted)' }}
+                      {hasChildren ? (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={
+                            isCollapsed
+                              ? t('research.mindMapWorkspace.read.expand')
+                              : t('research.mindMapWorkspace.read.collapse')
+                          }
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-[var(--rdlens-hover)]"
+                          onClick={() => onToggleCollapsed(node.node_id)}
+                          data-testid="rdlens-mind-map-toggle"
                         >
-                          {node.summary}
-                        </span>
-                      ) : null}
-                      {unavailable ? (
-                        <span
-                          className="mt-1 inline-block rounded px-1 text-[10px]"
+                          {isCollapsed ? (
+                            <ChevronRight aria-hidden="true" className="h-4 w-4" />
+                          ) : (
+                            <ChevronDown aria-hidden="true" className="h-4 w-4" />
+                          )}
+                        </button>
+                      ) : (
+                        <span className="h-6 w-6 shrink-0" aria-hidden="true" />
+                      )}
+                      <button
+                        ref={(element) => registerNode(node.node_id, element)}
+                        type="button"
+                        tabIndex={
+                          focusedNodeId === node.node_id ||
+                          (focusedNodeId === null && depth === 0)
+                            ? 0
+                            : -1
+                        }
+                        className="max-w-[min(34rem,75vw)] rounded border px-3 py-1.5 text-left text-sm"
+                        style={{
+                          borderColor: selected ? 'var(--rdlens-accent)' : 'var(--rdlens-line)',
+                          background: selected ? 'var(--rdlens-hover)' : 'transparent',
+                          opacity: unavailable ? 0.7 : 1,
+                        }}
+                        data-mind-map-node={node.node_id}
+                        data-testid="rdlens-mind-map-node"
+                        aria-disabled={unavailable ? 'true' : undefined}
+                        onClick={() => onSelectNode(node.node_id)}
+                        onFocus={() => onNodeFocus(node.node_id)}
+                        onKeyDown={(event) => onTreeKeyDown(event, node.node_id)}
+                      >
+                        <span className="block break-words font-medium">{node.title}</span>
+                        {node.summary.length > 0 ? (
+                          <span
+                            className="mt-0.5 block break-words text-xs"
+                            style={{ color: 'var(--rdlens-ink-muted)' }}
+                          >
+                            {node.summary}
+                          </span>
+                        ) : null}
+                        {unavailable ? (
+                          <span
+                            className="mt-1 inline-block rounded px-1 text-[10px]"
+                            style={{
+                              color: 'var(--rdlens-warning)',
+                              border: '1px solid var(--rdlens-warning)',
+                            }}
+                            data-testid="rdlens-mind-map-node-unavailable"
+                          >
+                            {t('research.mindMapWorkspace.read.unavailable')}
+                          </span>
+                        ) : null}
+                      </button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <div
+              data-testid="rdlens-mind-map-viewport"
+              style={{
+                position: 'relative',
+                width: layout.bounds.width,
+                height: layout.bounds.height,
+                transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+                transformOrigin: 'top left',
+              }}
+            >
+              <svg
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                width={layout.bounds.width}
+                height={layout.bounds.height}
+                viewBox={`0 0 ${layout.bounds.width} ${layout.bounds.height}`}
+              >
+                {/* `vector-effect="non-scaling-stroke"` 对祖先 CSS scale 无效；
+                    按当前 scale 反算线宽，保持恒定视觉粗细。 */}
+                {layout.edges.map((edge) => {
+                  const from = layoutNodeById.get(edge.from)
+                  const to = layoutNodeById.get(edge.to)
+                  if (from === undefined || to === undefined) return null
+                  return (
+                    <path
+                      key={`${edge.from}->${edge.to}`}
+                      data-testid="rdlens-mind-map-edge"
+                      data-edge-from={edge.from}
+                      data-edge-to={edge.to}
+                      d={mindMapEdgePath(from, to)}
+                      fill="none"
+                      stroke="var(--rdlens-line)"
+                      strokeWidth={1.5 / Math.max(view.scale, 0.01)}
+                    />
+                  )
+                })}
+              </svg>
+              <ul
+                role="tree"
+                aria-label={t('research.mindMapWorkspace.read.treeAria')}
+                className="absolute inset-0 list-none m-0 p-0"
+                style={{
+                  width: layout.bounds.width,
+                  height: layout.bounds.height,
+                }}
+              >
+                {rows.map(({ node, depth, hasChildren }) => {
+                  const unavailable = node.available !== true
+                  const isCollapsed = collapsed.has(node.node_id)
+                  const selected = selectedNodeId === node.node_id
+                  const box = layoutNodeById.get(node.node_id)
+                  if (box === undefined) return null
+                  return (
+                    <li
+                      key={node.node_id}
+                      role="treeitem"
+                      aria-level={depth + 1}
+                      aria-selected={selected}
+                      aria-expanded={hasChildren ? !isCollapsed : undefined}
+                      data-mind-map-node-layer={node.node_id}
+                      className="list-none"
+                      style={{
+                        position: 'absolute',
+                        left: box.x,
+                        top: box.y,
+                        width: box.width,
+                        height: box.height,
+                      }}
+                    >
+                      <button
+                        ref={(element) => registerNode(node.node_id, element)}
+                        type="button"
+                        tabIndex={
+                          focusedNodeId === node.node_id ||
+                          (focusedNodeId === null && depth === 0)
+                            ? 0
+                            : -1
+                        }
+                        className="flex h-full w-full flex-col justify-center rounded border px-3 py-1.5 text-left text-sm"
+                        style={{
+                          borderColor: selected ? 'var(--rdlens-accent)' : 'var(--rdlens-line)',
+                          background: selected ? 'var(--rdlens-hover)' : 'transparent',
+                          opacity: unavailable ? 0.7 : 1,
+                        }}
+                        title={node.title}
+                        data-mind-map-node={node.node_id}
+                        data-testid="rdlens-mind-map-node"
+                        aria-disabled={unavailable ? 'true' : undefined}
+                        onClick={() => onSelectNode(node.node_id)}
+                        onFocus={() => onNodeFocus(node.node_id)}
+                        onKeyDown={(event) => onTreeKeyDown(event, node.node_id)}
+                      >
+                        <span className="line-clamp-2 break-words font-medium">{node.title}</span>
+                      </button>
+                      {hasChildren ? (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={
+                            isCollapsed
+                              ? t('research.mindMapWorkspace.read.expand')
+                              : t('research.mindMapWorkspace.read.collapse')
+                          }
+                          className="flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--rdlens-hover)]"
                           style={{
-                            color: 'var(--rdlens-warning)',
-                            border: '1px solid var(--rdlens-warning)',
+                            position: 'absolute',
+                            right: -12,
+                            top: '50%',
+                            transform: 'translateY(-50%)',
+                            zIndex: 10,
                           }}
-                          data-testid="rdlens-mind-map-node-unavailable"
+                          onClick={() => onToggleCollapsed(node.node_id)}
+                          data-testid="rdlens-mind-map-toggle"
                         >
-                          {t('research.mindMapWorkspace.read.unavailable')}
-                        </span>
+                          {isCollapsed ? (
+                            <ChevronRight aria-hidden="true" className="h-4 w-4" />
+                          ) : (
+                            <ChevronDown aria-hidden="true" className="h-4 w-4" />
+                          )}
+                        </button>
                       ) : null}
-                    </button>
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          )}
         </div>
       </div>
 

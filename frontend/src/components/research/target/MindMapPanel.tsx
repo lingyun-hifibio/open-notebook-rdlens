@@ -15,7 +15,7 @@
  *   本组件不渲染 `original_text`。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -39,6 +39,11 @@ import {
   mindMapReadFailureKey,
   mindMapReasonKey,
 } from '@/lib/research/mind-map'
+import {
+  fitMindMapView,
+  layoutMindMap,
+  type MindMapViewport,
+} from '@/lib/research/mind-map-layout'
 import { extractResearchErrorCode } from '@/lib/research/errors'
 import { formatScopeLabel, useResearchScope } from '@/lib/research/scope'
 import { MindMapTree } from './MindMapTree'
@@ -62,6 +67,15 @@ type CreateState =
 const MIN_SCALE = 0.6
 const MAX_SCALE = 2
 
+/**
+ * 手动缩放步进：fit 可低于手动下限（fitMinScale=0.35），手动缩放不得反向
+ * 跳变——已到边界时该方向无效，向另一方向则进入 [MIN_SCALE, MAX_SCALE]。
+ */
+export function stepManualScale(scale: number, delta: number): number {
+  const bounded = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale + delta))
+  return delta < 0 ? Math.min(scale, bounded) : Math.max(scale, bounded)
+}
+
 export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelProps) {
   const { t, language } = useTranslation()
   const { projectId, isAdminReadonly } = useResearchWorkspace()
@@ -82,6 +96,8 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   const [selectedJobId, setSelectedJobId] = useState<string | null>(initialJobId)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
+  /** 已把「首屏只展开根」应用到哪个文档 key（`job_id:generation_id`）。 */
+  const [collapsedDocKey, setCollapsedDocKey] = useState<string | null>(null)
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null)
   const [createState, setCreateState] = useState<CreateState>({ status: 'idle' })
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
@@ -91,6 +107,17 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     language: 'zh' | 'en'
   } | null>(null)
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 })
+  const [viewportSize, setViewportSize] = useState<MindMapViewport>({
+    width: 0,
+    height: 0,
+  })
+  // 子组件在 layout effect 里先于父组件上报真实尺寸；fit 必须读这份同步值，
+  // 否则同一 commit 里读到的仍是上一次渲染的 state（切 job/窗口 resize）。
+  const viewportSizeRef = useRef<MindMapViewport>({ width: 0, height: 0 })
+  const handleViewportResize = useCallback((size: MindMapViewport) => {
+    viewportSizeRef.current = size
+    setViewportSize(size)
+  }, [])
   const isNarrow = useMediaQuery('(max-width: 767px)')
   const isSheet = useMediaQuery('(max-width: 1023px)')
   const responseLanguage: 'zh' | 'en' = language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
@@ -151,6 +178,37 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     enabled: documentEnabled,
   })
   const document = detailQuery.data ?? null
+  // 文档身份：`job_id:generation_id`。自动 fit 与首屏折叠都以它为边界——
+  // 同一文档的 refetch（key 不变）既不得重置用户缩放/位置，也不得重新折叠；
+  // 换 job 或重新生成（generation 变化）才算新文档。
+  const fitKey =
+    document === null ? null : `${document.job_id}:${document.generation_id}`
+  // 首屏只展开根：有子节点且非根的节点一次性折叠（窄屏与桌面同一套规则）。
+  const initialCollapsed = useMemo<ReadonlySet<string>>(() => {
+    if (document === null) return new Set<string>()
+    return new Set(
+      document.nodes
+        .filter(
+          (node) =>
+            node.children_order.length > 0 && node.node_id !== document.root_node_id,
+        )
+        .map((node) => node.node_id),
+    )
+  }, [document])
+  // 渲染期派生：新文档第一次渲染（key 尚未落到 state）就直接用初始折叠集合，
+  // 于是同一 commit 的 `layout`/首次 fit 拿到的就是「只展开根」后的边界。
+  // 若改成 effect 里 setCollapsed，首次 fit 会先按全展开的边界算，缩放被压得过小。
+  const collapsedForDocument =
+    document !== null && collapsedDocKey === fitKey ? collapsed : initialCollapsed
+  const updateCollapsed = useCallback(
+    (updater: (current: ReadonlySet<string>) => ReadonlySet<string>) => {
+      setCollapsedDocKey(fitKey)
+      setCollapsed((current) =>
+        updater(collapsedDocKey === fitKey ? current : initialCollapsed),
+      )
+    },
+    [collapsedDocKey, fitKey, initialCollapsed],
+  )
   // 已受理但 Job 列表尚未回填时先显示进度；一旦历史/详情确认完成，
   // 不再让「createdPending」永久压住文档。
   const active =
@@ -211,11 +269,12 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
     return () => clearTimeout(timer)
   }, [createdPending, watchdogAttempt])
 
-  // 选中新任务时重置节点选择/折叠/视图。
+  // 选中新任务时只清节点选择/焦点：折叠与视图由文档身份（fitKey）驱动。
+  // 切 job 期间 document 为空，不能在这里折叠；也不能在这里重置视图，
+  // 否则会覆盖缓存命中的新文档到达时那一次自动 fit。
   useEffect(() => {
     setSelectedNodeId(null)
-    setCollapsed(new Set())
-    setView({ scale: 1, x: 0, y: 0 })
+    setFocusedNodeId(null)
   }, [selectedJobId])
 
   const modelReason = useMemo(() => {
@@ -263,9 +322,43 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
   }, [])
 
   const rows = useMemo(
-    () => (document === null ? [] : buildMindMapTree(document.nodes, document.root_node_id, collapsed)),
-    [collapsed, document],
+    () =>
+      document === null
+        ? []
+        : buildMindMapTree(
+            document.nodes,
+            document.root_node_id,
+            collapsedForDocument,
+          ),
+    [collapsedForDocument, document],
   )
+  const layout = useMemo(() => layoutMindMap(rows), [rows])
+  // fit 只读最新布局：依赖刻意不含 `layout`，折叠/展开不得触发重新 fit。
+  const layoutRef = useRef(layout)
+  useLayoutEffect(() => {
+    layoutRef.current = layout
+  }, [layout])
+  const fittedKeyRef = useRef<string | null>(null)
+
+  // 自动 fit：每个新文档（fitKey）在首次拿到有效画布尺寸时执行一次。
+  // 容器 resize 不重新 fit（避免抢走用户的手动缩放/拖拽）；document 切空时
+  // 清 ref，使再次打开同一文档仍能重新 fit。
+  useLayoutEffect(() => {
+    if (fitKey === null) {
+      viewportSizeRef.current = { width: 0, height: 0 }
+      fittedKeyRef.current = null
+      // 清掉过期画布尺寸，避免它成为下一张图的 fit 初值。
+      if (viewportSize.width !== 0 || viewportSize.height !== 0) {
+        setViewportSize({ width: 0, height: 0 })
+      }
+      return
+    }
+    const { width, height } = viewportSizeRef.current
+    if (width <= 0 || height <= 0) return
+    if (fittedKeyRef.current === fitKey) return
+    fittedKeyRef.current = fitKey
+    setView(fitMindMapView(layoutRef.current.bounds, { width, height }))
+  }, [fitKey, viewportSize.width, viewportSize.height])
   const selectedNode = document === null ? null : findMindMapNode(document.nodes, selectedNodeId)
   const nodeChatHost = useMindMapNodeChatHostOptional()
 
@@ -320,8 +413,8 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
         if (rows.length > 0) focusNode(rows[rows.length - 1].node.node_id)
       } else if (event.key === 'ArrowRight') {
         event.preventDefault()
-        if (row.hasChildren && collapsed.has(nodeId)) {
-          setCollapsed((current) => {
+        if (row.hasChildren && collapsedForDocument.has(nodeId)) {
+          updateCollapsed((current) => {
             const next = new Set(current)
             next.delete(nodeId)
             return next
@@ -331,8 +424,8 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
         }
       } else if (event.key === 'ArrowLeft') {
         event.preventDefault()
-        if (row.hasChildren && !collapsed.has(nodeId)) {
-          setCollapsed((current) => {
+        if (row.hasChildren && !collapsedForDocument.has(nodeId)) {
+          updateCollapsed((current) => {
             const next = new Set(current)
             next.add(nodeId)
             return next
@@ -346,26 +439,29 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
         setSelectedNodeId(nodeId)
       }
     },
-    [collapsed, focusNode, rows],
+    [collapsedForDocument, focusNode, rows, updateCollapsed],
   )
 
-  const toggleCollapsed = useCallback((nodeId: string) => {
-    setCollapsed((current) => {
-      const next = new Set(current)
-      if (next.has(nodeId)) next.delete(nodeId)
-      else next.add(nodeId)
-      return next
-    })
-  }, [])
+  const toggleCollapsed = useCallback(
+    (nodeId: string) => {
+      updateCollapsed((current) => {
+        const next = new Set(current)
+        if (next.has(nodeId)) next.delete(nodeId)
+        else next.add(nodeId)
+        return next
+      })
+    },
+    [updateCollapsed],
+  )
 
   const zoom = useCallback((delta: number) => {
     setView((current) => ({
       ...current,
-      scale: Math.min(MAX_SCALE, Math.max(MIN_SCALE, current.scale + delta)),
+      scale: stepManualScale(current.scale, delta),
     }))
   }, [])
 
-  // Cmd/Ctrl + 滚轮缩放（非 passive，避免页面滚动）；普通滚轮保持滚动。
+  // Cmd/Ctrl + 滚轮缩放（非 passive，避免页面滚动）；普通滚轮不缩放。
   const canvasRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     const element = canvasRef.current
@@ -376,7 +472,7 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
       const delta = event.deltaY > 0 ? -0.1 : 0.1
       setView((current) => ({
         ...current,
-        scale: Math.min(MAX_SCALE, Math.max(MIN_SCALE, current.scale + delta)),
+        scale: stepManualScale(current.scale, delta),
       }))
     }
     element.addEventListener('wheel', onWheel, { passive: false })
@@ -771,7 +867,8 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
             <MindMapTree
               document={document}
               rows={rows}
-              collapsed={collapsed}
+              layout={layout}
+              collapsed={collapsedForDocument}
               selectedNodeId={selectedNodeId}
               focusedNodeId={focusedNodeId}
               isNarrow={isNarrow}
@@ -779,11 +876,14 @@ export function MindMapPanel({ initialJobId, onOpenExactVersion }: MindMapPanelP
               view={view}
               t={t}
               canvasRef={canvasRef}
+              onViewportResize={handleViewportResize}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onEndDrag={endDrag}
               onZoom={zoom}
-              onResetView={() => setView({ scale: 1, x: 0, y: 0 })}
+              onResetView={() =>
+                setView(fitMindMapView(layout.bounds, viewportSize))
+              }
               onSelectNode={setSelectedNodeId}
               onNodeFocus={setFocusedNodeId}
               onToggleCollapsed={toggleCollapsed}
