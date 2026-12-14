@@ -88,8 +88,9 @@ async function expectedFit(frame: FrameLocator): Promise<{ x: number; y: number;
     )
     return {
       scale,
-      x: (boxWidth - view.offsetWidth * scale) / 2,
-      y: (boxHeight - view.offsetHeight * scale) / 2,
+      // 缩到 minScale 仍超出画布时偏移钉在 0（与实现一致），否则居中。
+      x: Math.max(0, (boxWidth - view.offsetWidth * scale) / 2),
+      y: Math.max(0, (boxHeight - view.offsetHeight * scale) / 2),
     }
   })
 }

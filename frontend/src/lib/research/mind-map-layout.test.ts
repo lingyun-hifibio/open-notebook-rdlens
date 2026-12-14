@@ -280,20 +280,20 @@ describe('fitMindMapView', () => {
     })
   })
 
-  it('内容超宽：缩到 minScale 后水平居中（允许负偏移）', () => {
+  it('内容超宽：缩到 minScale 后水平偏移钉在 0（不产生负偏移）', () => {
     const transform = fitMindMapView({ width: 4000, height: 500 }, { width: 1200, height: 800 })
 
     expect(transform.scale).toBe(MIND_MAP_CANVAS.fitMinScale)
-    expect(transform.x).toBeCloseTo(-100, 10)
+    expect(transform.x).toBe(0)
     expect(transform.y).toBeCloseTo(312.5, 10)
   })
 
-  it('内容超高：缩到 minScale 后垂直居中（允许负偏移）', () => {
+  it('内容超高：缩到 minScale 后垂直偏移钉在 0（不产生负偏移）', () => {
     const transform = fitMindMapView({ width: 100, height: 3000 }, { width: 1200, height: 800 })
 
     expect(transform.scale).toBe(MIND_MAP_CANVAS.fitMinScale)
     expect(transform.x).toBeCloseTo(582.5, 10)
-    expect(transform.y).toBeCloseTo(-125, 10)
+    expect(transform.y).toBe(0)
   })
 
   it('内容小于视口时绝不放大超过 maxScale=1', () => {

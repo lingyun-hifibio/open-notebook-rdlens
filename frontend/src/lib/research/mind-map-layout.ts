@@ -153,6 +153,10 @@ export function layoutMindMap(rows: MindMapTreeRow[]): MindMapLayout {
  * 任一维 `<= 0` 直接回退 `{scale:1,x:0,y:0}`；否则
  * `scale = clamp(min((vw-2p)/w, (vh-2p)/h), minScale, maxScale)`，
  * 再按缩放后的尺寸居中。默认 `maxScale = 1`，即绝不放大。
+ *
+ * 缩到 `minScale` 后内容仍大于视口时（极窄/极矮画布），偏移钉在 `0`：
+ * 居中会产生负偏移，把内容两端同时裁到画布外；钉在左上后至少从起点可见，
+ * 其余部分由拖拽平移覆盖。
  */
 export function fitMindMapView(
   bounds: { width: number; height: number },
@@ -177,9 +181,12 @@ export function fitMindMapView(
   const rawScale = Math.min(availableWidth / bounds.width, availableHeight / bounds.height)
   const scale = Math.min(Math.max(rawScale, minScale), maxScale)
 
+  const scaledWidth = bounds.width * scale
+  const scaledHeight = bounds.height * scale
   return {
     scale,
-    x: (viewport.width - bounds.width * scale) / 2,
-    y: (viewport.height - bounds.height * scale) / 2,
+    // 内容仍超出视口时不要负偏移，否则两端都被裁掉（见函数注释）。
+    x: Math.max(0, (viewport.width - scaledWidth) / 2),
+    y: Math.max(0, (viewport.height - scaledHeight) / 2),
   }
 }
