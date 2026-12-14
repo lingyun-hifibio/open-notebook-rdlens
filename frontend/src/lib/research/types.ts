@@ -120,6 +120,17 @@ export interface ResearchNoteContextRefWire {
     job_id: string | null
     retryable: boolean
   }
+  /**
+   * RDLens #144：纯笔记超窗 422 的量级估算。四个字段均为**可选顶层键**；
+   * 旧宿主（以及 202/lookup 投影）不携带，客户端必须按缺省处理。
+   * `estimated_calls_window` 只在 `estimated_calls` 同时存在时合法；
+   * `estimated_calls` 仅用于展示（保守下界），不参与兑换决策。
+   */
+  estimated_note_tokens?: number
+  estimated_calls?: number
+  estimated_calls_window?: 'engine_measured' | 'model_declared'
+  /** soft 档 offer 为 true：前端提交全部所选前需二次确认。 */
+  requires_confirmation?: boolean
 }
 
 /** 单个 SSE 事件载荷（契约 §9.1；字段按 type 可选） */

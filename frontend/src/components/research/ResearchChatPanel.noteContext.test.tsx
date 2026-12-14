@@ -60,6 +60,10 @@ const projection = (
     jobId: null,
     retryable: false,
   },
+  estimatedNoteTokens: null,
+  estimatedCalls: null,
+  estimatedCallsWindow: null,
+  requiresConfirmation: false,
   ...overrides,
 })
 

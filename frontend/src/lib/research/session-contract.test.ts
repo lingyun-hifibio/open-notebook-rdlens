@@ -24,6 +24,7 @@ import {
   parseMessageSelection,
   parseNoteContextExchangeResponse,
   parseNoteContextRef,
+  parseNoteContextRefWire,
   parseSaveResponse,
   parseSelectionContext,
   parseSelectionProjection,
@@ -1105,6 +1106,11 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
         jobId: 'job_9',
         retryable: false,
       },
+      // #144：可选估算字段缺省 → null/false（旧宿主 wire 不变）。
+      estimatedNoteTokens: null,
+      estimatedCalls: null,
+      estimatedCallsWindow: null,
+      requiresConfirmation: false,
     })
     // #1500 P10：11 键；#1502 P6：追加 contextExecution → 12 键。
     expect(Object.keys(parsed.value)).toHaveLength(12)
@@ -1275,6 +1281,201 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
     expect(
       parseNoteContextRef(noteContextWire({ execution_epoch: 2147483647 })),
     ).not.toBeNull()
+  })
+})
+
+describe('#144 笔记量级投影：4 个可选顶层字段', () => {
+  it('完整字段 → camelCase 投影', () => {
+    const parsed = parseNoteContextRef(
+      noteContextWire({
+        estimated_note_tokens: 1_300_000,
+        estimated_calls: 3,
+        estimated_calls_window: 'model_declared',
+        requires_confirmation: true,
+      }),
+    )
+    expect(parsed).not.toBeNull()
+    expect(parsed?.estimatedNoteTokens).toBe(1_300_000)
+    expect(parsed?.estimatedCalls).toBe(3)
+    expect(parsed?.estimatedCallsWindow).toBe('model_declared')
+    expect(parsed?.requiresConfirmation).toBe(true)
+  })
+
+  it('engine_measured 与 0 tokens / 1 call 边界合法', () => {
+    const parsed = parseNoteContextRef(
+      noteContextWire({
+        estimated_note_tokens: 0,
+        estimated_calls: 1,
+        estimated_calls_window: 'engine_measured',
+      }),
+    )
+    expect(parsed?.estimatedNoteTokens).toBe(0)
+    expect(parsed?.estimatedCalls).toBe(1)
+    expect(parsed?.estimatedCallsWindow).toBe('engine_measured')
+    expect(parsed?.requiresConfirmation).toBe(false)
+  })
+
+  it('4 字段缺省 → null/false，其余投影不变', () => {
+    const parsed = parseNoteContextRef(noteContextWire())
+    expect(parsed).not.toBeNull()
+    expect(parsed?.estimatedNoteTokens).toBeNull()
+    expect(parsed?.estimatedCalls).toBeNull()
+    expect(parsed?.estimatedCallsWindow).toBeNull()
+    expect(parsed?.requiresConfirmation).toBe(false)
+    expect(parsed?.frozen).toEqual({
+      notes: 3,
+      documents: 2,
+      noteChars: 1200,
+      documentChars: 4000,
+      frozenInputTokens: 9000,
+      modelInputCap: 32000,
+      zeroSend: false,
+    })
+    expect(
+      parseNoteContextRef(noteContextWire({ requires_confirmation: false }))
+        ?.requiresConfirmation,
+    ).toBe(false)
+  })
+
+  it('有 calls 无 window → 合法，窗口投影为 null', () => {
+    const parsed = parseNoteContextRef(
+      noteContextWire({ estimated_calls: 4, estimated_note_tokens: 9000 }),
+    )
+    expect(parsed?.estimatedCalls).toBe(4)
+    expect(parsed?.estimatedNoteTokens).toBe(9000)
+    expect(parsed?.estimatedCallsWindow).toBeNull()
+  })
+
+  it.each([-1, 1.5, '100', null, true])(
+    '非法 estimated_note_tokens（%s）→ 仅降级该字段，主投影保留',
+    (value) => {
+      const parsed = parseNoteContextRef(
+        noteContextWire({
+          estimated_note_tokens: value,
+          estimated_calls: 3,
+          estimated_calls_window: 'engine_measured',
+        }),
+      )
+      expect(parsed).not.toBeNull()
+      expect(parsed?.estimatedNoteTokens).toBeNull()
+      expect(parsed?.estimatedCalls).toBe(3)
+      expect(parsed?.estimatedCallsWindow).toBe('engine_measured')
+      expect(parsed?.frozen.notes).toBe(3)
+    },
+  )
+
+  it.each([0, -1, 1.5, '3', null])(
+    '非法 estimated_calls（%s）→ calls 与 window 一并降级，主投影保留',
+    (value) => {
+      const parsed = parseNoteContextRef(
+        noteContextWire({
+          estimated_calls: value,
+          estimated_calls_window: 'engine_measured',
+        }),
+      )
+      expect(parsed).not.toBeNull()
+      expect(parsed?.estimatedCalls).toBeNull()
+      expect(parsed?.estimatedCallsWindow).toBeNull()
+    },
+  )
+
+  it('非法 window / window 无合法 calls / 非法 requires_confirmation 只降级对应字段', () => {
+    const badWindow = parseNoteContextRef(
+      noteContextWire({
+        estimated_calls: 2,
+        estimated_calls_window: 'window_guess',
+      }),
+    )
+    expect(badWindow).not.toBeNull()
+    expect(badWindow?.estimatedCalls).toBe(2)
+    expect(badWindow?.estimatedCallsWindow).toBeNull()
+
+    const nonStringWindow = parseNoteContextRef(
+      noteContextWire({ estimated_calls: 2, estimated_calls_window: 123 }),
+    )
+    expect(nonStringWindow).not.toBeNull()
+    expect(nonStringWindow?.estimatedCalls).toBe(2)
+    expect(nonStringWindow?.estimatedCallsWindow).toBeNull()
+
+    // window 存在但 calls 缺失或非法 → 无来源可解释，只删 window。
+    const windowWithoutCalls = parseNoteContextRef(
+      noteContextWire({ estimated_calls_window: 'engine_measured' }),
+    )
+    expect(windowWithoutCalls).not.toBeNull()
+    expect(windowWithoutCalls?.estimatedCalls).toBeNull()
+    expect(windowWithoutCalls?.estimatedCallsWindow).toBeNull()
+
+    const windowWithInvalidCalls = parseNoteContextRef(
+      noteContextWire({
+        estimated_calls: 0,
+        estimated_calls_window: 'engine_measured',
+      }),
+    )
+    expect(windowWithInvalidCalls).not.toBeNull()
+    expect(windowWithInvalidCalls?.estimatedCalls).toBeNull()
+    expect(windowWithInvalidCalls?.estimatedCallsWindow).toBeNull()
+
+    for (const value of ['true', 1, null]) {
+      const parsed = parseNoteContextRef(
+        noteContextWire({ requires_confirmation: value }),
+      )
+      expect(parsed).not.toBeNull()
+      expect(parsed?.requiresConfirmation).toBe(false)
+      expect(parsed?.estimatedCalls).toBeNull()
+    }
+  })
+
+  it('wire 层：非法键被删除，未知多余键保留', () => {
+    const wire = parseNoteContextRefWire(
+      noteContextWire({
+        estimated_calls: 0,
+        estimated_calls_window: 'engine_measured',
+        requires_confirmation: 'yes',
+        future_key: 'keep-me',
+      }),
+    )
+    expect(wire).not.toBeNull()
+    expect(Object.prototype.hasOwnProperty.call(wire, 'estimated_calls')).toBe(false)
+    expect(
+      Object.prototype.hasOwnProperty.call(wire, 'estimated_calls_window'),
+    ).toBe(false)
+    expect(
+      Object.prototype.hasOwnProperty.call(wire, 'requires_confirmation'),
+    ).toBe(false)
+    expect((wire as unknown as Record<string, unknown>).future_key).toBe('keep-me')
+  })
+
+  it('4 字段混入非法值不影响 frozen/redemption 投影', () => {
+    const parsed = parseNoteContextRef(
+      noteContextWire({
+        estimated_note_tokens: -1,
+        estimated_calls: 0,
+        estimated_calls_window: 'bogus',
+        requires_confirmation: 'yes',
+        redemption: redeemedNoteRedemption(),
+      }),
+    )
+    expect(parsed).not.toBeNull()
+    expect(parsed?.estimatedNoteTokens).toBeNull()
+    expect(parsed?.estimatedCalls).toBeNull()
+    expect(parsed?.estimatedCallsWindow).toBeNull()
+    expect(parsed?.requiresConfirmation).toBe(false)
+    expect(parsed?.frozen).toEqual({
+      notes: 3,
+      documents: 2,
+      noteChars: 1200,
+      documentChars: 4000,
+      frozenInputTokens: 9000,
+      modelInputCap: 32000,
+      zeroSend: false,
+    })
+    expect(parsed?.redemption).toEqual({
+      state: 'redeemed',
+      synthesisScope: 'relevant',
+      generationId: 'gen_9',
+      jobId: 'job_9',
+      retryable: false,
+    })
   })
 })
 

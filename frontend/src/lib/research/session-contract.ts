@@ -99,6 +99,9 @@ export interface ResearchSessionCapabilities {
 /** 用户可选的综合范围（服务端只接受这两个值）。 */
 export type NoteContextSynthesisScope = 'relevant' | 'all_selected'
 
+/** #144：估算调用次数所用窗口来源（wire 可选字段，缺省视为未提供）。 */
+export type NoteContextCallsWindow = 'engine_measured' | 'model_declared'
+
 /** 交接兑换状态（服务端唯一真源）。 */
 export type NoteContextRedemptionState = 'offered' | 'redeemed' | 'expired' | 'unavailable'
 
@@ -144,6 +147,15 @@ export interface ResearchNoteContextProjection {
   readonly model: NoteContextModelProjection
   readonly frozen: NoteContextFrozenProjection
   readonly redemption: NoteContextRedemptionProjection
+  /**
+   * #144：可选量级估算。旧宿主/202/lookup 投影不带 → null/false，
+   * 卡片据此保持零变化。
+   */
+  readonly estimatedNoteTokens: number | null
+  readonly estimatedCalls: number | null
+  readonly estimatedCallsWindow: NoteContextCallsWindow | null
+  /** soft 档：选择全部所选提交前需本地二次确认。 */
+  readonly requiresConfirmation: boolean
 }
 
 /** 客户端稳定错误码（02 §7 中属于客户端侧的两个）。 */
@@ -1222,12 +1234,25 @@ function isNoteContextScope(value: unknown): value is NoteContextSynthesisScope 
   return value === 'relevant' || value === 'all_selected'
 }
 
+function isNoteContextCallsWindow(value: unknown): value is NoteContextCallsWindow {
+  return value === 'engine_measured' || value === 'model_declared'
+}
+
 function isNoteContextRedemptionState(value: unknown): value is NoteContextRedemptionState {
   return value === 'offered' || value === 'redeemed' || value === 'expired' || value === 'unavailable'
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+}
+
+/** 键是否存在（JS 对象上的显式 undefined 也算“存在但非法”）。 */
+function hasOwn(value: JsonObject, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key)
 }
 
 function isNullableString(value: unknown): value is string | null {
@@ -1241,6 +1266,7 @@ function isNullableNonEmptyString(value: unknown): value is string | null {
 /**
  * 校验 note context wire 形状（含 redeemed 三元组一致性）。
  * 返回 null 表示整组不可用；调用方一律丢弃，不让扩展字段反噬主 DTO。
+ * #144 的四个估算字段仅用于展示：非法时只降级删除对应键，不影响主 DTO。
  */
 export function parseNoteContextRefWire(value: unknown): ResearchNoteContextRefWire | null {
   if (!isRecord(value)) return null
@@ -1316,7 +1342,32 @@ export function parseNoteContextRefWire(value: unknown): ResearchNoteContextRefW
   ) {
     return null
   }
-  return value as unknown as ResearchNoteContextRefWire
+  // #144：四个可选估算字段仅用于展示，缺失即合法（映射为 null/false）；
+  // 存在但类型/范围非法时只降级删除对应键，绝不让展示字段反噬主 DTO。
+  // - estimated_calls 非法 → 同时删除 estimated_calls 与 estimated_calls_window；
+  // - estimated_calls_window 非法或缺少合法 estimated_calls → 只删除 window；
+  // - estimated_note_tokens / requires_confirmation 非法 → 各自删除。
+  const hasValidCalls =
+    hasOwn(value, 'estimated_calls') && isPositiveInteger(value.estimated_calls)
+  const dropKeys: Array<keyof ResearchNoteContextRefWire> = []
+  if (hasOwn(value, 'estimated_note_tokens') && !isNonNegativeInteger(value.estimated_note_tokens)) {
+    dropKeys.push('estimated_note_tokens')
+  }
+  if (hasOwn(value, 'estimated_calls') && !hasValidCalls) {
+    dropKeys.push('estimated_calls', 'estimated_calls_window')
+  } else if (
+    hasOwn(value, 'estimated_calls_window') &&
+    (!hasValidCalls || !isNoteContextCallsWindow(value.estimated_calls_window))
+  ) {
+    dropKeys.push('estimated_calls_window')
+  }
+  if (hasOwn(value, 'requires_confirmation') && typeof value.requires_confirmation !== 'boolean') {
+    dropKeys.push('requires_confirmation')
+  }
+  if (dropKeys.length === 0) return value as unknown as ResearchNoteContextRefWire
+  const degraded: Record<string, unknown> = { ...value }
+  for (const key of dropKeys) delete degraded[key]
+  return degraded as unknown as ResearchNoteContextRefWire
 }
 
 /** wire → camelCase（纯映射；输入必须先通过 `parseNoteContextRefWire`）。 */
@@ -1358,6 +1409,10 @@ export function projectNoteContextRef(wire: ResearchNoteContextRefWire): Researc
       jobId: wire.redemption.job_id,
       retryable: wire.redemption.retryable,
     },
+    estimatedNoteTokens: wire.estimated_note_tokens ?? null,
+    estimatedCalls: wire.estimated_calls ?? null,
+    estimatedCallsWindow: wire.estimated_calls_window ?? null,
+    requiresConfirmation: wire.requires_confirmation ?? false,
   }
 }
 
