@@ -101,14 +101,14 @@ function makeNote(overrides: Partial<ResearchNoteD2> = {}): ResearchNoteD2 {
   }
 }
 
-function conflictError(): NoteApiError {
+function conflictError(note: ResearchNoteD2): NoteApiError {
   return {
     code: 'note_revision_conflict',
     message: 'note changed on server',
     retryable: false,
     status: 409,
-    currentRevision: 2,
-    currentSnapshotHash: HASH_B,
+    currentRevision: note.revision,
+    currentSnapshotHash: note.snapshot_hash,
   }
 }
 
@@ -133,17 +133,28 @@ function createHarness(options: { writeClipboard?: (text: string) => Promise<voi
       body: NoteD2SaveRequest,
     ): Promise<NoteReceipt> => {
       saveBodies.push(body)
-      if (saveBodies.length === 1) {
-        // 并发编辑窗口：旧本地基线（revision 1）保存时，服务端已推进到 revision 2。
-        server.note = {
-          ...server.note,
-          revision: 2,
-          snapshot_hash: HASH_B,
-          content: SERVER_UPDATED,
-          updated_at: '2026-12-15T03:59:00Z',
-        }
+      if (body.expected_revision !== server.note.revision) {
+        // 与真实后端一致：旧基线 revision 保存永远不能覆盖已推进的服务端版本。
+        throw conflictError(server.note)
       }
-      throw conflictError()
+      const nextRevision = (server.note.revision ?? 0) + 1
+      const nextHash = 'd'.repeat(64)
+      server.note = {
+        ...server.note,
+        title: body.title,
+        content: body.content,
+        revision: nextRevision,
+        snapshot_hash: nextHash,
+        updated_at: '2026-12-15T04:00:00Z',
+      }
+      return {
+        note_id: server.note.note_id,
+        mutation_id: body.mutation_id,
+        applied_revision: nextRevision,
+        snapshot_hash: nextHash,
+        saved_at: '2026-12-15T04:00:00Z',
+        replayed: false,
+      }
     },
   )
 
@@ -228,7 +239,17 @@ function Harness({
   )
 }
 
-async function saveUntilConflict(): Promise<void> {
+async function injectConcurrentUpdateAndSave(
+  h: ReturnType<typeof createHarness>,
+): Promise<void> {
+  // 并发编辑窗口：编辑器基线仍为 revision 1，服务端已推进到 revision 2。
+  h.server.note = {
+    ...h.server.note,
+    revision: 2,
+    snapshot_hash: HASH_B,
+    content: SERVER_UPDATED,
+    updated_at: '2026-12-15T03:59:00Z',
+  }
   fireEvent.click(screen.getByTestId('note-editor-save-now'))
   await screen.findByTestId('note-conflict-dialog')
 }
@@ -246,7 +267,7 @@ describe('#1501 C3 UI: conflict dialog preserves local user edits', () => {
     })
     expect(h.machine.getState().content).toBe(LOCAL_DRAFT)
 
-    await saveUntilConflict()
+    await injectConcurrentUpdateAndSave(h)
 
     // 真实状态机：409 进入 conflict 状态，携带服务端当前 revision/hash。
     expect(h.machine.getState()).toMatchObject({
@@ -312,7 +333,7 @@ describe('#1501 C3 UI: conflict dialog preserves local user edits', () => {
     fireEvent.change(screen.getByTestId('markdown-editor'), {
       target: { value: LOCAL_DRAFT },
     })
-    await saveUntilConflict()
+    await injectConcurrentUpdateAndSave(h)
     expect(h.machine.getState().saveStatus).toBe('conflict')
 
     fireEvent.click(screen.getByTestId('note-conflict-save-as-copy'))
@@ -365,7 +386,7 @@ describe('#1501 C3 UI: conflict dialog preserves local user edits', () => {
     fireEvent.change(screen.getByTestId('markdown-editor'), {
       target: { value: LOCAL_DRAFT },
     })
-    await saveUntilConflict()
+    await injectConcurrentUpdateAndSave(h)
 
     fireEvent.click(screen.getByTestId('note-conflict-copy-local'))
     await waitFor(() => expect(clipboardWrites).toEqual([LOCAL_DRAFT]))
