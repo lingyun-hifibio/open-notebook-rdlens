@@ -68,7 +68,7 @@ let activeQueryClient: QueryClient | null = null
 function makeWrapper() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   activeQueryClient = queryClient
-  return ({ children }: { children: React.ReactNode }) => (
+  const Wrapper = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <ResearchWorkspaceProvider projectId="proj_1" role="owner" userId="u1">
         <ResearchJobsProvider>
@@ -79,6 +79,8 @@ function makeWrapper() {
       </ResearchWorkspaceProvider>
     </QueryClientProvider>
   )
+  Wrapper.displayName = 'ResearchSearchPanelC05Wrapper'
+  return Wrapper
 }
 
 function c05Caps(enabled: boolean, searchReady = true, previewSupported = false) {

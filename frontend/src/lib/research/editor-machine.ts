@@ -991,7 +991,7 @@ export function createEditorController(deps: EditorDeps): EditorController {
   let pendingAutoText = false
   let pendingAutoPosition = false
   let pendingLoad = false
-  let loading = false
+  const loading = false
   let loaded = false
   let released = false
   let replaying = false

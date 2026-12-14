@@ -34,7 +34,7 @@ function source(overrides: Partial<ResearchSource> = {}): ResearchSource {
 
 function makeWrapper() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return ({ children }: { children: React.ReactNode }) => (
+  const Wrapper = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <ResearchWorkspaceProvider projectId="proj_1" role="owner" userId="u1">
         <ResearchScopeProvider userId="u1" projectId="proj_1">
@@ -43,6 +43,8 @@ function makeWrapper() {
       </ResearchWorkspaceProvider>
     </QueryClientProvider>
   )
+  Wrapper.displayName = 'SourceListPanelC05Wrapper'
+  return Wrapper
 }
 
 beforeEach(() => {

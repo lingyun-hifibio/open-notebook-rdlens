@@ -6,11 +6,13 @@
 ``SCHEMAFULL`` 再次静默丢弃身份字段写入（issue #66 的「写-丢闭环」）。
 """
 
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
 
 from open_notebook.database.async_migrate import (
+    AsyncMigration,
     AsyncMigrationManager,
     MigrationSchemaError,
 )
@@ -25,7 +27,9 @@ class _FakeMigration:
 def _manager_with_fake_latest(verify):
     manager = AsyncMigrationManager(verify_schema=verify)
     fake = _FakeMigration()
-    manager.up_migrations = [*manager.up_migrations[:-1], fake]
+    # 替身只实现 `run`/`version`，运行时由迁移管理器直接调用，这里按
+    # `AsyncMigration` 的形状断言类型，避免把测试替身写成完整子类。
+    manager.up_migrations = [*manager.up_migrations[:-1], cast(AsyncMigration, fake)]
     return manager, fake
 
 
