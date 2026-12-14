@@ -5,6 +5,7 @@
  * 新建）、已有目标必须先 GET 新鲜 revision、插入成功后回调与光标位置、409 时
  * 暂停并要求重选、未知结果同 mutation 显式重试、当前文档未知结果交给编辑器
  * 状态机确认（不另造直连写入）。
+ * #1501 P12：写作候选 apply 复用同一确认层；409 时显示冲突提示且不自动重试/覆盖。
  */
 
 import { createHash } from 'node:crypto'
@@ -21,7 +22,11 @@ import type {
   ResearchNoteD2,
 } from '@/lib/research/notes/types'
 import { ExcerptInsertDialog } from './ExcerptInsertDialog'
-import type { NoteWorkspaceEditorHandle } from './NoteWorkspaceProvider'
+import type {
+  ExcerptSourcePayload,
+  NoteWorkspaceEditorHandle,
+  WritingCandidatePreview,
+} from './NoteWorkspaceProvider'
 
 vi.mock('@/lib/hooks/use-translation', () => ({
   useTranslation: () => ({
@@ -162,11 +167,51 @@ const SOURCE = {
   initialSelection: { start: 0, end: 3 },
 }
 
+const CANDIDATE_TEXT = '候选正文'
+
+function candidateSource(
+  candidate: Partial<WritingCandidatePreview> = {},
+  source: Partial<ExcerptSourcePayload> = {},
+): ExcerptSourcePayload {
+  return {
+    sourceKind: 'note',
+    sourceId: 'job_1',
+    sourceVersion: null,
+    text: CANDIDATE_TEXT,
+    title: '原笔记',
+    initialSelection: null,
+    ...source,
+    writingCandidate: {
+      jobId: 'job_1',
+      candidateRef: 'fwc_1',
+      noteId: 'n2',
+      noteTitle: '原笔记',
+      noteRevision: 5,
+      noteSnapshotHash: HASH,
+      noteContent: '原笔记正文',
+      sha256: '9'.repeat(64),
+      markdown: CANDIDATE_TEXT,
+      selection: { start_utf16: 1, end_utf16: 3 },
+      coverage: { complete: true, expected: 3, completed: 3, missing: [] },
+      segments: [
+        {
+          index: 0,
+          state: 'completed',
+          failure_code: null,
+          output_ref: 'fws_job_1-s0',
+          output_sha256: '1'.repeat(64),
+        },
+      ],
+      ...candidate,
+    },
+  }
+}
+
 const onClose = vi.fn()
 const onInserted = vi.fn()
 
 function renderDialog(props: {
-  source?: typeof SOURCE | null
+  source?: ExcerptSourcePayload | null
   editor?: NoteWorkspaceEditorHandle | null
 } = {}) {
   return render(
@@ -338,6 +383,83 @@ describe('ExcerptInsertDialog', () => {
     expect(screen.getByTestId('excerpt-target-error').textContent).toContain(
       'research.notes.editor.errors.note_revision_conflict',
     )
+  })
+
+  it('shows a visible conflict alert when a writing candidate gets a 409 and does not auto-retry', async () => {
+    resetMocks()
+    mockedInsert.mockRejectedValueOnce({
+      apiError: { code: 'note_revision_conflict', message: '', retryable: false, status: 409 },
+    })
+    mockedGet.mockResolvedValueOnce(note({ revision: 7, content: '原笔记正文（服务端已更新）' }))
+    renderDialog({ source: candidateSource() })
+    expect(screen.getByTestId('excerpt-candidate-target')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('excerpt-insert'))
+    await waitFor(() => {
+      expect((screen.getByTestId('excerpt-target-text') as HTMLTextAreaElement).value).toBe(
+        '原笔记正文（服务端已更新）',
+      )
+      expect(screen.getByTestId('excerpt-target-error')).toBeVisible()
+    })
+    const alert = screen.getByTestId('excerpt-target-error')
+    expect(alert).toHaveAttribute('role', 'alert')
+    expect(alert).toHaveTextContent('research.notes.editor.errors.note_revision_conflict')
+    expect(mockedInsert).toHaveBeenCalledTimes(1)
+    expect(mockedInsert).toHaveBeenCalledWith('p1', 'n2', {
+      mutation_id: 'nm_test',
+      expected_revision: 5,
+      target: { kind: 'range', start_utf16: 1, end_utf16: 3 },
+      source: {
+        source_kind: 'writing_candidate',
+        source_id: 'job_1',
+        source_version: `5:${HASH}`,
+        expected_content_hash: sha256(CANDIDATE_TEXT),
+        selection: { kind: 'range', start_utf16: 0, end_utf16: CANDIDATE_TEXT.length },
+      },
+    })
+    expect(mockedGet).toHaveBeenCalledTimes(1)
+    expect(mockedGet).toHaveBeenCalledWith('p1', 'n2')
+    expect(onInserted).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('shows the conflict alert for a stale candidate on the currently open note without a direct POST', async () => {
+    resetMocks()
+    const insertFragment = vi.fn(async () => ({
+      ok: false as const,
+      code: 'note_revision_conflict' as const,
+      retryable: false,
+    }))
+    const editor = editorHandle({ content: '当前正文', insertFragment })
+    renderDialog({
+      source: candidateSource(
+        { noteId: 'n1', noteTitle: '当前笔记', noteRevision: 3, noteContent: '当前正文' },
+        { title: '当前笔记' },
+      ),
+      editor,
+    })
+    fireEvent.click(screen.getByTestId('excerpt-insert'))
+    await waitFor(() => expect(screen.getByTestId('excerpt-target-error')).toBeVisible())
+    const alert = screen.getByTestId('excerpt-target-error')
+    expect(alert).toHaveAttribute('role', 'alert')
+    expect(alert).toHaveTextContent('research.notes.editor.errors.note_revision_conflict')
+    expect(editor.actions.flushForInsert).toHaveBeenCalledTimes(1)
+    expect(insertFragment).toHaveBeenCalledTimes(1)
+    expect(insertFragment).toHaveBeenCalledWith(
+      {
+        target: { kind: 'range', start_utf16: 1, end_utf16: 3 },
+        source: expect.objectContaining({
+          source_kind: 'writing_candidate',
+          source_id: 'job_1',
+          source_version: `3:${HASH}`,
+          selection: { kind: 'range', start_utf16: 0, end_utf16: CANDIDATE_TEXT.length },
+        }),
+      },
+      { start: 1, end: 3 },
+    )
+    expect(mockedInsert).not.toHaveBeenCalled()
+    expect(mockedGet).not.toHaveBeenCalled()
+    expect(onInserted).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('keeps the same mutation id for an unknown result and retries only on demand', async () => {
