@@ -1266,6 +1266,7 @@ function isNullableNonEmptyString(value: unknown): value is string | null {
 /**
  * 校验 note context wire 形状（含 redeemed 三元组一致性）。
  * 返回 null 表示整组不可用；调用方一律丢弃，不让扩展字段反噬主 DTO。
+ * #144 的四个估算字段仅用于展示：非法时只降级删除对应键，不影响主 DTO。
  */
 export function parseNoteContextRefWire(value: unknown): ResearchNoteContextRefWire | null {
   if (!isRecord(value)) return null
@@ -1341,23 +1342,32 @@ export function parseNoteContextRefWire(value: unknown): ResearchNoteContextRefW
   ) {
     return null
   }
-  // #144：四个可选顶层字段。缺失即合法（映射为 null/false）；存在但
-  // 类型/范围非法 → 整组丢弃，避免估算字段反噬主 DTO。
+  // #144：四个可选估算字段仅用于展示，缺失即合法（映射为 null/false）；
+  // 存在但类型/范围非法时只降级删除对应键，绝不让展示字段反噬主 DTO。
+  // - estimated_calls 非法 → 同时删除 estimated_calls 与 estimated_calls_window；
+  // - estimated_calls_window 非法或缺少合法 estimated_calls → 只删除 window；
+  // - estimated_note_tokens / requires_confirmation 非法 → 各自删除。
+  const hasValidCalls =
+    hasOwn(value, 'estimated_calls') && isPositiveInteger(value.estimated_calls)
+  const dropKeys: Array<keyof ResearchNoteContextRefWire> = []
   if (hasOwn(value, 'estimated_note_tokens') && !isNonNegativeInteger(value.estimated_note_tokens)) {
-    return null
+    dropKeys.push('estimated_note_tokens')
   }
-  if (hasOwn(value, 'estimated_calls') && !isPositiveInteger(value.estimated_calls)) {
-    return null
-  }
-  if (hasOwn(value, 'estimated_calls_window')) {
-    // 窗口来源必须伴随调用次数，否则无法解释该提示。
-    if (!hasOwn(value, 'estimated_calls')) return null
-    if (!isNoteContextCallsWindow(value.estimated_calls_window)) return null
+  if (hasOwn(value, 'estimated_calls') && !hasValidCalls) {
+    dropKeys.push('estimated_calls', 'estimated_calls_window')
+  } else if (
+    hasOwn(value, 'estimated_calls_window') &&
+    (!hasValidCalls || !isNoteContextCallsWindow(value.estimated_calls_window))
+  ) {
+    dropKeys.push('estimated_calls_window')
   }
   if (hasOwn(value, 'requires_confirmation') && typeof value.requires_confirmation !== 'boolean') {
-    return null
+    dropKeys.push('requires_confirmation')
   }
-  return value as unknown as ResearchNoteContextRefWire
+  if (dropKeys.length === 0) return value as unknown as ResearchNoteContextRefWire
+  const degraded: Record<string, unknown> = { ...value }
+  for (const key of dropKeys) delete degraded[key]
+  return degraded as unknown as ResearchNoteContextRefWire
 }
 
 /** wire → camelCase（纯映射；输入必须先通过 `parseNoteContextRefWire`）。 */
