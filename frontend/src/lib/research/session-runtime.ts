@@ -438,7 +438,7 @@ export function createSessionRuntime(options: CreateSessionRuntimeOptions): Sess
   const now = options.now ?? (() => new Date().toISOString())
   const listeners = new Set<() => void>()
   const guards = new Set<WriteGuardState>()
-  let transport = options.transport ?? null
+  const transport = options.transport ?? null
   const queryClient = options.queryClient ?? null
   let confirmedViewerUserId: string | null = options.viewerUserId ?? null
   // 只有 bootstrap 成功（服务端 list 确认 viewer）后才允许读 viewer 分区；

@@ -221,7 +221,7 @@ export function canonicalJson(value: CanonicalJsonValue): string {
 export function utf8Bytes(value: string): Uint8Array {
   const bytes: number[] = []
   for (let index = 0; index < value.length; index += 1) {
-    let point = value.codePointAt(index)
+    const point = value.codePointAt(index)
     if (point === undefined) break
     if (point > 0xffff) {
       // codePointAt 已消费一个代理对，跳过低代理
