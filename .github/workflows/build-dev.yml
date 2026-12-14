@@ -166,7 +166,12 @@ jobs:
               TAGS="${TAGS},${{ env.DOCKERHUB_IMAGE }}:v1-dev"
             fi
             echo "tags=${TAGS}" >> $GITHUB_OUTPUT
-            echo "push=true" >> $GITHUB_OUTPUT
+            # 只有上游 lfnovo 仓库能写 ghcr.io/lfnovo/* 命名空间；fork 上只构建不推送。
+            if [[ "${{ github.repository_owner }}" == "lfnovo" ]]; then
+              echo "push=true" >> $GITHUB_OUTPUT
+            else
+              echo "push=false" >> $GITHUB_OUTPUT
+            fi
             echo "platforms=linux/amd64,linux/arm64" >> $GITHUB_OUTPUT
           else
             # PR or manual: test build only
@@ -253,7 +258,8 @@ jobs:
           file: ./Dockerfile
           target: single
           platforms: linux/amd64,linux/arm64
-          push: true
+          # fork 没有上游 GHCR 命名空间写权限，只构建不推送。
+          push: ${{ github.repository_owner == 'lfnovo' }}
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=local,src=/tmp/.buildx-cache-dev-single
           cache-to: type=local,dest=/tmp/.buildx-cache-dev-single-new,mode=max
