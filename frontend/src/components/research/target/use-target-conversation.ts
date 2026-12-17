@@ -191,6 +191,8 @@ export interface TargetConversationState {
   scopeBlockedText: string | null
   /** 最近一次发送被阻断/失败的可视原因（null = 无）；composer 必须展示 */
   sendError: string | null
+  /** #1493 G5-D：最近一次发送失败的稳定码（服务端/协议码；不伪造）。 */
+  sendErrorCode: string | null
   /** 单篇 pin 只允许绑定到当前活动会话（BEH-02/F3） */
   canPinSingleSource: boolean
 
@@ -243,6 +245,7 @@ export function useTargetConversation(options: {
   const [activeRef, setActiveRef] = useState<ResearchSessionRef | null>(null)
   const [restored, setRestored] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
+  const [sendErrorCode, setSendErrorCode] = useState<string | null>(null)
   /**
    * #1106（W1 PR-B）：本次用途（UI-11）。null = 自动判断（请求省略
    * `work_purpose`，由服务端推断）；显式选择只作用于**下一请求**，发送成功
@@ -637,9 +640,16 @@ export function useTargetConversation(options: {
             pendingSubmitTextRef.current = null
             pendingClearControllersRef.current.delete(operationId)
             editor.release(operationId)
+            const blockedCode = result.error?.code ?? null
+            setSendErrorCode(
+              typeof blockedCode === 'string' && blockedCode.length > 0
+                ? blockedCode
+                : null,
+            )
             setSendError(t('research.target.composer.sendFailed'))
             return false
           }
+          setSendErrorCode(null)
           // D7/§9：显式用途只作用于刚派发的这一请求；下一请求回到自动判断
           // （不扩 EditorStateWire，不做会话级记忆）。
           setWorkPurposeState(null)
@@ -681,7 +691,10 @@ export function useTargetConversation(options: {
     [c05, runGuarded, scopeApi, selectionFromSnapshot, sendTurn, t],
   )
 
-  const clearSendError = useCallback(() => setSendError(null), [])
+  const clearSendError = useCallback(() => {
+    setSendError(null)
+    setSendErrorCode(null)
+  }, [])
 
   const runSend = useCallback(
     async (text: string, purpose: ResearchWorkPurpose | null): Promise<boolean> => {
@@ -790,6 +803,7 @@ export function useTargetConversation(options: {
     blockedHint,
     scopeBlockedText,
     sendError,
+    sendErrorCode,
     canPinSingleSource: sessionWired,
     workPurpose,
     setWorkPurpose,

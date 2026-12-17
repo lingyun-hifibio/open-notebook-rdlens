@@ -298,6 +298,36 @@ describe('ResearchChatPanel', () => {
     expect(screen.getByText(/1200/)).toBeInTheDocument()
   })
 
+  it('G5-D B4：受限零哨兵 usage 显示 usageUnknown，不渲染 0 in / 0 out', () => {
+    renderPanel([
+      { ...turn({ role: 'user', content: '问题', id: 'u1' }) },
+      turn({
+        id: 'a_restricted',
+        content: '',
+        usage: { input_tokens: 0, output_tokens: 0 },
+        status: 'done',
+      }),
+    ])
+    expect(screen.getAllByText(/research\.execution\.usageUnknown/).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/\b0 in\b/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/\b0 out\b/)).not.toBeInTheDocument()
+  })
+
+  it('G5-D B4：受限行 usage 缺失/剥离仍显示 usageUnknown（不伪造成 0 或有数字）', () => {
+    renderPanel([
+      { ...turn({ role: 'user', content: '问题', id: 'u1' }) },
+      turn({
+        id: 'a_restricted_null',
+        content: '',
+        usage: null,
+        recordVisibility: 'restricted',
+        status: 'done',
+      }),
+    ])
+    expect(screen.getAllByText(/research\.execution\.usageUnknown/).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/\b0 in\b/)).not.toBeInTheDocument()
+  })
+
   it('会话内 turn 显示派发 Scope 徽标；恢复 turn（null 快照）不显示', () => {
     renderPanel([
       { ...turn({ role: 'user', content: '问题', id: 'u1', scopeSnapshot: SCOPE_A }) },

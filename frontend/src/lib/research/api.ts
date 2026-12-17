@@ -1337,6 +1337,12 @@ export interface ResearchSourceChatMessage {
   citations?: ResearchCitationSnapshot[] | null
   usage?: ResearchTokenUsage | null
   /**
+   * G5-B/G5-D B4：详情消息行的可见性（`visible` / `restricted`）。
+   * 受限 assistant 行正文/思考/引用为空、usage 为受限零哨兵，UI 不得把
+   * `{0,0}` 当真实用量展示。
+   */
+  record_visibility?: 'visible' | 'restricted' | null
+  /**
    * Issue #1013（D1-E-2）§2.7：headed 详情消息的选段读投影
    * （`d1e-message-v4` 起出现；user 消息对象或 null，assistant 恒 null）。
    */

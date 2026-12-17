@@ -681,6 +681,7 @@ vi.mock('./use-target-conversation', async () => {
           scopeEmpty && !purposeAllowsEmpty ? 'research.target.composer.scopeBlocked' : null,
         noActiveSession: conversationFixture.flags.noActiveSession,
         sendError: conversationFixture.flags.sendError,
+        sendErrorCode: null,
         clearSendError: vi.fn(),
         canPinSingleSource: conversationFixture.flags.canPinSingleSource,
         workPurpose: conversationFixture.flags.workPurpose,

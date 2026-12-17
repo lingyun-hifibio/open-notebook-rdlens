@@ -647,7 +647,12 @@ export function WritingComposeDialog({
         </section>
 
         {compose.composeError !== null && (
-          <div role="alert" className="space-y-1 text-xs text-destructive" data-testid="writing-compose-error">
+          <div
+            role="alert"
+            className="space-y-1 text-xs text-destructive"
+            data-testid="writing-compose-error"
+            data-error-code={compose.composeError.apiError?.code ?? compose.composeError.code}
+          >
             <p className="font-medium">{t(composeStageLabelKey(compose.composeError.stage))}</p>
             <p>{t(composeErrorLabelKey(compose.composeError.code))}</p>
             {compose.composeError.apiError !== null && (
@@ -705,7 +710,12 @@ export function WritingComposeDialog({
               </pre>
             )}
             {submission.stage === 'error' && (
-              <div role="alert" className="space-y-1 text-xs text-destructive" data-testid="writing-submit-error">
+              <div
+                role="alert"
+                className="space-y-1 text-xs text-destructive"
+                data-testid="writing-submit-error"
+                data-error-code={submission.error?.code ?? submission.terminalErrorCode ?? undefined}
+              >
                 <p>
                   {terminalLabel ??
                     t(

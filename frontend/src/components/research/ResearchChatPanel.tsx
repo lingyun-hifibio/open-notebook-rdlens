@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { MarkdownRenderer } from '@/components/ui/markdown-renderer'
 import { ResearchCitationList } from './ResearchCitationList'
 import { selectionDisplayRange } from '@/lib/research/selection-range'
+import { isRedactedOrUnknownUsage } from '@/lib/research/usage-display'
 import type { WireSelectionProjection } from '@/lib/research/session-contract'
 import { ResultActions } from './ResultActions'
 import { COVERAGE_SOURCE_HARD_MAX, CoverageScopeSelector } from './CoverageScopeSelector'
@@ -725,6 +726,32 @@ export function ResearchChatPanel({
   onQueryChange?: (text: string) => void
 }) {
   const { t, language } = useTranslation()
+
+  /**
+   * G5-D B4：受限/不可确认的 usage（受限零哨兵、context_execution 剥离或
+   * `content_restricted` 降级）显示为「未知」，不渲染 `0 in / 0 out`。
+   * 正常正数保持既有数字格式。
+   */
+  const researchTurnUsageText = (turn: ResearchChatTurn): string => {
+    const hasSignal =
+      turn.usage !== null ||
+      turn.recordVisibility === 'restricted' ||
+      turn.contextExecution != null
+    if (!hasSignal) return ''
+    if (
+      isRedactedOrUnknownUsage({
+        usage: turn.usage,
+        contextExecution: turn.contextExecution ?? null,
+        recordVisibility: turn.recordVisibility ?? null,
+      })
+    ) {
+      return t('research.execution.usageUnknown')
+    }
+    if (turn.usage === null) return ''
+    return `${turn.usage.input_tokens} in${
+      turn.usage.thinking_tokens ? ` / ${turn.usage.thinking_tokens} think` : ''
+    } / ${turn.usage.output_tokens} out`
+  }
   const [query, setQuery] = useState(initialQuery)
   const [scope, setScope] = useState<ResearchSynthesisScope>('relevant')
   // PR-4：editor 接线标记——undefined 表示宿主未装配 runtime（过渡回退）。
@@ -2239,15 +2266,12 @@ export function ResearchChatPanel({
                     onNewSession={onNewSession}
                   />
 
-                  {(turn.usage || turn.resolvedMode || turn.workPurposeSource != null) && (
+                  {(researchTurnUsageText(turn) !== '' || turn.resolvedMode || turn.workPurposeSource != null) && (
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       {turn.resolvedMode && <Badge variant="outline">{turn.resolvedMode}</Badge>}
-                      {turn.usage && (
+                      {researchTurnUsageText(turn) !== '' && (
                         <span>
-                          {t('research.chatUsage')}: {turn.usage.input_tokens} in
-                          {turn.usage.thinking_tokens ? ` / ${turn.usage.thinking_tokens} think` : ''}
-                          {' / '}
-                          {turn.usage.output_tokens} out
+                          {t('research.chatUsage')}: {researchTurnUsageText(turn)}
                         </span>
                       )}
                       <PurposeFootnote
@@ -2327,6 +2351,7 @@ export function ResearchChatPanel({
                 <div
                   className="space-y-1 rounded-lg border border-destructive/50 px-3 py-2 text-xs"
                   data-testid="chat-error"
+                  data-error-code={turn.errorCode ?? undefined}
                   role="alert"
                 >
                   {/* #292 P0：稳定码展示本地化用户文案（集中映射，RWV2-42）；

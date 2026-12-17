@@ -37,6 +37,7 @@ import {
   type ResearchSourceChatSessionSummary,
 } from '@/lib/research/api'
 import { noteContextExchangeInputFromBody } from '@/lib/research/note-context-handoff'
+import type { ContextExecution } from '@/lib/research/execution-state'
 import {
   applySseEvent,
   createSseState,
@@ -106,6 +107,13 @@ export interface ResearchSourceChatTurn {
   serverMessageId?: string | null
   /** PR-5b：投影自 controller 的行标记是否冷启动 external 查回（去重证据）。 */
   readonly external?: boolean
+  /**
+   * G5-B/G5-D B4：消息可见性（冷恢复来自 detail `record_visibility`；
+   * legacy 行/未协商保持 null）。受限行不得以零哨兵 usage 冒充真实 0。
+   */
+  recordVisibility?: 'visible' | 'restricted' | null
+  /** G5-D：session 协商的 `context_execution`（未知/受限 usage 投影）。 */
+  contextExecution?: ContextExecution | null
 }
 
 export interface UseResearchSourceChatResult {
@@ -305,6 +313,10 @@ function mapColdMessage(
   projectionVersion: MessageProjectionVersion | null = null,
 ): ResearchSourceChatTurn {
   const rowSelection = parseSourceRowSelection(message, projectionVersion)
+  const recordVisibility =
+    message.record_visibility === 'restricted' || message.record_visibility === 'visible'
+      ? message.record_visibility
+      : null
   return {
     id: message.message_id,
     role: message.role === 'user' ? 'user' : 'assistant',
@@ -315,6 +327,7 @@ function mapColdMessage(
     resolvedMode: message.resolved_mode ?? null,
     degradationReasons: message.degradation_reasons ?? [],
     sourceRef: mapSourceRef(message.source_ref),
+    recordVisibility,
     status: 'done',
     reconnectCount: 0,
     errorCode: null,
@@ -761,6 +774,7 @@ export function useResearchSourceChat({
           resolvedMode: sse.resolvedMode,
           degradationReasons: sse.degradationReasons,
           sourceRef: mapSourceRef(sse.sourceRef),
+          contextExecution: sse.contextExecution,
         }
         if (sse.terminal === 'done') {
           current.sessionId = sse.sessionId ?? current.sessionId

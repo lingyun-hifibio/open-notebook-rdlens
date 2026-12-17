@@ -440,6 +440,7 @@ export function TargetConversation({
             scopeBlockedText={conversation.scopeBlockedText}
             noActiveSession={conversation.noActiveSession}
             sendError={conversation.sendError}
+            sendErrorCode={conversation.sendErrorCode}
             onClearSendError={conversation.clearSendError}
             onSend={conversation.send}
             onOpenCompare={onOpenCompare}

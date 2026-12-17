@@ -131,6 +131,9 @@ export function TargetRightPane({
   const jobsController = useResearchJobsController()
   const coverageRetry =
     onCoverageRetry ?? (isAdminReadonly ? undefined : jobsController.retryCoverage)
+  // G5-D B2：目标壳任务历史提供显式取消入口（复用唯一 Jobs 控制器；
+  // Admin 只读在消费层省略，后端授权仍是最终权威）。
+  const jobCancel = isAdminReadonly ? undefined : jobsController.cancel
   const closeRef = useRef<HTMLButtonElement | null>(null)
   const sourcesQuery = useResearchSources(projectId)
   const title = t(TARGET_RIGHT_PANE_TITLE_KEYS[kind])
@@ -249,6 +252,9 @@ export function TargetRightPane({
             jobDetails={jobDetails}
             onEnsureJobDetails={onEnsureJobDetails}
             onCoverageRetry={coverageRetry}
+            onCancelJob={jobCancel}
+            actionError={jobsController.actionError ?? null}
+            onClearActionError={jobsController.clearActionError}
             locale={language}
             mindMapReadable={mindMapReadable}
             onOpenMindMap={onOpenMindMap}
@@ -667,6 +673,9 @@ function TaskHistory({
   jobDetails,
   onEnsureJobDetails,
   onCoverageRetry,
+  onCancelJob,
+  actionError,
+  onClearActionError,
   locale,
   mindMapReadable,
   onOpenMindMap,
@@ -678,6 +687,9 @@ function TaskHistory({
     opts?: { retryFailed?: boolean },
   ) => Promise<void>
   onCoverageRetry?: (jobId: string) => Promise<boolean>
+  onCancelJob?: (jobId: string) => void
+  actionError: string | null
+  onClearActionError?: () => void
   locale: string
   mindMapReadable: boolean
   onOpenMindMap?: (jobId: string) => void
@@ -714,6 +726,23 @@ function TaskHistory({
 
   return (
     <div className="space-y-3 px-5 py-4" data-testid="rdlens-target-tasks-panel">
+      {actionError !== null && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          data-testid="rdlens-target-task-action-error"
+        >
+          <span className="min-w-0 flex-1">{actionError}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onClearActionError?.()}
+          >
+            {t('research.activity.actionErrorDismiss')}
+          </Button>
+        </div>
+      )}
       {jobs.length === 0 ? (
         <EmptyState
           title={t('research.target.rightPane.tasksEmpty')}
@@ -756,6 +785,25 @@ function TaskHistory({
                 >
                   {t('research.jobsStage')}: {stageText}
                 </p>
+                {onCancelJob !== undefined &&
+                (job.status === 'queued' ||
+                  job.status === 'running' ||
+                  job.status === 'cancelling') ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={job.status === 'cancelling'}
+                    data-testid={`rdlens-target-task-cancel-${job.job_id}`}
+                    onClick={() => onCancelJob(job.job_id)}
+                  >
+                    {t(
+                      job.status === 'cancelling'
+                        ? 'research.jobsCancelling'
+                        : 'research.jobsCancel',
+                    )}
+                  </Button>
+                ) : null}
                 <ExecutionFacts
                   job={job}
                   testId="rdlens-target-task-execution"

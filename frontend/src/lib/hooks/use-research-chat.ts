@@ -85,6 +85,7 @@ import type {
   ResearchWorkPurposeSource,
 } from '@/lib/research/types'
 import { classifyC05Error } from '@/lib/research/c05-error-actions'
+import { extractResearchErrorCode } from '@/lib/research/errors'
 import {
   parseGenerationIdFromMessageId,
   selectBoundAssistantRow,
@@ -2408,18 +2409,31 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
           // 收敛 failed，重试命中 failed 行恒 409 死锁，reconnecting
           // 永续锁死发送按钮）。按终态错误呈现，用户可稍后在旧轮完成
           // 后重发（每次 send 都是新幂等键）。
+          // G5-D：撤权/consent 漂移的稳定码优先保留（如 consent_scope_changed），
+          // 其余既有 409 仍归为 conflict_busy。
+          const stableCode =
+            typeof detailCode === 'string' &&
+            /^(consent_|source_|selection_source_|policy_denied$|session_context_changed$|session_store_unavailable$|outcome_unknown$)/.test(
+              detailCode,
+            )
+              ? detailCode
+              : 'conflict_busy'
           patchAssistant(turnId, {
             status: 'error',
-            errorCode: 'conflict_busy',
+            errorCode: stableCode,
             errorMessage: httpErrorMessage(status, body),
           })
           // #292 P0：冲突 409 是不可恢复终态
           clearActiveIfCurrent(turnId)
           return
         }
+        // G5-D：HTTP 拒绝（提交前撤权 / consent 漂移 / 受限权限）必须保留
+        // 后端稳定的 detail.code，否则稳定错误只显示为通用 http_error。
+        const stableHttpCode =
+          extractResearchErrorCode({ response: { data: body } }) ?? 'http_error'
         patchAssistant(turnId, {
           status: 'error',
-          errorCode: 'http_error',
+          errorCode: stableHttpCode,
           errorMessage: httpErrorMessage(status, body),
         })
         // #292 P0：非 409 HTTP 错误是不可恢复终态

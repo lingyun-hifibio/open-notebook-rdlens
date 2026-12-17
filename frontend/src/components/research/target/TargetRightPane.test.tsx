@@ -40,9 +40,12 @@ vi.mock('@/lib/hooks/use-research', () => ({
 // Provider，用可变 stub 模拟；默认 undefined → 不渲染入口（与旧壳 Admin 一致）。
 const jobsStub = vi.hoisted(() => ({
   retryCoverage: undefined as undefined | ((jobId: string) => Promise<boolean>),
+  cancel: vi.fn(),
+  actionError: null as string | null,
+  clearActionError: vi.fn(),
 }))
 vi.mock('@/components/research/ResearchJobsProvider', () => ({
-  useResearchJobsController: () => ({ retryCoverage: jobsStub.retryCoverage }),
+  useResearchJobsController: () => jobsStub,
 }))
 
 const noteD2: ResearchNoteD2 = {
@@ -201,6 +204,74 @@ describe('TargetRightPane outcomes 面板替换（#1191 W3-G1）', () => {
     renderPane('tasks')
     expect(screen.getByTestId('rdlens-target-tasks-panel')).toBeInTheDocument()
     expect(screen.getByTestId('rdlens-target-pane-empty')).toBeInTheDocument()
+  })
+})
+
+// ── G5-D B2：目标壳任务历史的显式取消入口与动作错误 ──
+
+describe('G5-D 任务历史取消入口', () => {
+  const runningJob = {
+    job_id: 'job_run',
+    project_id: 'proj_1',
+    job_type: 'research_coverage',
+    status: 'running',
+    stage: 'per_doc_analysis',
+    progress: 0.2,
+    model_id: 'm1',
+    generation_epoch: 1,
+    retry_count: 0,
+    last_error: null,
+    result_ref: null,
+    created_at: '2026-12-09T00:00:00Z',
+    updated_at: '2026-12-09T00:01:00Z',
+  } as unknown as import('@/lib/research/types').ResearchJob
+
+  function renderTaskPane(jobs: readonly import('@/lib/research/types').ResearchJob[]) {
+    return render(
+      <TargetNotesWorkspaceContext.Provider value={fakeWorkspace()}>
+        <TargetRightPane
+          kind="tasks"
+          onClose={vi.fn()}
+          citationPreview={null}
+          sourceId={null}
+          sessions={null}
+          activeRef={null}
+          onOpenSession={vi.fn()}
+          onNewSession={vi.fn()}
+          onAskThisSource={vi.fn()}
+          jobs={jobs}
+          canPinSingleSource={false}
+          readerReady={false}
+          onOpenCitationOriginal={vi.fn()}
+          onOpenSourceOriginal={vi.fn()}
+        />
+      </TargetNotesWorkspaceContext.Provider>,
+    )
+  }
+
+  it('running 任务提供取消入口并调用 controller.cancel', () => {
+    jobsStub.cancel.mockClear()
+    renderTaskPane([runningJob])
+    fireEvent.click(screen.getByTestId('rdlens-target-task-cancel-job_run'))
+    expect(jobsStub.cancel).toHaveBeenCalledWith('job_run')
+  })
+
+  it('终态任务不渲染取消入口', () => {
+    renderTaskPane([{ ...runningJob, status: 'completed' } as never])
+    expect(screen.queryByTestId('rdlens-target-task-cancel-job_run')).not.toBeInTheDocument()
+  })
+
+  it('取消/重试动作错误在任务面板如实呈现并可关闭', () => {
+    jobsStub.actionError = 'job.cancelFailed'
+    jobsStub.clearActionError.mockClear()
+    try {
+      renderTaskPane([runningJob])
+      expect(screen.getByTestId('rdlens-target-task-action-error')).toHaveTextContent('job.cancelFailed')
+      fireEvent.click(screen.getByText('research.activity.actionErrorDismiss'))
+      expect(jobsStub.clearActionError).toHaveBeenCalled()
+    } finally {
+      jobsStub.actionError = null
+    }
   })
 })
 

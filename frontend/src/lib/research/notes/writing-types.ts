@@ -182,6 +182,12 @@ export type WritingErrorCode =
   | 'writing_candidate_unavailable'
   | 'writing_candidate_target_mismatch'
   | 'writing_candidate_too_large'
+  // G5-D：撤权/冻结/consent 漂移在 resume 前置校验的稳定拒绝码。
+  | 'consent_required'
+  | 'consent_revoked'
+  | 'consent_scope_changed'
+  | 'policy_denied'
+  | 'source_access_restricted'
   | 'invalid_response'
   | 'network_error'
   | 'unknown_error'

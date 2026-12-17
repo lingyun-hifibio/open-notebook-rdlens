@@ -24,6 +24,7 @@ import {
   type UseResearchSourceChatSessionOptions,
 } from '@/lib/hooks/use-research-source-chat'
 import { buildSubmissionKey } from '@/lib/research/session-idempotency'
+import { isRedactedOrUnknownUsage } from '@/lib/research/usage-display'
 import { sessionKey } from '@/lib/research/session-contract'
 import type { ResearchConversationSnapshot } from '@/lib/research/types'
 import type { ConversationController, ConversationSnapshot } from '@/lib/research/session-runtime'
@@ -141,6 +142,33 @@ export function ResearchSourceChatPanel({
   onSelectionJump?: (selection: WireSelectionProjection) => void
 }) {
   const { t } = useTranslation()
+
+  /**
+   * G5-D B4：受限/不可确认的 usage 显示为「未知」，绝不把受限零哨兵渲染成
+   * `0 in / 0 out`；正常正数保持既有数字格式。
+   */
+  const sourceTurnUsageText = (turn: ResearchSourceChatTurn): string => {
+    const hasSignal =
+      turn.usage !== null ||
+      turn.recordVisibility === 'restricted' ||
+      turn.degradationReasons.includes('content_restricted') ||
+      turn.contextExecution != null
+    if (!hasSignal) return ''
+    if (
+      isRedactedOrUnknownUsage({
+        usage: turn.usage,
+        contextExecution: turn.contextExecution ?? null,
+        recordVisibility: turn.recordVisibility ?? null,
+        degradationReasons: turn.degradationReasons,
+      })
+    ) {
+      return t('research.execution.usageUnknown')
+    }
+    if (turn.usage === null) return ''
+    return `${turn.usage.input_tokens} in${
+      turn.usage.thinking_tokens ? ` / ${turn.usage.thinking_tokens} think` : ''
+    } / ${turn.usage.output_tokens} out`
+  }
   const [query, setQuery] = useState('')
   // #243 §6.4：模型来自顶层全局设置；外部模型需确认时由守卫登记并弹窗，
   // 未确认不发请求（不变量 9）。
@@ -388,8 +416,10 @@ export function ResearchSourceChatPanel({
           citations: turn.sse.citations as ResearchSourceChatTurn['citations'],
           usage: turn.sse.usage,
           resolvedMode: turn.sse.resolvedMode,
-          degradationReasons: [],
+          degradationReasons: turn.sse.degradationReasons ?? [],
           sourceRef: null,
+          recordVisibility: null,
+          contextExecution: turn.contextExecution ?? null,
           status,
           reconnectCount: 0,
           errorCode: turn.sse.errorCode ?? turn.errorCode,
@@ -1109,7 +1139,10 @@ export function ResearchSourceChatPanel({
                 )}
               </div>
 
-              {(turn.usage || turn.resolvedMode || turn.degradationReasons.length > 0 || turn.sourceRef) && (
+              {(sourceTurnUsageText(turn) !== '' ||
+                turn.resolvedMode ||
+                turn.degradationReasons.length > 0 ||
+                turn.sourceRef) && (
                 <div
                   className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
                   data-testid={`srcchat-turn-meta-${turn.id}`}
@@ -1127,12 +1160,9 @@ export function ResearchSourceChatPanel({
                       {t('research.sourceChat.sourceVersionLabel')}: {turn.sourceRef.documentVersion}
                     </span>
                   )}
-                  {turn.usage && (
+                  {sourceTurnUsageText(turn) !== '' && (
                     <span>
-                      {t('research.chatUsage')}: {turn.usage.input_tokens} in
-                      {turn.usage.thinking_tokens ? ` / ${turn.usage.thinking_tokens} think` : ''}
-                      {' / '}
-                      {turn.usage.output_tokens} out
+                      {t('research.chatUsage')}: {sourceTurnUsageText(turn)}
                     </span>
                   )}
                 </div>

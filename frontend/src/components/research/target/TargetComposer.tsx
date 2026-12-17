@@ -56,6 +56,7 @@ export function TargetComposer({
   scopeBlockedText,
   noActiveSession,
   sendError,
+  sendErrorCode = null,
   onClearSendError,
   onSend,
   onOpenCompare,
@@ -85,6 +86,8 @@ export function TargetComposer({
   noActiveSession: boolean
   /** 最近一次发送失败/被阻断的可见原因（F1/F5） */
   sendError: string | null
+  /** #1493 G5-D：最近一次发送失败的稳定码（用于 DOM 证据；null = 无）。 */
+  sendErrorCode?: string | null
   onClearSendError: () => void
   onSend: (text: string) => Promise<boolean>
   onOpenCompare: () => void
@@ -514,6 +517,7 @@ export function TargetComposer({
           role="alert"
           style={{ color: 'var(--rdlens-warning)' }}
           data-testid="rdlens-target-send-error"
+          data-error-code={sendErrorCode ?? undefined}
         >
           {sendError}
         </p>

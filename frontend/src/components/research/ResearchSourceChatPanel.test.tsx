@@ -254,6 +254,34 @@ describe('ResearchSourceChatPanel', () => {
     expect(badges).toHaveTextContent('v2')
   })
 
+  it('G5-D B4：受限零哨兵 usage 显示未知，不渲染 0 in / 0 out', () => {
+    const chat = makeChatResult({
+      turns: [{
+        id: 'a_restricted',
+        role: 'assistant',
+        content: '',
+        thinking: '',
+        citations: [],
+        usage: { input_tokens: 0, output_tokens: 0 },
+        resolvedMode: null,
+        degradationReasons: ['content_restricted'],
+        sourceRef: null,
+        recordVisibility: 'restricted',
+        status: 'done',
+        reconnectCount: 0,
+        errorCode: null,
+        errorMessage: null,
+      }],
+    })
+    vi.mocked(useResearchSourceChat).mockReturnValue(chat)
+    renderPanel()
+
+    const meta = screen.getByTestId('srcchat-turn-meta-a_restricted')
+    expect(meta).toHaveTextContent('research.execution.usageUnknown')
+    expect(meta.textContent).not.toMatch(/\b0 in\b/)
+    expect(meta.textContent).not.toMatch(/\b0 out\b/)
+  })
+
   it('409 活动冲突终态：展示本地化 conflictBusy 文案与重试', () => {
     const chat = makeChatResult({
       turns: [{

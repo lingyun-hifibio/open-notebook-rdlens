@@ -53,6 +53,8 @@ export const RESEARCH_ERROR_USER_COPY: Record<string, string> = {
   outcome_unknown: 'research.errors.outcomeUnknown',
   generation_in_progress: 'research.errors.generationInProgress',
   revision_changed: 'research.errors.revisionChanged',
+  // ── G5-B/C：权限/冻结/consent 漂移 ──
+  source_unavailable: 'research.errors.selectionSourceUnavailable',
 
   // ── Chat SSE / 客户端码 ──
   stream_lost: 'research.errors.streamLost',
