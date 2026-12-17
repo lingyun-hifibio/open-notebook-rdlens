@@ -145,7 +145,6 @@ harness 会把它作为真实请求发送到后端（不拦截、不本地拼装
 - 初始请求：不带 `Last-Event-ID`（除非 fixture 指定 headers）；
 - replay 请求：对 `[0, fixture.last_event_id ?? maxEventId, maxEventId]` 去重后逐个设置
   `Last-Event-ID` 再请求，游标 0 与 `maxEventId` 都覆盖；
-  `Last-Event-ID` 再请求，游标 0 与 `maxEventId` 都覆盖；
 - 每帧必须是允许类型（`answer`/`usage`/`done`），带非负整数 `event_id` 且序列内严格
   递增；必须恰好包含一个 `done` 帧且为最后一帧；所有非终态帧的 `event_id` 必须大于请求游标；终态 `done` 允许 `event_id <= cursor`
   （游标已到末尾时仅返回 done）；`answer.delta` 为空，`usage` 为受限零哨兵；禁止
@@ -187,13 +186,16 @@ token/draft_token/lookup_token/idempotency_key 等值均脱敏；安全头（如
   （任务列表 queued/running/cancelling）、稳定错误码透出（`data-error-code`）、
   写作恢复拒绝/阻断的错误展示。没有新增审计查看器、批量取消或重试 UI。
 - B1 的 `invalidate_consent` 漂移可能在 UI 同意闸门直接阻断（POST 未发出）；此时断言为
-  「零请求 + 稳定错误/同意提示、无 job/usage」。
+  「零请求 + 稳定错误/同意提示、无 job/usage」。`revoke_source` / `freeze_version`
+  的零发送同理：若 UI 在提交前阻断，则不产生新的 `/chat` 请求；若请求已到达后端，
+  则要求稳定受保护错误（403/409 等）、无新 job、无 usage 计入/新发送，审计不得出现
+  `external_completed`。B1 的审计白名单只允许对既有任务的 `external_failed`（`denied`）
+  记账；不把「提交前阻断」误报为已发送失败。
 - B2/B3 使用 legacy `/research?legacy=1` 的真实 coverage 后台任务路径（`all_selected`
   作用域、`POST /chat` 202 响应、Activity 任务历史 `job-<id>` / `coverage-job-details`）；
   运行环境必须开启 coverage 能力且已选 source 数 ≤ 50、未选 note。B2 的「第二上下文撤权」
   由外部 lifecycle 与后端契约驱动；本轮不运行，spec 仅走「运行中 UI 取消」分支，
   未覆盖第二上下文撤权路径。
-  「运行中 UI 取消」分支，未覆盖第二上下文撤权路径。
 - B3 的两种 outcome 由 `RD_E2E_G5D_B3_OUTCOME` 切换，单次运行只跑一种；运行环境需提供
   对应的可控失败上游并分别执行两种取值以覆盖 B3 两条语义。
 - B4 的 SSE 复放夹具需由 RDLens 侧提供受限会话/请求上下文；若真实后端的受限流
