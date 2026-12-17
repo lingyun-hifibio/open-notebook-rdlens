@@ -85,7 +85,7 @@ import type {
   ResearchWorkPurposeSource,
 } from '@/lib/research/types'
 import { classifyC05Error } from '@/lib/research/c05-error-actions'
-import { extractResearchErrorCode } from '@/lib/research/errors'
+import { extractResearchErrorCode, isG5StableErrorCode } from '@/lib/research/errors'
 import {
   parseGenerationIdFromMessageId,
   selectBoundAssistantRow,
@@ -2409,15 +2409,12 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
           // 收敛 failed，重试命中 failed 行恒 409 死锁，reconnecting
           // 永续锁死发送按钮）。按终态错误呈现，用户可稍后在旧轮完成
           // 后重发（每次 send 都是新幂等键）。
-          // G5-D：撤权/consent 漂移的稳定码优先保留（如 consent_scope_changed），
-          // 其余既有 409 仍归为 conflict_busy。
-          const stableCode =
-            typeof detailCode === 'string' &&
-            /^(consent_|source_|selection_source_|policy_denied$|session_context_changed$|session_store_unavailable$|outcome_unknown$)/.test(
-              detailCode,
-            )
-              ? detailCode
-              : 'conflict_busy'
+          // G5-D/B/C：撤权/consent 漂移/冻结版本稳定码优先保留；
+          // envelope 前提见 errors.ts：仅 detail 对象内的非空 code 是稳定码。
+          // c05-v1 走上方 classifyC05Error 对象分支；本分支只服务旧 v1 契约。
+          const stableCode = isG5StableErrorCode(detailCode)
+            ? detailCode
+            : 'conflict_busy'
           patchAssistant(turnId, {
             status: 'error',
             errorCode: stableCode,

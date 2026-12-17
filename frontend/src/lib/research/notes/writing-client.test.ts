@@ -44,6 +44,7 @@ vi.mock('@/lib/api/client', async (importOriginal) => {
 import {
   createWritingSession,
   getWritingCandidate,
+  isWritingErrorCode,
   getWritingContext,
   locateWritingResultMessage,
   normalizeWritingApiError,
@@ -57,6 +58,7 @@ import {
   writingOwnerUserId,
   writingResponseLanguage,
 } from './writing-client'
+import { writingApiErrorLabelKey } from './writing-ui-labels'
 import type { WritingSubmissionRequest } from './writing-types'
 
 const DOC = {
@@ -404,6 +406,28 @@ describe('错误归一化', () => {
       code: 'writing_input_unavailable',
       retryable: true,
     })
+  })
+
+  it('G5-C 权限/冻结/consent 漂移新码：axios 与 HTTP 两条路径均保留并映射文案', () => {
+    const cases = [
+      ['note_access_restricted', 403, 'research.errors.noteAccessRestricted'],
+      ['consent_scheme_upgrade_required', 403, 'research.errors.consentSchemeUpgradeRequired'],
+      ['revision_changed', 409, 'research.errors.revisionChanged'],
+      ['writing_segment_not_sent', 409, 'research.notes.writing.errors.writingSegmentNotSent'],
+    ] as const
+    for (const [code, status, labelKey] of cases) {
+      expect(
+        normalizeWritingApiError({
+          response: { status, data: { detail: { code, retryable: false } } },
+        }),
+      ).toMatchObject({ code, status, retryable: false })
+      expect(
+        normalizeWritingHttpFailure(status, { detail: { code, retryable: false } }),
+      ).toMatchObject({ code, status, retryable: false })
+      expect(isWritingErrorCode(code)).toBe(true)
+      expect(isWritingErrorCode('random_unrecognized')).toBe(false)
+      expect(writingApiErrorLabelKey(code)).toBe(labelKey)
+    }
   })
 })
 

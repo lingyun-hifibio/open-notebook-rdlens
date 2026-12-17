@@ -598,6 +598,62 @@ describe('useTargetConversation · F1/F12 selected/single 真实发送', () => {
   })
 })
 
+describe('useTargetConversation · IMP-7 sendError 与稳定码同源', () => {
+  type SendResult = { status: 'ok'; value: { turnId: string } }
+  const errorResult = (code: unknown) =>
+    ({ status: 'error', error: { code } }) as unknown as SendResult
+
+  it('失败码 → clearSendError → 新失败码：每一步都同步更新文案与 data-error-code', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    controllerFixture.send.mockResolvedValueOnce(errorResult('research_source_revoked'))
+    await act(async () => {
+      expect(await result.current.conversation.send('Question')).toBe(false)
+    })
+    expect(result.current.conversation.sendError).toBe(
+      'research.target.composer.sendFailed',
+    )
+    expect(result.current.conversation.sendErrorCode).toBe('research_source_revoked')
+
+    act(() => result.current.conversation.clearSendError())
+    expect(result.current.conversation.sendError).toBeNull()
+    expect(result.current.conversation.sendErrorCode).toBeNull()
+
+    controllerFixture.send.mockResolvedValueOnce(errorResult('research_source_frozen'))
+    await act(async () => {
+      expect(await result.current.conversation.send('Question')).toBe(false)
+    })
+    expect(result.current.conversation.sendError).toBe(
+      'research.target.composer.sendFailed',
+    )
+    expect(result.current.conversation.sendErrorCode).toBe('research_source_frozen')
+  })
+
+  it('有码失败后下一次本地阻断（无结果码）不会残留旧 data-error-code', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    controllerFixture.send.mockResolvedValueOnce(errorResult('research_source_revoked'))
+    await act(async () => {
+      expect(await result.current.conversation.send('Question')).toBe(false)
+    })
+    expect(result.current.conversation.sendErrorCode).toBe('research_source_revoked')
+
+    // 新发送的 editor 快照文本不一致 → 本次入口先清旧码，再由本地校验给出可见原因。
+    await act(async () => {
+      expect(await result.current.conversation.send('Other')).toBe(false)
+    })
+    expect(result.current.conversation.sendError).toBe(
+      'research.target.composer.draftNotSaved',
+    )
+    expect(result.current.conversation.sendErrorCode).toBeNull()
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('useTargetConversation · F3 无活动会话 / F5 无模型', () => {
   it('F3：runtime 可用但无活动会话 → send 阻断且原因可见，绝不走 legacy', async () => {
     const { result } = renderHook(useTargetHarness, { wrapper })

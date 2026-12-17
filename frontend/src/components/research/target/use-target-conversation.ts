@@ -246,6 +246,12 @@ export function useTargetConversation(options: {
   const [restored, setRestored] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
   const [sendErrorCode, setSendErrorCode] = useState<string | null>(null)
+  // 错误文案与稳定码必须同源更新：任何新的可见发送错误都会清掉上一次
+  // 结果留下 `data-error-code`，避免旧码配新错误文本（IMP-7）。
+  const showSendError = useCallback((message: string, code: string | null = null) => {
+    setSendError(message)
+    setSendErrorCode(code)
+  }, [])
   /**
    * #1106（W1 PR-B）：本次用途（UI-11）。null = 自动判断（请求省略
    * `work_purpose`，由服务端推断）；显式选择只作用于**下一请求**，发送成功
@@ -523,16 +529,16 @@ export function useTargetConversation(options: {
   const sendSession = useCallback(
     async (query: string, purpose: ResearchWorkPurpose | null): Promise<boolean> => {
       if (chatConversation === null || chatConversation === undefined) {
-        setSendError(t('research.target.composer.noActiveSession'))
+        showSendError(t('research.target.composer.noActiveSession'))
         return false
       }
       if (activeRef === null) {
-        setSendError(t('research.target.composer.noActiveSession'))
+        showSendError(t('research.target.composer.noActiveSession'))
         return false
       }
       const targetSessionId = activeRef.sessionId
       if (!targetSessionId) {
-        setSendError(t('research.target.composer.noActiveSession'))
+        showSendError(t('research.target.composer.noActiveSession'))
         return false
       }
       const snapshot = scopeApi.getSnapshot()
@@ -559,7 +565,7 @@ export function useTargetConversation(options: {
           // §9.3/I4：只有已保存/无需保存才允许发送（不以旧版本发出）。
           if (flushed !== 'saved' && flushed !== 'skipped') {
             editor.release(operationId)
-            setSendError(t('research.target.composer.draftNotSaved'))
+            showSendError(t('research.target.composer.draftNotSaved'))
             return false
           }
           const controller = editor.controller
@@ -567,7 +573,7 @@ export function useTargetConversation(options: {
           if (fresh === null || fresh.draftText !== query) {
             pendingSubmitTextRef.current = null
             editor.release(operationId)
-            setSendError(t('research.target.composer.draftNotSaved'))
+            showSendError(t('research.target.composer.draftNotSaved'))
             return false
           }
           const freshScope: ResearchScopeSnapshot =
@@ -595,7 +601,7 @@ export function useTargetConversation(options: {
             pendingSubmitTextRef.current = null
             editor.release(operationId)
             // F1 可见反馈：范围在派发瞬间被改变（含 editor 保存竞态）。
-            setSendError(t('research.target.composer.scopeChanged'))
+            showSendError(t('research.target.composer.scopeChanged'))
             return false
           }
           pendingSubmitTextRef.current = query
@@ -612,7 +618,7 @@ export function useTargetConversation(options: {
           } catch {
             pendingSubmitTextRef.current = null
             editor.release(operationId)
-            setSendError(t('research.target.composer.sendFailed'))
+            showSendError(t('research.target.composer.sendFailed'))
             return false
           }
           pendingClearControllersRef.current.set(operationId, chatConversation)
@@ -641,12 +647,12 @@ export function useTargetConversation(options: {
             pendingClearControllersRef.current.delete(operationId)
             editor.release(operationId)
             const blockedCode = result.error?.code ?? null
-            setSendErrorCode(
+            showSendError(
+              t('research.target.composer.sendFailed'),
               typeof blockedCode === 'string' && blockedCode.length > 0
                 ? blockedCode
                 : null,
             )
-            setSendError(t('research.target.composer.sendFailed'))
             return false
           }
           setSendErrorCode(null)
@@ -659,12 +665,14 @@ export function useTargetConversation(options: {
       )
       if (sent !== true) {
         // consent 取消/身份失效：runGuarded 未派发（零副作用），原因可见。
+        // 若内层分支已写入具体错误及其稳定码，保留它；否则给兜底文案
+        // （码已由本次发送入口清空，不会沿用上次的 data-error-code）。
         setSendError((current) => current ?? t('research.target.composer.sendFailed'))
         return false
       }
       return true
     },
-    [activeRef, chatConversation, editor, projectId, purposeInferenceAvailable, runGuarded, runtimeSnapshot.viewerUserId, scopeApi, selectionFromSnapshot, t],
+    [activeRef, chatConversation, editor, projectId, purposeInferenceAvailable, runGuarded, runtimeSnapshot.viewerUserId, scopeApi, selectionFromSnapshot, showSendError, t],
   )
 
   /** legacy 发送：仅 runtime 完全不可用时的诚实回退（非嵌入/孤立渲染）。 */
@@ -688,7 +696,7 @@ export function useTargetConversation(options: {
       }
       return true
     },
-    [c05, runGuarded, scopeApi, selectionFromSnapshot, sendTurn, t],
+    [c05, runGuarded, scopeApi, selectionFromSnapshot, sendTurn, showSendError, t],
   )
 
   const clearSendError = useCallback(() => {
@@ -701,22 +709,23 @@ export function useTargetConversation(options: {
       const query = text
       if (query.trim().length === 0) return false
       setSendError(null)
+      setSendErrorCode(null)
       if (noActiveSession) {
-        setSendError(t('research.target.composer.noActiveSession'))
+        showSendError(t('research.target.composer.noActiveSession'))
         return false
       }
       if (!canExecute) {
-        setSendError(blockedHint.length > 0 ? blockedHint : t('research.target.composer.modelUnavailable'))
+        showSendError(blockedHint.length > 0 ? blockedHint : t('research.target.composer.modelUnavailable'))
         return false
       }
       if (!confirmedModelId) {
-        setSendError(t('research.target.composer.modelUnavailable'))
+        showSendError(t('research.target.composer.modelUnavailable'))
         return false
       }
       // 空 selected 的放行与本次**实际派发**的 purpose 同源判定（而非上一次
       // 渲染的 state），保证「改为探索讨论并重发」在状态提交前也能正确放行。
       if (isScopeBlockedFor(purpose)) {
-        setSendError(t('research.target.composer.scopeBlocked'))
+        showSendError(t('research.target.composer.scopeBlocked'))
         return false
       }
       if (sessionRuntime === null) return sendLegacy(query)
@@ -731,6 +740,7 @@ export function useTargetConversation(options: {
       sendLegacy,
       sendSession,
       sessionRuntime,
+      showSendError,
       t,
     ],
   )

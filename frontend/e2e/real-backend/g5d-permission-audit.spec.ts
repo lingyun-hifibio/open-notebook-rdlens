@@ -1,7 +1,4 @@
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-
+import { randomUUID } from "node:crypto";
 import {
   expect,
   test,
@@ -11,7 +8,7 @@ import {
   type Page,
   type Response,
   type TestInfo,
-} from '@playwright/test'
+} from "@playwright/test";
 
 import {
   G5dLifecycle,
@@ -36,12 +33,12 @@ import {
   scanUsageNumbers,
   selectModelAndConsent,
   selectSourceScope,
-  writeSummary,
+  writeG5dEvidenceJson,
   type AuditEvent,
   type HostSession,
   type HttpRecord,
   type UsageScan,
-} from './g5d-harness'
+} from "./g5d-harness";
 
 /**
  * G5-D B1–B5 真实浏览器 E2E：
@@ -58,143 +55,250 @@ import {
  * B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送
  */
 
-const env = loadG5dEnv()
+const env = loadG5dEnv();
 test.skip(
   !env.enabled,
-  'G5-D 真实浏览器 E2E 未启用（合并 + owner 口径 + preflight 后设置 RD_E2E_G5D_ENABLED=1 并准备真实 fixture）',
-)
+  "G5-D 真实浏览器 E2E 未启用（合并 + owner 口径 + preflight 后设置 RD_E2E_G5D_ENABLED=1 并准备真实 fixture）",
+);
 
 const SESSION_HEADERS = {
-  'X-Research-Session-Contract': 'research-session-v1',
-  'X-Research-Context-Execution': 'context-execution-v1',
-}
-const CONTEXT_HEADERS = { 'X-Research-Context-Execution': 'context-execution-v1' }
-const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'cancelled', 'expired'])
-const FORBIDDEN_RESTRICTED_KEYS = new Set([
-  'citations',
-  'thinking',
-  'context_report',
-  'context_assembly',
-  'verification',
-  'degradations',
-])
+  "X-Research-Session-Contract": "research-session-v1",
+  "X-Research-Context-Execution": "context-execution-v1",
+};
+const CONTEXT_HEADERS = {
+  "X-Research-Context-Execution": "context-execution-v1",
+};
+const TERMINAL_JOB_STATUSES = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "expired",
+]);
+const TERMINAL_AUDIT_JOB_STATUSES = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "outcome_unknown",
+]);
+const STABLE_ERROR_CODE_RE = /^[a-z][a-z0-9_]{2,}$/;
+const FORBIDDEN_RESTRICTED_KEYS = new Set(["context_assembly"]);
+/** RDLens `_restricted_context_report` 投影白名单（10 键，estimator_version=null）。 */
+const RESTRICTED_REPORT_KEYS = new Set([
+  "version",
+  "status",
+  "measurement_scope",
+  "history",
+  "evidence",
+  "input_budget",
+  "serialized_input_tokens",
+  "estimator_version",
+  "reason_codes",
+  "required_context_missing",
+]);
+/** `_restricted_usage` 零哨兵只允许这 3 个键，且逐项为整数 0。 */
+const RESTRICTED_USAGE_KEYS = new Set([
+  "input_tokens",
+  "output_tokens",
+  "thinking_tokens",
+]);
+/** B4 受限消息零哨兵字段（与 detail/lookup usage 同投影）。 */
+const RESTRICTED_COVERAGE_KEYS = new Set([
+  "selected_full",
+  "relevant_extra",
+  "trimmed",
+  "missing",
+  "token_estimate",
+  "input_budget",
+]);
+/** `_verification_projection` 仅保留 3 键。 */
+const RESTRICTED_VERIFICATION_KEYS = new Set([
+  "schema_version",
+  "status",
+  "executor",
+]);
+/** G5-B/C 稳定错误码允许集（按漂移模式，避免任意内部错误被误判通过）。 */
+const G5_SOURCE_ACCESS_CODES = [
+  "source_access_restricted",
+  "source_unavailable",
+  "selection_source_restricted",
+  "scope_selected_source_unavailable",
+  "content_restricted",
+  "scope_denied",
+  "forbidden",
+  "note_access_restricted",
+  "writing_access_revoked",
+] as const;
+const G5_VERSION_CODES = [
+  "selection_version_unavailable",
+  "scope_selected_version_unavailable",
+  "mind_map_version_unavailable",
+  "source_access_restricted",
+  "source_unavailable",
+  "content_restricted",
+] as const;
+const G5_CONSENT_CODES = [
+  "consent_required",
+  "consent_revoked",
+  "consent_scope_changed",
+  "consent_expired",
+  "consent_scheme_upgrade_required",
+  "policy_denied",
+  "data_egress_disabled",
+  "egress_category_not_authorized",
+  "task_scope_not_authorized",
+  "model_disabled",
+] as const;
+const G5_DRIFT_CODES_BY_MODE: Record<string, readonly string[]> = {
+  revoke_source: G5_SOURCE_ACCESS_CODES,
+  freeze_version: G5_VERSION_CODES,
+  invalidate_consent: G5_CONSENT_CODES,
+};
+const G5_WRITING_RESUME_DRIFT_CODES = [
+  ...G5_SOURCE_ACCESS_CODES,
+  ...G5_VERSION_CODES,
+  ...G5_CONSENT_CODES,
+] as const;
 
-type Recorder = G5dRecorder
+type Recorder = G5dRecorder;
 
 interface Ctx {
-  readonly recorder: Recorder
-  readonly lifecycle: G5dLifecycle
-  readonly host: HostSession
+  readonly recorder: Recorder;
+  readonly lifecycle: G5dLifecycle;
+  readonly host: HostSession;
+  readonly request: APIRequestContext;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function trimmedString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+  return typeof value === "string" && value.trim().length > 0
+    ? value.trim()
+    : null;
 }
 
 function sleep(page: Page, ms: number): Promise<void> {
-  return page.waitForTimeout(ms)
+  return page.waitForTimeout(ms);
 }
 
 function extractArray(payload: unknown): unknown[] {
-  if (Array.isArray(payload)) return payload
-  if (!isRecord(payload)) return []
-  for (const key of ['jobs', 'items', 'results', 'data', 'sessions', 'messages', 'events']) {
-    if (Array.isArray(payload[key])) return payload[key] as unknown[]
+  if (Array.isArray(payload)) return payload;
+  if (!isRecord(payload)) return [];
+  for (const key of [
+    "jobs",
+    "items",
+    "results",
+    "data",
+    "sessions",
+    "messages",
+    "events",
+  ]) {
+    if (Array.isArray(payload[key])) return payload[key] as unknown[];
   }
-  if (isRecord(payload.page)) return extractArray(payload.page)
-  return []
+  if (isRecord(payload.page)) return extractArray(payload.page);
+  return [];
 }
 
 function jobIdOf(job: unknown): string | null {
-  if (!isRecord(job)) return null
-  const direct = trimmedString(job.job_id) ?? trimmedString(job.id) ?? trimmedString(job.jobId)
-  if (direct !== null) return direct
-  if (isRecord(job.job)) return jobIdOf(job.job)
-  return null
+  if (!isRecord(job)) return null;
+  const direct =
+    trimmedString(job.job_id) ??
+    trimmedString(job.id) ??
+    trimmedString(job.jobId);
+  if (direct !== null) return direct;
+  if (isRecord(job.job)) return jobIdOf(job.job);
+  return null;
 }
 
 function jobIdentity(job: unknown): string {
-  return jobIdOf(job) ?? JSON.stringify(job)
+  return jobIdOf(job) ?? JSON.stringify(job);
 }
 
 function unwrapJob(payload: unknown): Record<string, unknown> | null {
-  if (!isRecord(payload)) return null
-  if (isRecord(payload.job)) return payload.job
-  return payload
+  if (!isRecord(payload)) return null;
+  if (isRecord(payload.job)) return payload.job;
+  return payload;
 }
 
-function deepFindStrings(payload: unknown, keys: Set<string>, out: string[] = []): string[] {
+function deepFindStrings(
+  payload: unknown,
+  keys: Set<string>,
+  out: string[] = [],
+): string[] {
   if (Array.isArray(payload)) {
-    for (const item of payload) deepFindStrings(item, keys, out)
-    return out
+    for (const item of payload) deepFindStrings(item, keys, out);
+    return out;
   }
-  if (!isRecord(payload)) return out
+  if (!isRecord(payload)) return out;
   for (const [key, value] of Object.entries(payload)) {
-    if (keys.has(key) && typeof value === 'string' && value.length > 0) out.push(value)
-    else deepFindStrings(value, keys, out)
+    if (keys.has(key) && typeof value === "string" && value.length > 0)
+      out.push(value);
+    else deepFindStrings(value, keys, out);
   }
-  return out
+  return out;
 }
 
 function deepFindFirst(payload: unknown, keys: Set<string>): string | null {
-  return deepFindStrings(payload, keys)[0] ?? null
+  return deepFindStrings(payload, keys)[0] ?? null;
 }
 
 function collectKeyPaths(
   payload: unknown,
   predicate: (key: string) => boolean,
-  path = '$',
+  path = "$",
   out: string[] = [],
 ): string[] {
   if (Array.isArray(payload)) {
-    payload.forEach((item, index) => collectKeyPaths(item, predicate, `${path}[${index}]`, out))
-    return out
+    payload.forEach((item, index) =>
+      collectKeyPaths(item, predicate, `${path}[${index}]`, out),
+    );
+    return out;
   }
-  if (!isRecord(payload)) return out
+  if (!isRecord(payload)) return out;
   for (const [key, value] of Object.entries(payload)) {
-    const innerPath = `${path}.${key}`
-    if (predicate(key)) out.push(innerPath)
-    collectKeyPaths(value, predicate, innerPath, out)
+    const innerPath = `${path}.${key}`;
+    if (predicate(key)) out.push(innerPath);
+    collectKeyPaths(value, predicate, innerPath, out);
   }
-  return out
+  return out;
 }
 
 function eventKey(event: AuditEvent): string {
-  if (event.id !== undefined && event.id !== null) return `id:${String(event.id)}`
+  if (event.id !== undefined && event.id !== null)
+    return `id:${String(event.id)}`;
   return [
-    'composite',
-    String(event.event_type ?? ''),
-    String(event.status ?? ''),
-    String(event.job_id ?? ''),
-    String(event.request_id ?? ''),
-    String(event.created_at ?? ''),
-  ].join('|')
+    "composite",
+    String(event.event_type ?? ""),
+    String(event.status ?? ""),
+    String(event.job_id ?? ""),
+    String(event.request_id ?? ""),
+    String(event.created_at ?? ""),
+  ].join("|");
 }
 
 function newEvents(before: AuditEvent[], after: AuditEvent[]): AuditEvent[] {
-  const known = new Set(before.map(eventKey))
-  return after.filter((event) => !known.has(eventKey(event)))
+  const known = new Set(before.map(eventKey));
+  return after.filter((event) => !known.has(eventKey(event)));
 }
 
 function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function responseIsJson(response: Response): boolean {
-  return (response.headers()['content-type'] ?? '').toLowerCase().includes('json')
+  return (response.headers()["content-type"] ?? "")
+    .toLowerCase()
+    .includes("json");
 }
 
 async function responseJson(response: Response | null): Promise<unknown> {
-  if (response === null || !responseIsJson(response)) return null
-  return response.json().catch(() => null)
+  if (response === null || !responseIsJson(response)) return null;
+  return response.json().catch(() => null);
 }
 
 function responseErrorCodeFromJson(body: unknown): string | null {
-  return extractErrorCode(body)
+  return extractErrorCode(body);
 }
 
 function briefResponse(response: Response, recorder: Recorder): string {
@@ -202,11 +306,11 @@ function briefResponse(response: Response, recorder: Recorder): string {
     .reverse()
     .find(
       (record) =>
-        record.phase === 'response' &&
+        record.phase === "response" &&
         record.method === response.request().method() &&
         record.path === new URL(response.url()).pathname,
-    )
-  return `HTTP ${response.status()} ${entry?.responseBody === undefined ? '' : JSON.stringify(entry.responseBody).slice(0, 600)}`
+    );
+  return `HTTP ${response.status()} ${entry?.responseBody === undefined ? "" : JSON.stringify(entry.responseBody).slice(0, 600)}`;
 }
 
 async function withG5d(
@@ -216,63 +320,436 @@ async function withG5d(
   slug: string,
   fn: (ctx: Ctx) => Promise<void>,
 ): Promise<void> {
-  const recorder = new G5dRecorder(env, page)
-  const lifecycle = new G5dLifecycle(env, recorder, request)
-  let snapshot: unknown = null
-  let snapshotTaken = false
-  let bodyError: unknown = null
+  const recorder = new G5dRecorder(env, page);
+  const lifecycle = new G5dLifecycle(env, recorder, request);
+  let snapshot: unknown = null;
+  let snapshotTaken = false;
+  let bodyError: unknown = null;
   try {
-    const host = await openG5dHost(page, request, env, recorder)
-    snapshot = await lifecycle.snapshot()
-    snapshotTaken = true
-    await fn({ recorder, lifecycle, host })
-  } catch (error) {
-    bodyError = error
-  }
-  if (snapshotTaken) {
+    // 快照必须在宿主 bootstrap / 任何权限或会话变更之前捕获。
+    snapshot = await lifecycle.snapshot();
+    snapshotTaken = true;
     try {
-      await lifecycle.restore(snapshot)
-      recorder.mark('lifecycle-restored')
+      const host = await openG5dHost(page, request, env, recorder);
+      await fn({ recorder, lifecycle, host, request });
+    } finally {
+      if (snapshotTaken) {
+        try {
+          await lifecycle.restore(snapshot);
+          recorder.mark("lifecycle-restored");
+        } catch (error) {
+          recorder.mark("lifecycle-restore-failed", { error: String(error) });
+          bodyError =
+            bodyError === null
+              ? error
+              : new Error(
+                  `${String(bodyError)}; lifecycle restore failed: ${String(error)}`,
+                );
+        }
+      }
+    }
+  } catch (error) {
+    if (bodyError === null) bodyError = error;
+  }
+  if (bodyError !== null) {
+    // 失败路径同样落盘截图/DOM，避免只有 HTTP/console 而无可见错误证据。
+    try {
+      await captureDomEvidence(
+        page,
+        recorder,
+        testInfo,
+        slug,
+        page.frameLocator("#research-frame"),
+      );
     } catch (error) {
-      recorder.mark('lifecycle-restore-failed', { error: String(error) })
-      if (bodyError === null) bodyError = error
+      recorder.mark("failure-dom-capture-failed", { error: String(error) });
     }
   }
   try {
-    await recorder.flush(testInfo, slug)
+    await recorder.flush(
+      testInfo,
+      slug,
+      bodyError === null
+        ? { status: "passed" }
+        : { status: "failed", error: bodyError },
+    );
   } catch (error) {
-    if (bodyError === null) bodyError = error
+    if (bodyError === null) bodyError = error;
   }
-  if (bodyError !== null) throw bodyError
+  if (bodyError !== null) throw bodyError;
 }
 
 async function getJobs(ctx: Ctx, token: string): Promise<unknown[]> {
-  const result = await apiCall(ctx.recorder, ctxTokenRequest(), token, '/jobs?limit=100')
-  expectApiStatus(result, 200, 'GET /jobs')
-  return extractArray(result.json)
+  const result = await apiCall(
+    ctx.recorder,
+    ctx.request,
+    token,
+    "/jobs?limit=100",
+  );
+  expectApiStatus(result, 200, "GET /jobs");
+  return extractArray(result.json);
 }
 
 // ctx does not carry the APIRequestContext; apiCall needs it. The recorder has no
 // reference to it either, so a tiny module-scoped carrier is populated by withG5d.
 // (Avoids threading request through every B-step helper.)
-let activeRequest: APIRequestContext | null = null
-function ctxTokenRequest(): APIRequestContext {
-  if (activeRequest === null) throw new Error('G5-D harness: APIRequestContext 未绑定')
-  return activeRequest
-}
-
 async function fetchJob(
   ctx: Ctx,
   token: string,
   jobId: string,
 ): Promise<{ status: number; job: Record<string, unknown>; raw: unknown }> {
-  const result = await apiCall(ctx.recorder, ctxTokenRequest(), token, `/jobs/${encodeURIComponent(jobId)}`, {
-    extraHeaders: CONTEXT_HEADERS,
-  })
-  expectApiStatus(result, 200, `GET /jobs/${jobId}`)
-  const job = unwrapJob(result.json)
-  expect(job, `GET /jobs/${jobId} 响应不是对象`).not.toBeNull()
-  return { status: result.status, job: job as Record<string, unknown>, raw: result.json }
+  const result = await apiCall(
+    ctx.recorder,
+    ctx.request,
+    token,
+    `/jobs/${encodeURIComponent(jobId)}`,
+    {
+      extraHeaders: CONTEXT_HEADERS,
+    },
+  );
+  expectApiStatus(result, 200, `GET /jobs/${jobId}`);
+  const job = unwrapJob(result.json);
+  expect(job, `GET /jobs/${jobId} 响应不是对象`).not.toBeNull();
+  return {
+    status: result.status,
+    job: job as Record<string, unknown>,
+    raw: result.json,
+  };
+}
+
+function walkRecords(
+  value: unknown,
+  visit: (record: Record<string, unknown>) => void,
+): void {
+  if (Array.isArray(value)) {
+    for (const item of value) walkRecords(item, visit);
+    return;
+  }
+  if (!isRecord(value)) return;
+  visit(value);
+  for (const child of Object.values(value)) walkRecords(child, visit);
+}
+
+function collectValuesByKey(
+  payload: unknown,
+  target: string,
+  out: unknown[] = [],
+): unknown[] {
+  walkRecords(payload, (record) => {
+    if (target in record) out.push(record[target]);
+  });
+  return out;
+}
+
+function collectNonNullKeyPaths(
+  payload: unknown,
+  predicate: (key: string, value: unknown) => boolean,
+  path = "$",
+  out: string[] = [],
+): string[] {
+  if (Array.isArray(payload)) {
+    payload.forEach((item, index) =>
+      collectNonNullKeyPaths(item, predicate, `${path}[${index}]`, out),
+    );
+    return out;
+  }
+  if (!isRecord(payload)) return out;
+  for (const [key, value] of Object.entries(payload)) {
+    const innerPath = `${path}.${key}`;
+    if (predicate(key, value)) out.push(innerPath);
+    collectNonNullKeyPaths(value, predicate, innerPath, out);
+  }
+  return out;
+}
+
+function assertRestrictedUsage(usage: unknown, label: string): void {
+  expect(isRecord(usage), `${label}: restricted usage 必须为对象`).toBe(true);
+  if (!isRecord(usage)) return;
+  for (const [key, value] of Object.entries(usage)) {
+    expect(
+      RESTRICTED_USAGE_KEYS.has(key),
+      `${label}: restricted usage 泄露键 ${key}`,
+    ).toBe(true);
+    expect(
+      Number.isInteger(value) && value === 0,
+      `${label}: ${key} 必须为整数零哨兵`,
+    ).toBe(true);
+  }
+}
+
+function assertRestrictedCoverage(coverage: unknown, label: string): void {
+  expect(
+    isRecord(coverage),
+    `${label}: restricted context_coverage 必须为对象`,
+  ).toBe(true);
+  if (!isRecord(coverage)) return;
+  for (const [key, value] of Object.entries(coverage)) {
+    expect(
+      RESTRICTED_COVERAGE_KEYS.has(key),
+      `${label}: context_coverage 非白名单键 ${key}`,
+    ).toBe(true);
+    expect(
+      Number.isInteger(value) && (value as number) >= 0,
+      `${label}: context_coverage.${key} 必须为非负整数`,
+    ).toBe(true);
+  }
+}
+
+function assertRestrictedContextReport(report: unknown, label: string): void {
+  if (report === null || report === undefined) return;
+  expect(
+    isRecord(report),
+    `${label}: restricted context_report 必须为对象或 null`,
+  ).toBe(true);
+  if (!isRecord(report)) return;
+  expect(
+    Object.keys(report).sort(),
+    `${label}: restricted context_report 必须为完整 10 键白名单`,
+  ).toEqual([...RESTRICTED_REPORT_KEYS].sort());
+  expect(
+    report.estimator_version,
+    `${label}: 受限 context_report.estimator_version`,
+  ).toBeNull();
+  if ("reason_codes" in report) {
+    expect(
+      Array.isArray(report.reason_codes),
+      `${label}: reason_codes 必须为数组`,
+    ).toBe(true);
+    if (Array.isArray(report.reason_codes)) {
+      for (const code of report.reason_codes) {
+        expect(
+          typeof code === "string" && STABLE_ERROR_CODE_RE.test(code),
+          `${label}: reason_codes 非稳定码 ${String(code)}`,
+        ).toBe(true);
+      }
+    }
+  }
+}
+
+function assertRestrictedVerification(
+  verification: unknown,
+  label: string,
+): void {
+  if (verification === null || verification === undefined) return;
+  expect(
+    isRecord(verification),
+    `${label}: restricted verification 必须为对象或 null`,
+  ).toBe(true);
+  if (!isRecord(verification)) return;
+  for (const key of Object.keys(verification)) {
+    expect(
+      RESTRICTED_VERIFICATION_KEYS.has(key),
+      `${label}: restricted verification 泄露键 ${key}`,
+    ).toBe(true);
+  }
+}
+
+function assertRestrictedCitations(citations: unknown, label: string): void {
+  expect(Array.isArray(citations), `${label}: citations 必须为数组`).toBe(true);
+  if (!Array.isArray(citations)) return;
+  for (const [index, citation] of citations.entries()) {
+    if (!isRecord(citation)) {
+      expect(isRecord(citation), `${label}: citations[${index}] 非对象`).toBe(
+        true,
+      );
+      continue;
+    }
+    // 受限绑定会话允许逐条掩码项；任何可读原文必须清空且 available=false。
+    expect(
+      citation.available,
+      `${label}: citations[${index}] 必须 available=false`,
+    ).toBe(false);
+    if ("original_text" in citation) {
+      expect(
+        citation.original_text,
+        `${label}: citations[${index}].original_text 未清空`,
+      ).toBe("");
+    }
+    if (isRecord(citation.snapshot)) {
+      expect(
+        citation.snapshot.available,
+        `${label}: citations[${index}].snapshot.available`,
+      ).toBe(false);
+      if ("original_text" in citation.snapshot) {
+        expect(
+          citation.snapshot.original_text,
+          `${label}: citations[${index}].snapshot.original_text 未清空`,
+        ).toBe("");
+      }
+    }
+  }
+}
+
+function assertRestrictedExecution(payload: unknown, label: string): void {
+  for (const [index, value] of collectValuesByKey(
+    payload,
+    "context_execution",
+  ).entries()) {
+    if (!isRecord(value)) continue;
+    for (const section of ["current", "task"] as const) {
+      const part = value[section];
+      if (isRecord(part) && "usage" in part) {
+        expect(
+          part.usage,
+          `${label}: context_execution[${index}].${section}.usage 必须 stripped 为 null`,
+        ).toBeNull();
+      }
+    }
+    if ("usage" in value) {
+      expect(
+        value.usage,
+        `${label}: context_execution[${index}].usage 必须为 null`,
+      ).toBeNull();
+    }
+  }
+}
+
+/** B4 受限 detail/lookup/SSE 载荷联合白名单与零哨兵校验（RDLens detail.py 契约）。 */
+function assertRestrictedPayload(payload: unknown, label: string): void {
+  const scan = scanUsageNumbers(payload);
+  expect(
+    scan.positive,
+    `${label}: 受限载荷泄露正数 usage ${JSON.stringify(scan.positive)}`,
+  ).toEqual([]);
+  expect(
+    collectKeyPaths(payload, (key) => FORBIDDEN_RESTRICTED_KEYS.has(key)),
+    `${label}: 受限载荷泄露 context_assembly`,
+  ).toEqual([]);
+  expect(
+    collectNonNullKeyPaths(
+      payload,
+      (key, value) => key === "thinking" && value !== null,
+    ),
+    `${label}: 受限载荷 thinking 必须为 null/缺失`,
+  ).toEqual([]);
+  assertRestrictedExecution(payload, label);
+  for (const [index, report] of collectValuesByKey(
+    payload,
+    "context_report",
+  ).entries()) {
+    assertRestrictedContextReport(report, `${label}.context_report[${index}]`);
+  }
+  for (const [index, verification] of collectValuesByKey(
+    payload,
+    "verification",
+  ).entries()) {
+    assertRestrictedVerification(
+      verification,
+      `${label}.verification[${index}]`,
+    );
+  }
+  for (const [index, coverage] of collectValuesByKey(
+    payload,
+    "context_coverage",
+  ).entries()) {
+    if (coverage !== null)
+      assertRestrictedCoverage(coverage, `${label}.context_coverage[${index}]`);
+  }
+  let restrictedRows = 0;
+  walkRecords(payload, (record) => {
+    if (record.record_visibility !== "restricted") return;
+    if (record.role === "assistant") {
+      restrictedRows += 1;
+      if ("content" in record) {
+        expect(
+          record.content === null || record.available === false,
+          `${label}: 受限 assistant content 必须为 null 或掩码占位`,
+        ).toBe(true);
+      }
+      if ("source_ref" in record) {
+        expect(
+          record.source_ref,
+          `${label}: 受限 assistant source_ref 必须为 null`,
+        ).toBeNull();
+      }
+      if ("citations" in record) {
+        assertRestrictedCitations(
+          record.citations,
+          `${label}.message[${restrictedRows}]`,
+        );
+      }
+      if ("usage" in record && record.usage !== null) {
+        assertRestrictedUsage(
+          record.usage,
+          `${label}.message[${restrictedRows}]`,
+        );
+      }
+    }
+  });
+}
+
+/**
+ * B4 受限 SSE 白名单/usage/帧序校验：
+ * - 仅 answer/usage/done；
+ * - 受限 payload 投影白名单（不敏感字段）；
+ * - event_id 单调递增；重放时非终态帧必须晚于 Last-Event-ID，done 允许 <= cursor。
+ */
+function assertRestrictedSseFrames(
+  frames: Record<string, unknown>[],
+  label: string,
+  options: { cursor?: number } = {},
+): { eventIds: number[]; maxEventId: number } {
+  expect(frames.length, `${label}: 受限 SSE 应包含事件帧`).toBeGreaterThan(0);
+  let previousId = 0;
+  const eventIds: number[] = [];
+  for (const [index, frame] of frames.entries()) {
+    const frameLabel = `${label}[${index}]`;
+    expect(
+      ["answer", "usage", "done"],
+      `${frameLabel}: 受限 SSE 只允许 answer/usage/done：${JSON.stringify(frame)}`,
+    ).toContain(String(frame.type));
+    assertRestrictedPayload(frame, frameLabel);
+    const eventId = Number(frame.event_id);
+    expect(
+      Number.isInteger(eventId) && eventId >= 0,
+      `${frameLabel}: 受限 SSE event_id 必须为非负整数，实际 ${String(frame.event_id)}`,
+    ).toBe(true);
+    expect(
+      eventId,
+      `${frameLabel}: 受限 SSE event_id 必须单调递增（前序 ${previousId}，当前 ${eventId}）`,
+    ).toBeGreaterThan(previousId);
+    previousId = eventId;
+    eventIds.push(eventId);
+    if (options.cursor !== undefined && String(frame.type) !== "done") {
+      expect(
+        eventId,
+        `${frameLabel}: 重放不得重复返回 cursor=${options.cursor} 及之前的非终态帧`,
+      ).toBeGreaterThan(options.cursor);
+    }
+    if (String(frame.type) === "answer") {
+      expect(
+        String(frame.delta ?? ""),
+        `${frameLabel}: 受限 answer.delta 必须为空`,
+      ).toBe("");
+    }
+    if (String(frame.type) === "usage") {
+      expect(
+        isRecord(frame.usage),
+        `${frameLabel}: restricted usage 帧必须带 usage 对象`,
+      ).toBe(true);
+      if (isRecord(frame.usage)) {
+        assertRestrictedUsage(frame.usage, frameLabel);
+        expect(
+          frame.usage.input_tokens,
+          `${frameLabel}: restricted usage.input_tokens=0`,
+        ).toBe(0);
+        expect(
+          frame.usage.output_tokens,
+          `${frameLabel}: restricted usage.output_tokens=0`,
+        ).toBe(0);
+      }
+    }
+  }
+  if (
+    options.cursor !== undefined &&
+    options.cursor >= Math.max(...eventIds, 0)
+  ) {
+    expect(
+      frames.every((frame) => String(frame.type) === "done"),
+      `${label}: cursor 已到终态时 restricted SSE 重放应只返回 done`,
+    ).toBe(true);
+  }
+  return { eventIds, maxEventId: Math.max(...eventIds, 0) };
 }
 
 async function fetchSessionDetail(
@@ -280,20 +757,43 @@ async function fetchSessionDetail(
   token: string,
   sessionId: string,
   label: string,
+  options: { restricted?: boolean; forbidPositiveUsage?: boolean } = {},
 ): Promise<{ json: unknown; usage: UsageScan; keyPaths: string[] }> {
   const result = await apiCall(
     ctx.recorder,
-    ctxTokenRequest(),
+    ctx.request,
     token,
     `/chat/sessions/${encodeURIComponent(sessionId)}`,
     { extraHeaders: SESSION_HEADERS },
-  )
-  expectApiStatus(result, 200, `${label}: GET /chat/sessions/${sessionId}`)
-  const usage = scanUsageNumbers(result.json)
-  const keyPaths = collectKeyPaths(result.json, (key) => key === 'context_assembly')
-  expect(usage.positive, `${label}: 会话详情泄露正数 usage ${JSON.stringify(usage.positive)}`).toEqual([])
-  expect(keyPaths, `${label}: 会话详情泄露 context_assembly`).toEqual([])
-  return { json: result.json, usage, keyPaths }
+  );
+  expectApiStatus(result, 200, `${label}: GET /chat/sessions/${sessionId}`);
+  const usage = scanUsageNumbers(result.json);
+  const keyPaths = collectKeyPaths(
+    result.json,
+    (key) => key === "context_assembly",
+  );
+  if (options.restricted === true) {
+    assertRestrictedPayload(result.json, `${label} detail`);
+    expect(
+      usage.positive,
+      `${label}: 受限详情泄露正数 usage ${JSON.stringify(usage.positive)}`,
+    ).toEqual([]);
+    expect(keyPaths, `${label}: 受限详情泄露 context_assembly`).toEqual([]);
+  } else {
+    for (const entry of usage.values) {
+      expect(
+        Number.isInteger(entry.value) && entry.value >= 0,
+        `${label}: 会话详情 usage 数值必须为非负整数，实际 ${String(entry.value)} @ ${entry.path}`,
+      ).toBe(true);
+    }
+    if (options.forbidPositiveUsage === true) {
+      expect(
+        usage.positive,
+        `${label}: 会话详情不应产生正数 usage ${JSON.stringify(usage.positive)}`,
+      ).toEqual([]);
+    }
+  }
+  return { json: result.json, usage, keyPaths };
 }
 
 async function waitForFunction<T>(
@@ -303,20 +803,20 @@ async function waitForFunction<T>(
   intervalMs: number,
   label: string,
 ): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  let lastError: unknown = null
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown = null;
   while (Date.now() < deadline) {
     try {
-      const value = await probe()
-      if (value !== null) return value
+      const value = await probe();
+      if (value !== null) return value;
     } catch (error) {
-      lastError = error
+      lastError = error;
     }
-    await sleep(page, intervalMs)
+    await sleep(page, intervalMs);
   }
   throw new Error(
-    `G5-D 等待超时（${timeoutMs}ms）：${label}${lastError === null ? '' : `；最后错误：${String(lastError)}`}`,
-  )
+    `G5-D 等待超时（${timeoutMs}ms）：${label}${lastError === null ? "" : `；最后错误：${String(lastError)}`}`,
+  );
 }
 
 async function waitForNewJob(
@@ -328,29 +828,31 @@ async function waitForNewJob(
   timeoutMs = 30_000,
 ): Promise<{ jobId: string; job: Record<string, unknown> }> {
   if (preferredJobId !== null) {
-    const explicit = await fetchJob(ctx, token, preferredJobId).catch(() => null)
+    const explicit = await fetchJob(ctx, token, preferredJobId).catch(
+      () => null,
+    );
     if (explicit !== null && jobIdOf(explicit.job) !== null) {
-      return { jobId: preferredJobId, job: explicit.job }
+      return { jobId: preferredJobId, job: explicit.job };
     }
   }
-  const known = new Set(beforeJobs.map(jobIdentity))
+  const known = new Set(beforeJobs.map(jobIdentity));
   const found = await waitForFunction(
     page,
     async () => {
-      const jobs = await getJobs(ctx, token)
-      const fresh = jobs.filter((job) => !known.has(jobIdentity(job)))
-      if (fresh.length === 0) return null
-      const job = fresh[0]
-      const id = jobIdOf(job)
-      if (id === null) return null
-      const detail = await fetchJob(ctx, token, id).catch(() => null)
-      return { jobId: id, job: detail?.job ?? (isRecord(job) ? job : {}) }
+      const jobs = await getJobs(ctx, token);
+      const fresh = jobs.filter((job) => !known.has(jobIdentity(job)));
+      if (fresh.length === 0) return null;
+      const job = fresh[0];
+      const id = jobIdOf(job);
+      if (id === null) return null;
+      const detail = await fetchJob(ctx, token, id).catch(() => null);
+      return { jobId: id, job: detail?.job ?? (isRecord(job) ? job : {}) };
     },
     timeoutMs,
     1_000,
-    '等待真实后端创建新 job',
-  )
-  return found
+    "等待真实后端创建新 job",
+  );
+  return found;
 }
 
 async function waitForJobStatus(
@@ -365,14 +867,14 @@ async function waitForJobStatus(
   return waitForFunction(
     page,
     async () => {
-      const { job } = await fetchJob(ctx, token, jobId)
-      const status = trimmedString(job.status) ?? ''
-      return predicate(status, job) ? { job, status } : null
+      const { job } = await fetchJob(ctx, token, jobId);
+      const status = trimmedString(job.status) ?? "";
+      return predicate(status, job) ? { job, status } : null;
     },
     timeoutMs,
     1_500,
     label,
-  )
+  );
 }
 
 async function attemptChatSend(
@@ -382,48 +884,49 @@ async function attemptChatSend(
   query: string,
   freshRequestCheck: () => number,
 ): Promise<{ response: Response | null; dialogOpened: boolean }> {
-  const input = frame.getByTestId('chat-input')
-  await expect(input).toBeVisible({ timeout: 20_000 })
-  await expect(input).toBeEnabled({ timeout: 20_000 })
-  await input.click()
-  await input.fill(query)
-  const send = frame.getByTestId('chat-send')
-  await expect(send).toBeEnabled({ timeout: 30_000 })
+  const input = frame.getByTestId("chat-input");
+  await expect(input).toBeVisible({ timeout: 20_000 });
+  await expect(input).toBeEnabled({ timeout: 20_000 });
+  await input.click();
+  await input.fill(query);
+  const send = frame.getByTestId("chat-send");
+  await expect(send).toBeEnabled({ timeout: 30_000 });
   const chatResponsePromise = page
     .waitForResponse(
       (response) =>
-        response.request().method() === 'POST' &&
-        new URL(response.url()).pathname === projectApiPath(env, '/chat'),
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === projectApiPath(env, "/chat"),
       { timeout: 60_000 },
     )
-    .then((response) => ({ kind: 'response' as const, response }))
-    .catch(() => null)
+    .then((response) => ({ kind: "response" as const, response }))
+    .catch(() => null);
   const dialogPromise = frame
-    .getByTestId('egress-consent-dialog')
-    .waitFor({ state: 'visible', timeout: 60_000 })
-    .then(() => ({ kind: 'dialog' as const }))
-    .catch(() => null)
-  recorder.mark('chat-send-clicked', { queryLength: query.length })
-  await send.click()
-  const outcome = await Promise.race([chatResponsePromise, dialogPromise])
-  if (outcome === null) throw new Error('G5-D: 发送后既无 POST /chat 响应也未出现 consent 对话框')
-  if (outcome.kind === 'dialog') {
-    await sleep(page, 1_200)
+    .getByTestId("egress-consent-dialog")
+    .waitFor({ state: "visible", timeout: 60_000 })
+    .then(() => ({ kind: "dialog" as const }))
+    .catch(() => null);
+  recorder.mark("chat-send-clicked", { queryLength: query.length });
+  await send.click();
+  const outcome = await Promise.race([chatResponsePromise, dialogPromise]);
+  if (outcome === null)
+    throw new Error("G5-D: 发送后既无 POST /chat 响应也未出现 consent 对话框");
+  if (outcome.kind === "dialog") {
+    await sleep(page, 1_200);
     expect(
       freshRequestCheck(),
-      'consent 漂移打开对话框时不得已经/仍然发出 POST /chat',
-    ).toBe(0)
-    const dialog = frame.getByTestId('egress-consent-dialog')
-    await dialog.getByTestId('egress-consent-cancel').click()
-    await expect(dialog).toBeHidden({ timeout: 10_000 })
-    recorder.mark('consent-dialog-blocked-send')
-    return { response: null, dialogOpened: true }
+      "consent 漂移打开对话框时不得已经/仍然发出 POST /chat",
+    ).toBe(0);
+    const dialog = frame.getByTestId("egress-consent-dialog");
+    await dialog.getByTestId("egress-consent-cancel").click();
+    await expect(dialog).toBeHidden({ timeout: 10_000 });
+    recorder.mark("consent-dialog-blocked-send");
+    return { response: null, dialogOpened: true };
   }
-  recorder.mark('chat-response', {
+  recorder.mark("chat-response", {
     status: outcome.response.status(),
-    requestId: outcome.response.headers()['x-request-id'] ?? null,
-  })
-  return { response: outcome.response, dialogOpened: false }
+    requestId: outcome.response.headers()["x-request-id"] ?? null,
+  });
+  return { response: outcome.response, dialogOpened: false };
 }
 
 async function waitVisibleErrorDom(
@@ -432,56 +935,78 @@ async function waitVisibleErrorDom(
   timeoutMs = 30_000,
 ): Promise<{ code: string; testId: string | null }> {
   const ids = [
-    'rdlens-target-send-error',
-    'chat-error',
-    'writing-submit-error',
-    'writing-compose-error',
-  ]
+    "rdlens-target-send-error",
+    "chat-error",
+    "writing-submit-error",
+    "writing-compose-error",
+  ];
   return waitForFunction(
     page,
     async () => {
       for (const id of ids) {
-        const loc = frame.getByTestId(id)
-        const count = await loc.count().catch(() => 0)
+        const loc = frame.getByTestId(id);
+        const count = await loc.count().catch(() => 0);
         for (let index = 0; index < count; index += 1) {
-          const item = loc.nth(index)
-          if (!(await item.isVisible().catch(() => false))) continue
-          const code = (await item.getAttribute('data-error-code')) ?? ''
-          if (code.length > 0) return { code, testId: id }
+          const item = loc.nth(index);
+          if (!(await item.isVisible().catch(() => false))) continue;
+          const code = (await item.getAttribute("data-error-code")) ?? "";
+          if (code.length > 0) return { code, testId: id };
         }
       }
-      return null
+      return null;
     },
     timeoutMs,
     300,
-    '等待带 data-error-code 的稳定错误 DOM',
-  )
+    "等待带 data-error-code 的稳定错误 DOM",
+  );
 }
 
-function stableErrorAssertion(responseCode: string | null, domCode: string, label: string): void {
-  expect(domCode.length, `${label}: UI 稳定错误码不得为空`).toBeGreaterThan(0)
-  if (responseCode !== null) {
-    expect(domCode, `${label}: UI 错误码应等于后端返回的稳定码（响应=${responseCode}）`).toBe(
-      responseCode,
-    )
-  } else {
+function stableErrorAssertion(
+  responseCode: string | null,
+  domCode: string,
+  label: string,
+  allowed?: readonly string[],
+): string {
+  expect(domCode.length, `${label}: UI 稳定错误码不得为空`).toBeGreaterThan(0);
+  expect(
+    responseCode,
+    `${label}: 后端 HTTP 拒绝必须返回非空稳定错误码（UI=${domCode}）`,
+  ).not.toBeNull();
+  const code = responseCode as string;
+  expect(code, `${label}: 后端错误码 ${code} 不是稳定 snake_case 码`).toMatch(
+    STABLE_ERROR_CODE_RE,
+  );
+  expect(code, `${label}: 不得以内部错误码替代稳定错误`).not.toBe(
+    "internal_error",
+  );
+  expect(
+    domCode,
+    `${label}: UI 错误码应等于后端返回的稳定码（响应=${code}）`,
+  ).toBe(code);
+  if (allowed !== undefined) {
     expect(
-      domCode,
-      `${label}: 后端未给结构化 code 时 UI 也应显示稳定码（收到 ${domCode}）`,
-    ).toMatch(/^(http_\d{3}|[a-z][a-z0-9_]{2,})$/)
+      allowed,
+      `${label}: 错误码 ${code} 不属于 ${label} 模式允许的稳定码集合（响应=${code}）`,
+    ).toContain(code);
   }
+  return code;
 }
 
-async function openConversationHistory(frame: FrameLocator, page: Page): Promise<void> {
-  await closeRightPaneIfOpen(frame)
-  const trigger = frame.getByTestId('rdlens-target-history-trigger')
-  await expect(trigger).toBeVisible({ timeout: 20_000 })
-  await expect(trigger).toBeEnabled({ timeout: 30_000 })
-  await trigger.click()
-  await expect(frame.getByTestId('rdlens-target-conversation-history')).toBeVisible({
+async function openConversationHistory(
+  frame: FrameLocator,
+  page: Page,
+): Promise<void> {
+  await closeRightPaneIfOpen(frame);
+  const trigger = frame.getByTestId("rdlens-target-history-trigger");
+  await expect(trigger).toBeVisible({ timeout: 20_000 });
+  await expect(trigger).toBeEnabled({ timeout: 30_000 });
+  await trigger.click();
+  await expect(
+    frame.getByTestId("rdlens-target-conversation-history"),
+  ).toBeVisible({
     timeout: 30_000,
-  })
-  await page.waitForTimeout(300)
+  });
+  await page.waitForTimeout(300);
 }
 
 async function openRestrictedConversation(
@@ -489,47 +1014,55 @@ async function openRestrictedConversation(
   page: Page,
   recorder: Recorder,
 ): Promise<void> {
-  await openConversationHistory(frame, page)
+  await openConversationHistory(frame, page);
   const titlePattern = env.b4SessionTitle
     ? new RegExp(escapeRegExp(env.b4SessionTitle))
-    : /受限|Restricted/
-  const history = frame.getByTestId('rdlens-target-conversation-history')
-  const candidates = history.getByTestId('rdlens-target-conversation-item')
-  const matching = candidates.filter({ hasText: titlePattern })
-  const count = await matching.count()
+    : /受限|Restricted/;
+  const history = frame.getByTestId("rdlens-target-conversation-history");
+  const candidates = history.getByTestId("rdlens-target-conversation-item");
+  const matching = candidates.filter({ hasText: titlePattern });
+  const count = await matching.count();
   if (count === 0) {
-    const titles = await candidates.allInnerTexts().catch(() => [])
+    const titles = await candidates.allInnerTexts().catch(() => []);
     throw new Error(
       `G5-D B4 fixture：会话历史里找不到受限会话（标题正则 ${String(titlePattern)}；现有：${JSON.stringify(titles)}）。` +
-        ' 可设 RD_E2E_G5D_RESTRICTED_SESSION_TITLE 指定标题；不得 mock 后端。',
-    )
+        " 可设 RD_E2E_G5D_RESTRICTED_SESSION_TITLE 指定标题；不得 mock 后端。",
+    );
   }
-  recorder.mark('restricted-history-candidates', { count })
-  await matching.first().click()
-  await expect(frame.getByTestId('rdlens-target-conversation-title')).toBeVisible({
+  recorder.mark("restricted-history-candidates", { count });
+  await matching.first().click();
+  await expect(
+    frame.getByTestId("rdlens-target-conversation-title"),
+  ).toBeVisible({
     timeout: 30_000,
-  })
-  await expect(frame.locator('[data-testid="chat-restricted-message"]').first()).toBeVisible({
+  });
+  await expect(
+    frame.locator('[data-testid="chat-restricted-message"]').first(),
+  ).toBeVisible({
     timeout: 45_000,
-  })
-  await page.waitForTimeout(800)
+  });
+  await page.waitForTimeout(800);
 }
 
-async function baselineAudit(ctx: Ctx, token: string, label: string): Promise<AuditEvent[]> {
+async function baselineAudit(
+  ctx: Ctx,
+  token: string,
+  label: string,
+): Promise<AuditEvent[]> {
   const result = await fetchAudit(
     ctx.recorder,
-    ctxTokenRequest(),
+    ctx.request,
     token,
     { limit: 200 },
     label,
-  )
-  return result.json?.events ?? []
+  );
+  return result.json?.events ?? [];
 }
 
 async function openTasksPanel(frame: FrameLocator, page: Page): Promise<void> {
-  await closeRightPaneIfOpen(frame)
-  await openRightPaneTasks(frame)
-  await page.waitForTimeout(300)
+  await closeRightPaneIfOpen(frame);
+  await openRightPaneTasks(frame);
+  await page.waitForTimeout(300);
 }
 
 async function waitTaskItemStatus(
@@ -547,126 +1080,155 @@ async function waitTaskItemStatus(
       const item = frame
         .locator('[data-testid="rdlens-target-task-item"]')
         .filter({ hasText: jobId })
-        .first()
-      if (!(await item.count().catch(() => 0))) return null
-      const status = (await item.getAttribute('data-task-status')) ?? ''
-      if (wanted.includes(status)) return { item, status }
+        .first();
+      if (!(await item.count().catch(() => 0))) return null;
+      const status = (await item.getAttribute("data-task-status")) ?? "";
+      if (wanted.includes(status)) return { item, status };
       if (failOnTerminalEarly && TERMINAL_JOB_STATUSES.has(status)) {
-        throw new Error(`job ${jobId} 在进入 ${wanted.join('/')} 前已进入终态 ${status}`)
+        throw new Error(
+          `job ${jobId} 在进入 ${wanted.join("/")} 前已进入终态 ${status}`,
+        );
       }
-      return null
+      return null;
     },
     timeoutMs,
     500,
     label,
-  )
+  );
 }
 
-test.describe.configure({ mode: 'serial' })
+test.describe.configure({ mode: "serial" });
 
-test('B1 提交前撤权/consent 漂移 → 稳定错误、无任务、无 usage', async ({ page, request }, testInfo) => {
-  test.setTimeout(300_000)
-  activeRequest = request
-  await withG5d(page, request, testInfo, 'b1', async (ctx) => {
-    const { recorder, lifecycle, host } = ctx
-    const { frame, token } = host
-    const query = `G5-D B1 提交前漂移 ${randomUUID().slice(0, 8)}`
-    if (env.b1Mode !== 'invalidate_consent') await selectSourceScope(frame, env, recorder)
-    const sessionId = await newTargetConversation(frame, page, env, recorder)
+test("B1 提交前撤权/consent 漂移 → 稳定错误、无任务、无 usage", async ({
+  page,
+  request,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  await withG5d(page, request, testInfo, "b1", async (ctx) => {
+    const { recorder, lifecycle, host } = ctx;
+    const { frame, token } = host;
+    const query = `G5-D B1 提交前漂移 ${randomUUID().slice(0, 8)}`;
+    if (env.b1Mode !== "invalidate_consent")
+      await selectSourceScope(frame, env, recorder);
+    const sessionId = await newTargetConversation(frame, page, env, recorder);
     const modelId = requireG5dValue(
       env.b1ModelId ?? env.b2ModelId ?? env.b3ModelId,
-      'RD_E2E_G5D_B1_MODEL_ID（或 B2/B3 MODEL_ID）',
-      'B1 真实模型',
-    )
-    await selectModelAndConsent(frame, page, env, recorder, modelId)
+      "RD_E2E_G5D_B1_MODEL_ID（或 B2/B3 MODEL_ID）",
+      "B1 真实模型",
+    );
+    await selectModelAndConsent(frame, page, env, recorder, modelId);
 
-    const jobsBefore = await getJobs(ctx, token)
-    const auditBefore = await baselineAudit(ctx, token, 'B1 baseline audit')
+    const jobsBefore = await getJobs(ctx, token);
+    const auditBefore = await baselineAudit(ctx, token, "B1 baseline audit");
     const freshChatCount = (): number =>
       recorder.records.filter(
         (record) =>
-          record.phase === 'request' &&
-          record.source === 'browser' &&
-          record.method === 'POST' &&
-          record.path === projectApiPath(env, '/chat') &&
-          !hasHeader(record, 'last-event-id'),
-      ).length
-    const requestsBefore = freshChatCount()
-    await expect(frame.getByTestId('chat-input')).toBeEnabled({ timeout: 20_000 })
+          record.phase === "request" &&
+          record.source === "browser" &&
+          record.method === "POST" &&
+          record.path === projectApiPath(env, "/chat") &&
+          !hasHeader(record, "last-event-id"),
+      ).length;
+    const requestsBefore = freshChatCount();
+    await expect(frame.getByTestId("chat-input")).toBeEnabled({
+      timeout: 20_000,
+    });
 
-    await lifecycle.mutate(env.b1Mode, env.sourceId, {})
-    recorder.mark('b1-mutated', { mode: env.b1Mode })
+    await lifecycle.mutate(env.b1Mode, env.sourceId, {});
+    recorder.mark("b1-mutated", { mode: env.b1Mode });
 
-    const attempt = await attemptChatSend(frame, page, recorder, query, () => freshChatCount() - requestsBefore)
-    const response = attempt.response
-    let responseCode: string | null = null
-    let domError: { code: string; testId: string | null } | null = null
+    const attempt = await attemptChatSend(
+      frame,
+      page,
+      recorder,
+      query,
+      () => freshChatCount() - requestsBefore,
+    );
+    const response = attempt.response;
+    let responseCode: string | null = null;
+    let domError: { code: string; testId: string | null } | null = null;
     if (response === null) {
-      expect(env.b1Mode, '只有 consent 漂移可由 UI 同意闸门零发送阻断').toBe('invalidate_consent')
-      expect(attempt.dialogOpened, 'B1 consent 模式应出现真实同意对话框或 4xx 拒绝').toBe(true)
+      expect(env.b1Mode, "只有 consent 漂移可由 UI 同意闸门零发送阻断").toBe(
+        "invalidate_consent",
+      );
+      expect(
+        attempt.dialogOpened,
+        "B1 consent 模式应出现真实同意对话框或 4xx 拒绝",
+      ).toBe(true);
     } else {
-      const body = await responseJson(response)
-      responseCode = responseErrorCodeFromJson(body)
-      const summary = briefResponse(response, recorder)
-      expect(response.status(), `B1 漂移后提交应被稳定拒绝（非 2xx）：${summary}`).toBeGreaterThanOrEqual(
-        400,
-      )
-      expect(responseCode, 'B1 拒绝响应应带稳定错误码').not.toBeNull()
-      domError = await waitVisibleErrorDom(frame, page, 30_000)
-      stableErrorAssertion(responseCode, domError.code, 'B1')
-      recorder.mark('b1-rejected', {
+      const body = await responseJson(response);
+      responseCode = responseErrorCodeFromJson(body);
+      const summary = briefResponse(response, recorder);
+      expect(
+        response.status(),
+        `B1 漂移后提交应被稳定拒绝（非 2xx）：${summary}`,
+      ).toBeGreaterThanOrEqual(400);
+      expect(responseCode, "B1 拒绝响应应带稳定错误码").not.toBeNull();
+      domError = await waitVisibleErrorDom(frame, page, 30_000);
+      stableErrorAssertion(
+        responseCode,
+        domError.code,
+        "B1",
+        G5_DRIFT_CODES_BY_MODE[env.b1Mode] ?? G5_SOURCE_ACCESS_CODES,
+      );
+      recorder.mark("b1-rejected", {
         status: response.status(),
         responseCode,
         domCode: domError.code,
         domTestId: domError.testId,
-      })
+      });
     }
 
-    const jobsAfter = await getJobs(ctx, token)
+    const jobsAfter = await getJobs(ctx, token);
     const newJobs = jobsAfter.filter(
       (job) => !new Set(jobsBefore.map(jobIdentity)).has(jobIdentity(job)),
-    )
-    expect(newJobs, 'B1 漂移后拒绝不得创建任务').toEqual([])
+    );
+    expect(newJobs, "B1 漂移后拒绝不得创建任务").toEqual([]);
 
     const recordAfter = await fetchAudit(
       recorder,
       request,
       token,
       { limit: 200 },
-      'B1 post audit',
-    )
-    const afterEvents = recordAfter.json?.events ?? []
-    const added = newEvents(auditBefore, afterEvents)
+      "B1 post audit",
+    );
+    const afterEvents = recordAfter.json?.events ?? [];
+    const added = newEvents(auditBefore, afterEvents);
     const forbiddenAudit = added.filter((event) => {
-      const type = String(event.event_type ?? '')
-      if (type === 'external_failed') return String(event.status ?? '') !== 'denied'
-      return !['external_failed'].includes(type)
-    })
+      const type = String(event.event_type ?? "");
+      if (type === "external_failed")
+        return String(event.status ?? "") !== "denied";
+      return !["external_failed"].includes(type);
+    });
     expect(
       forbiddenAudit,
       `B1 拒绝路径不得写入外发/成功类审计事件：${JSON.stringify(forbiddenAudit)}`,
-    ).toEqual([])
+    ).toEqual([]);
 
     if (sessionId !== null) {
-      await fetchSessionDetail(ctx, token, sessionId, 'B1')
+      await fetchSessionDetail(ctx, token, sessionId, "B1", {
+        forbidPositiveUsage: true,
+      });
     } else {
-      recorder.mark('b1-session-detail-skipped', { reason: 'session id 不在创建响应中' })
+      recorder.mark("b1-session-detail-skipped", {
+        reason: "session id 不在创建响应中",
+      });
     }
 
-    const dom = await captureDomEvidence(page, recorder, testInfo, 'b1', frame)
-    assertNoZeroUsageLabel(dom.domText, 'B1')
+    const dom = await captureDomEvidence(page, recorder, testInfo, "b1", frame);
+    assertNoZeroUsageLabel(dom.domText, "B1");
     expect(
       recorder.records.filter(
         (record) =>
-          record.phase === 'request' &&
-          record.source === 'browser' &&
-          record.method === 'POST' &&
-          record.path === projectApiPath(env, '/chat'),
+          record.phase === "request" &&
+          record.source === "browser" &&
+          record.method === "POST" &&
+          record.path === projectApiPath(env, "/chat"),
       ).length,
-      'B1 不得出现自动重试 POST /chat',
-    ).toBe(requestsBefore + (response === null ? 0 : 1))
+      "B1 不得出现自动重试 POST /chat",
+    ).toBe(requestsBefore + (response === null ? 0 : 1));
 
-    const summaryPath = await writeSummary(testInfo, 'b1', {
+    recorder.setSummary({
       mode: env.b1Mode,
       responseStatus: response?.status() ?? null,
       responseCode,
@@ -677,103 +1239,112 @@ test('B1 提交前撤权/consent 漂移 → 稳定错误、无任务、无 usage
       sessionId,
       requestsBefore,
       requestsAfter: freshChatCount(),
-      lifecycle: recorder.lifecycle,
-      steps: recorder.steps,
-    })
-    recorder.mark('b1-summary', { summaryPath })
-    await recorder.flush(testInfo, 'b1')
-  })
-})
+    });
+  });
+});
 
 function hasHeader(record: HttpRecord, name: string): boolean {
-  const headers = record.requestHeaders ?? {}
-  const target = name.toLowerCase()
+  const headers = record.requestHeaders ?? {};
+  const target = name.toLowerCase();
   return Object.keys(headers).some(
-    (key) => key.toLowerCase() === target && (headers[key] ?? '').length > 0,
-  )
+    (key) => key.toLowerCase() === target && (headers[key] ?? "").length > 0,
+  );
 }
 
-test('B2 运行中取消 → 任务历史/详情/审计/用量正确', async ({ page, request }, testInfo) => {
-  test.setTimeout(300_000)
-  activeRequest = request
-  await withG5d(page, request, testInfo, 'b2', async (ctx) => {
-    const { recorder, host } = ctx
-    const { frame, token } = host
+test("B2 运行中取消 → 任务历史/详情/审计/用量正确", async ({
+  page,
+  request,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  await withG5d(page, request, testInfo, "b2", async (ctx) => {
+    const { recorder, host } = ctx;
+    const { frame, token } = host;
     const modelId = requireG5dValue(
       env.b2ModelId ?? env.b3ModelId,
-      'RD_E2E_G5D_B2_MODEL_ID（或 B3 MODEL_ID）',
-      'B2 慢/取消测试模型',
-    )
-    await selectSourceScope(frame, env, recorder)
-    const sessionId = await newTargetConversation(frame, page, env, recorder)
-    await selectModelAndConsent(frame, page, env, recorder, modelId)
+      "RD_E2E_G5D_B2_MODEL_ID（或 B3 MODEL_ID）",
+      "B2 慢/取消测试模型",
+    );
+    await selectSourceScope(frame, env, recorder);
+    const sessionId = await newTargetConversation(frame, page, env, recorder);
+    await selectModelAndConsent(frame, page, env, recorder, modelId);
 
-    const jobsBefore = await getJobs(ctx, token)
-    const auditBefore = await baselineAudit(ctx, token, 'B2 baseline audit')
-    const query = `G5-D B2 运行中取消 ${randomUUID().slice(0, 8)}`
-    const response = await fillDraftAndSend(frame, page, env, recorder, query)
-    const body = await responseJson(response)
+    const jobsBefore = await getJobs(ctx, token);
+    const auditBefore = await baselineAudit(ctx, token, "B2 baseline audit");
+    const query = `G5-D B2 运行中取消 ${randomUUID().slice(0, 8)}`;
+    const response = await fillDraftAndSend(frame, page, env, recorder, query);
+    const body = await responseJson(response);
     expect(
       [200, 202],
       `B2 发送未被接受：${response.status()} ${JSON.stringify(body).slice(0, 600)}`,
-    ).toContain(response.status())
-    const preferredJobId = deepFindFirst(body, new Set(['job_id', 'jobId']))
-    const created = await waitForNewJob(ctx, token, jobsBefore, preferredJobId, page, 30_000)
-    const jobId = created.jobId
-    recorder.mark('b2-job-created', { jobId, sessionId })
+    ).toContain(response.status());
+    const preferredJobId = deepFindFirst(body, new Set(["job_id", "jobId"]));
+    const created = await waitForNewJob(
+      ctx,
+      token,
+      jobsBefore,
+      preferredJobId,
+      page,
+      30_000,
+    );
+    const jobId = created.jobId;
+    recorder.mark("b2-job-created", { jobId, sessionId });
 
-    await openTasksPanel(frame, page)
+    await openTasksPanel(frame, page);
     const beforeRunning = await waitForFunction(
       page,
       async () => {
         const item = frame
           .locator('[data-testid="rdlens-target-task-item"]')
           .filter({ hasText: jobId })
-          .first()
-        if (!(await item.count().catch(() => 0))) return null
-        const status = (await item.getAttribute('data-task-status')) ?? ''
-        if (status === 'running') return { item, status }
+          .first();
+        if (!(await item.count().catch(() => 0))) return null;
+        const status = (await item.getAttribute("data-task-status")) ?? "";
+        if (status === "running") return { item, status };
         if (TERMINAL_JOB_STATUSES.has(status)) {
-          throw new Error(`job ${jobId} 未进入 running 就到达终态 ${status}（fixture 未阻塞上游）`)
+          throw new Error(
+            `job ${jobId} 未进入 running 就到达终态 ${status}（fixture 未阻塞上游）`,
+          );
         }
-        return null
+        return null;
       },
       env.b2SlowTimeoutMs,
       500,
       `等待任务进入 running（${env.b2SlowTimeoutMs}ms）`,
-    )
-    const taskItem = beforeRunning.item
-    await expect(taskItem).toHaveAttribute('data-task-status', 'running')
-    const cancelButton = frame.getByTestId(`rdlens-target-task-cancel-${jobId}`)
-    await expect(cancelButton).toBeVisible({ timeout: 20_000 })
-    await expect(cancelButton).toBeEnabled({ timeout: 10_000 })
+    );
+    const taskItem = beforeRunning.item;
+    await expect(taskItem).toHaveAttribute("data-task-status", "running");
+    const cancelButton = frame.getByTestId(
+      `rdlens-target-task-cancel-${jobId}`,
+    );
+    await expect(cancelButton).toBeVisible({ timeout: 20_000 });
+    await expect(cancelButton).toBeEnabled({ timeout: 10_000 });
 
     const auditAtRun = await fetchAudit(
       recorder,
       request,
       token,
       { job_id: jobId, limit: 200 },
-      'B2 audit before cancel',
-    )
-    const preCancelEvents = auditAtRun.json?.events ?? []
+      "B2 audit before cancel",
+    );
+    const preCancelEvents = auditAtRun.json?.events ?? [];
 
-    const cancelPath = `/jobs/${encodeURIComponent(jobId)}/cancel`
+    const cancelPath = `/jobs/${encodeURIComponent(jobId)}/cancel`;
     const cancelPromise = page.waitForResponse(
       (resp) =>
-        resp.request().method() === 'POST' &&
+        resp.request().method() === "POST" &&
         new URL(resp.url()).pathname === projectApiPath(env, cancelPath),
       { timeout: 30_000 },
-    )
-    await cancelButton.click()
-    const cancelResponse = await cancelPromise
-    recorder.mark('b2-cancel-response', {
+    );
+    await cancelButton.click();
+    const cancelResponse = await cancelPromise;
+    recorder.mark("b2-cancel-response", {
       status: cancelResponse.status(),
-      requestId: cancelResponse.headers()['x-request-id'] ?? null,
-    })
+      requestId: cancelResponse.headers()["x-request-id"] ?? null,
+    });
     expect(
       [200, 202, 204],
       `B2 取消接口应接受：${cancelResponse.status()}`,
-    ).toContain(cancelResponse.status())
+    ).toContain(cancelResponse.status());
 
     const cancelledItem = await waitForFunction(
       page,
@@ -781,131 +1352,174 @@ test('B2 运行中取消 → 任务历史/详情/审计/用量正确', async ({ 
         const item = frame
           .locator('[data-testid="rdlens-target-task-item"]')
           .filter({ hasText: jobId })
-          .first()
-        if (!(await item.count().catch(() => 0))) return null
-        const status = (await item.getAttribute('data-task-status')) ?? ''
-        if (status === 'cancelled') return { item, status }
-        if (status === 'failed' || status === 'completed') {
-          throw new Error(`取消后任务进入非取消终态 ${status}`)
+          .first();
+        if (!(await item.count().catch(() => 0))) return null;
+        const status = (await item.getAttribute("data-task-status")) ?? "";
+        if (status === "cancelled") return { item, status };
+        if (status === "failed" || status === "completed") {
+          throw new Error(`取消后任务进入非取消终态 ${status}`);
         }
-        return null
+        return null;
       },
       60_000,
       500,
-      '等待任务在 UI 呈现 cancelled',
-    )
-    const itemAfterCancel = cancelledItem.item
-    await expect(itemAfterCancel).toHaveAttribute('data-task-status', 'cancelled')
+      "等待任务在 UI 呈现 cancelled",
+    );
+    const itemAfterCancel = cancelledItem.item;
+    await expect(itemAfterCancel).toHaveAttribute(
+      "data-task-status",
+      "cancelled",
+    );
 
     const statusWait = await waitForJobStatus(
       ctx,
       token,
       jobId,
-      (status) => status === 'cancelled',
+      (status) => status === "cancelled",
       page,
       60_000,
-      '等待 job detail status=cancelled',
-    )
-    const finalJob = statusWait.job
-    const jobUsage = scanUsageNumbers(finalJob)
-    expect(
-      jobUsage.positive,
-      `B2 取消任务详情不得伪造/泄露正数 usage：${JSON.stringify(jobUsage.positive)}`,
-    ).toEqual([])
+      "等待 job detail status=cancelled",
+    );
+    const finalJob = statusWait.job;
+    const jobUsage = scanUsageNumbers(finalJob);
+    // 取消可能发生在模型调用前（usage 缺失/null/未知）或已产生部分真实用量；
+    // 允许 unknown/absent 或真实非负整数用量，但不得伪造负数/非整数/非法键。
+    for (const entry of jobUsage.values) {
+      expect(
+        Number.isInteger(entry.value) && entry.value >= 0,
+        `B2 取消任务 usage 值必须为非负整数，实际 ${String(entry.value)} @ ${entry.path}`,
+      ).toBe(true);
+    }
+    const jobUsageKeys = collectKeyPaths(finalJob, (key) => key === "usage");
+    for (const usagePath of jobUsageKeys) {
+      const usageValue = usagePath
+        .replace(/^\$\./, "")
+        .split(".")
+        .reduce<unknown>(
+          (current, part) => (isRecord(current) ? current[part] : undefined),
+          finalJob,
+        );
+      if (usageValue !== null && usageValue !== undefined) {
+        expect(isRecord(usageValue), `B2 ${usagePath} 应为对象或 null`).toBe(
+          true,
+        );
+      }
+    }
 
-    const details = itemAfterCancel.locator('[data-testid="rdlens-target-task-details"]')
-    await details.locator('summary').click()
-    await sleep(page, 1_200)
-    const itemText = await itemAfterCancel.innerText()
-    expect(itemText, '任务项应显示 cancelled 后的稳定信息').toContain(jobId)
-    assertNoZeroUsageLabel(itemText, 'B2 task item')
+    const details = itemAfterCancel.locator(
+      '[data-testid="rdlens-target-task-details"]',
+    );
+    await details.locator("summary").click();
+    await sleep(page, 1_200);
+    const itemText = await itemAfterCancel.innerText();
+    expect(itemText, "任务项应显示 cancelled 后的稳定信息").toContain(jobId);
+    assertNoZeroUsageLabel(itemText, "B2 task item");
 
     const afterCancelAudit = await fetchAudit(
       recorder,
       request,
       token,
       { job_id: jobId, limit: 200 },
-      'B2 audit after cancel',
-    )
-    const afterEvents = afterCancelAudit.json?.events ?? []
-    const afterKeys = new Set(afterEvents.map(eventKey))
+      "B2 audit after cancel",
+    );
+    const afterEvents = afterCancelAudit.json?.events ?? [];
+    const afterKeys = new Set(afterEvents.map(eventKey));
     for (const event of preCancelEvents) {
       expect(
         afterKeys.has(eventKey(event)),
-        'B2 取消后不得丢失已存在的审计事件',
-      ).toBe(true)
+        "B2 取消后不得丢失已存在的审计事件",
+      ).toBe(true);
     }
 
     const explicitCancel = await fetchAudit(
       recorder,
       request,
       token,
-      { job_id: jobId, event_types: ['job.cancelled'], limit: 200 },
-      'B2 explicit job.cancelled',
-    )
-    const cancelEvents = explicitCancel.json?.events ?? []
+      { job_id: jobId, event_types: ["job.cancelled"], limit: 200 },
+      "B2 explicit job.cancelled",
+    );
+    const cancelEvents = explicitCancel.json?.events ?? [];
     for (const event of cancelEvents) {
       expect(
         String(event.event_type),
-        'B2 显式 event_types=job.cancelled 应只返回 job.cancelled',
-      ).toBe('job.cancelled')
-      expect(String(event.job_id), 'B2 job.cancelled 必须绑定该 job').toBe(jobId)
+        "B2 显式 event_types=job.cancelled 应只返回 job.cancelled",
+      ).toBe("job.cancelled");
+      expect(String(event.job_id), "B2 job.cancelled 必须绑定该 job").toBe(
+        jobId,
+      );
     }
-    expect(cancelEvents.length, 'B2 取消后应存在 job.cancelled 审计事件').toBeGreaterThan(0)
-    const terminalCancelRows = cancelEvents.filter((event) => String(event.status) === 'cancelled')
+    expect(
+      cancelEvents.length,
+      "B2 取消后应存在 job.cancelled 审计事件",
+    ).toBeGreaterThan(0);
+    const terminalCancelRows = cancelEvents.filter(
+      (event) => String(event.status) === "cancelled",
+    );
     expect(
       terminalCancelRows.length,
-      'B2 job.cancelled 终态行必须唯一（双事件/重试去重）',
-    ).toBe(1)
+      "B2 job.cancelled 终态行必须唯一（双事件/重试去重）",
+    ).toBe(1);
     const terminalKeys = new Set(
       cancelEvents
-        .filter((event) => String(event.status) === 'cancelled')
-        .map((event) => `${String(event.job_id)}|${String(event.event_type)}|${String(event.status)}`),
-    )
-    expect(terminalKeys.size, 'B2 终态取消事件必须唯一').toBe(1)
+        .filter((event) => String(event.status) === "cancelled")
+        .map(
+          (event) =>
+            `${String(event.job_id)}|${String(event.event_type)}|${String(event.status)}`,
+        ),
+    );
+    expect(terminalKeys.size, "B2 终态取消事件必须唯一").toBe(1);
     expect(
-      cancelEvents.some((event) => !['cancelling', 'cancelled'].includes(String(event.status))),
+      cancelEvents.some(
+        (event) => !["cancelling", "cancelled"].includes(String(event.status)),
+      ),
       `B2 job.cancelled 只能有 cancelling/cancelled 状态：${JSON.stringify(cancelEvents)}`,
-    ).toBe(false)
+    ).toBe(false);
 
     const explicitFailed = await fetchAudit(
       recorder,
       request,
       token,
-      { job_id: jobId, event_types: ['job.failed'], limit: 200 },
-      'B2 explicit job.failed',
-    )
+      { job_id: jobId, event_types: ["job.failed"], limit: 200 },
+      "B2 explicit job.failed",
+    );
     const jobFailedForJob = (explicitFailed.json?.events ?? []).filter(
-      (event) => event.job_id === jobId && String(event.event_type) === 'job.failed',
-    )
-    expect(jobFailedForJob, 'B2 成功取消不应留下 job.failed 终态事件').toEqual([])
+      (event) =>
+        event.job_id === jobId && String(event.event_type) === "job.failed",
+    );
+    expect(jobFailedForJob, "B2 成功取消不应留下 job.failed 终态事件").toEqual(
+      [],
+    );
 
     if (sessionId !== null) {
-      await fetchSessionDetail(ctx, token, sessionId, 'B2')
+      await fetchSessionDetail(ctx, token, sessionId, "B2");
     }
 
-    const dom = await captureDomEvidence(page, recorder, testInfo, 'b2', frame)
-    assertNoZeroUsageLabel(dom.domText, 'B2')
+    const dom = await captureDomEvidence(page, recorder, testInfo, "b2", frame);
+    assertNoZeroUsageLabel(dom.domText, "B2");
 
-    await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(frame.getByTestId('rdlens-target-shell')).toBeVisible({ timeout: 90_000 })
-    await expect(frame.getByTestId('rdlens-target-main')).toBeVisible({ timeout: 30_000 })
-    await openTasksPanel(frame, page)
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(frame.getByTestId("rdlens-target-shell")).toBeVisible({
+      timeout: 90_000,
+    });
+    await expect(frame.getByTestId("rdlens-target-main")).toBeVisible({
+      timeout: 30_000,
+    });
+    await openTasksPanel(frame, page);
     const afterReload = await waitTaskItemStatus(
       frame,
       page,
       jobId,
-      ['cancelled'],
+      ["cancelled"],
       60_000,
-      '刷新后任务历史仍显示 cancelled',
+      "刷新后任务历史仍显示 cancelled",
       true,
-    )
-    const reloadText = await afterReload.item.innerText()
-    assertNoZeroUsageLabel(reloadText, 'B2 after refresh')
-    await captureDomEvidence(page, recorder, testInfo, 'b2', frame)
-    recorder.mark('b2-refreshed', { status: afterReload.status, jobId })
+    );
+    const reloadText = await afterReload.item.innerText();
+    assertNoZeroUsageLabel(reloadText, "B2 after refresh");
+    await captureDomEvidence(page, recorder, testInfo, "b2", frame);
+    recorder.mark("b2-refreshed", { status: afterReload.status, jobId });
 
-    const summaryPath = await writeSummary(testInfo, 'b2', {
+    recorder.setSummary({
       jobId,
       sessionId,
       initialJobStatus: trimmedString(created.job.status) ?? null,
@@ -917,42 +1531,44 @@ test('B2 运行中取消 → 任务历史/详情/审计/用量正确', async ({ 
       afterCancelAuditCount: afterEvents.length,
       baselineAuditCount: auditBefore.length,
       reloadedStatus: afterReload.status,
-      lifecycle: recorder.lifecycle,
-      steps: recorder.steps,
-    })
-    recorder.mark('b2-summary', { summaryPath })
-    await recorder.flush(testInfo, 'b2')
-  })
-})
+    });
+  });
+});
 
-test('B3 已发送失败 → outcome_unknown 确认、确定性 failed 无重试、unknown usage、审计 external_*', async ({
+test("B3 已发送失败 → outcome_unknown 确认、确定性 failed 无重试、unknown usage、审计 external_*", async ({
   page,
   request,
 }, testInfo) => {
-  test.setTimeout(300_000)
-  activeRequest = request
-  await withG5d(page, request, testInfo, 'b3', async (ctx) => {
-    const { recorder, host } = ctx
-    const { frame, token } = host
+  test.setTimeout(300_000);
+  await withG5d(page, request, testInfo, "b3", async (ctx) => {
+    const { recorder, host } = ctx;
+    const { frame, token } = host;
     const modelId = requireG5dValue(
       env.b3ModelId ?? env.b2ModelId,
-      'RD_E2E_G5D_B3_MODEL_ID（或 B2 MODEL_ID）',
-      'B3 确定性失败模型/上游',
-    )
-    const sessionId = await newTargetConversation(frame, page, env, recorder)
-    await selectModelAndConsent(frame, page, env, recorder, modelId)
-    const jobsBefore = await getJobs(ctx, token)
-    const auditBefore = await baselineAudit(ctx, token, 'B3 baseline audit')
-    const query = `G5-D B3 已发送失败 ${randomUUID().slice(0, 8)}`
-    const response = await fillDraftAndSend(frame, page, env, recorder, query)
-    const body = await responseJson(response)
+      "RD_E2E_G5D_B3_MODEL_ID（或 B2 MODEL_ID）",
+      "B3 确定性失败模型/上游",
+    );
+    const sessionId = await newTargetConversation(frame, page, env, recorder);
+    await selectModelAndConsent(frame, page, env, recorder, modelId);
+    const jobsBefore = await getJobs(ctx, token);
+    const auditBefore = await baselineAudit(ctx, token, "B3 baseline audit");
+    const query = `G5-D B3 已发送失败 ${randomUUID().slice(0, 8)}`;
+    const response = await fillDraftAndSend(frame, page, env, recorder, query);
+    const body = await responseJson(response);
     expect(
       [200, 202],
       `B3 已发送失败路径应先被接受/已发送：HTTP ${response.status()} ${JSON.stringify(body).slice(0, 600)}`,
-    ).toContain(response.status())
-    const preferredJobId = deepFindFirst(body, new Set(['job_id', 'jobId']))
-    const created = await waitForNewJob(ctx, token, jobsBefore, preferredJobId, page, 30_000)
-    const jobId = created.jobId
+    ).toContain(response.status());
+    const preferredJobId = deepFindFirst(body, new Set(["job_id", "jobId"]));
+    const created = await waitForNewJob(
+      ctx,
+      token,
+      jobsBefore,
+      preferredJobId,
+      page,
+      30_000,
+    );
+    const jobId = created.jobId;
 
     const terminal = await waitForJobStatus(
       ctx,
@@ -961,408 +1577,658 @@ test('B3 已发送失败 → outcome_unknown 确认、确定性 failed 无重试
       (status) => TERMINAL_JOB_STATUSES.has(status),
       page,
       120_000,
-      '等待 B3 job 到终态',
-    )
+      "等待 B3 job 到终态",
+    );
     expect(
       terminal.status,
       `B3 fixture 应产生确定性 failed，实际 ${terminal.status}`,
-    ).toBe('failed')
-    const finalJob = terminal.job
+    ).toBe("failed");
+    const finalJob = terminal.job;
+    const outcomeMode = env.b3Outcome;
+    expect(
+      terminal.status,
+      `B3 两种失败路径的 job 终态均应为 failed（${outcomeMode}），实际 ${terminal.status}`,
+    ).toBe("failed");
     const failureCode = ((): string | null => {
-      for (const key of ['failure_code', 'error_code', 'code']) {
-        const value = trimmedString(finalJob[key])
-        if (value !== null) return value
+      for (const key of ["failure_code", "error_code", "code"]) {
+        const value = trimmedString(finalJob[key]);
+        if (value !== null) return value;
       }
-      return extractErrorCode(finalJob)
-    })()
-    expect(failureCode, 'B3 确定性 failed 应有稳定 failure_code/error_code').not.toBeNull()
-    const retryFields = ['retry_count', 'retryCount', 'attempts', 'attempt_count'] as const
+      return extractErrorCode(finalJob);
+    })();
+    expect(
+      failureCode,
+      "B3 失败 job 应有稳定 failure_code/error_code",
+    ).not.toBeNull();
+    expect(
+      failureCode as string,
+      "B3 failure_code 必须为稳定 snake_case 码",
+    ).toMatch(STABLE_ERROR_CODE_RE);
+    if (outcomeMode === "deterministic_failed") {
+      expect(
+        failureCode as string,
+        "B3 确定性 failed 的 failure_code 不应伪装为 outcome_unknown",
+      ).not.toMatch(/outcome_unknown/);
+    } else {
+      expect(
+        failureCode as string,
+        "B3 sent_unknown 的 failure_code 必须体现 outcome_unknown",
+      ).toMatch(/outcome_unknown/);
+    }
+    const retryFields = [
+      "retry_count",
+      "retryCount",
+      "attempts",
+      "attempt_count",
+    ] as const;
     const retryValues = Object.fromEntries(
       retryFields
-        .map((key) => [key, typeof finalJob[key] === 'number' ? (finalJob[key] as number) : null])
+        .map((key) => [
+          key,
+          typeof finalJob[key] === "number" ? (finalJob[key] as number) : null,
+        ])
         .filter(([, value]) => value !== null),
-    )
-    const jobUsage = scanUsageNumbers(finalJob)
+    );
+    const jobUsage = scanUsageNumbers(finalJob);
     expect(
       jobUsage.positive,
-      `B3 失败 job 详情不得包含正数 usage：${JSON.stringify(jobUsage.positive)}`,
-    ).toEqual([])
+      `B3 已发送失败（usage 未知）不得包含正数 usage：${JSON.stringify(jobUsage.positive)}`,
+    ).toEqual([]);
+    for (const entry of jobUsage.values) {
+      expect(
+        Number.isInteger(entry.value) && entry.value >= 0,
+        `B3 未知 usage 若出现数字也只能是非负整数，实际 ${String(entry.value)} @ ${entry.path}`,
+      ).toBe(true);
+    }
 
     const confirmation = await waitForFunction(
       page,
       async () => {
-        const status = frame.locator('[data-testid="research-submission-status"]:visible').first()
+        const status = frame
+          .locator('[data-testid="research-submission-status"]:visible')
+          .first();
         if (await status.count().catch(() => 0)) {
-          const kind = (await status.getAttribute('data-kind')) ?? ''
-          if (kind === 'outcome_unknown') {
-            return { kind: 'submission_status' as const, code: kind, text: await status.innerText().catch(() => '') }
+          const kind = (await status.getAttribute("data-kind")) ?? "";
+          const code = (await status.getAttribute("data-error-code")) ?? "";
+          if (
+            outcomeMode === "deterministic_failed" &&
+            kind === "terminal" &&
+            code !== ""
+          ) {
+            return {
+              kind: "terminal" as const,
+              code,
+              text: await status.innerText().catch(() => ""),
+            };
+          }
+          if (outcomeMode === "sent_unknown" && kind === "outcome_unknown") {
+            return {
+              kind: "outcome_unknown" as const,
+              code: null,
+              text: await status.innerText().catch(() => ""),
+            };
+          }
+          if (
+            outcomeMode === "sent_unknown" &&
+            kind === "terminal" &&
+            /outcome_unknown/.test(code)
+          ) {
+            return {
+              kind: "terminal" as const,
+              code,
+              text: await status.innerText().catch(() => ""),
+            };
           }
         }
-        const chatError = frame.getByTestId('chat-error')
-        const count = await chatError.count().catch(() => 0)
+        const chatError = frame.getByTestId("chat-error");
+        const count = await chatError.count().catch(() => 0);
         for (let index = 0; index < count; index += 1) {
-          const item = chatError.nth(index)
-          if (!(await item.isVisible().catch(() => false))) continue
-          const code = (await item.getAttribute('data-error-code')) ?? ''
-          if (/outcome_unknown|external_outcome_unknown|unknown/.test(code)) {
-            return { kind: 'chat_error' as const, code, text: await item.innerText().catch(() => '') }
+          const item = chatError.nth(index);
+          if (!(await item.isVisible().catch(() => false))) continue;
+          const code = (await item.getAttribute("data-error-code")) ?? "";
+          if (outcomeMode === "deterministic_failed" && code !== "") {
+            return {
+              kind: "chat_error" as const,
+              code,
+              text: await item.innerText().catch(() => ""),
+            };
+          }
+          if (
+            outcomeMode === "sent_unknown" &&
+            /outcome_unknown|external_outcome_unknown/.test(code)
+          ) {
+            return {
+              kind: "chat_error" as const,
+              code,
+              text: await item.innerText().catch(() => ""),
+            };
           }
         }
-        return null
+        return null;
       },
       60_000,
       500,
-      '等待 UI 显示 outcome_unknown 确认',
-    )
+      outcomeMode === "deterministic_failed"
+        ? "等待 UI 显示确定性 failed 稳定错误码"
+        : "等待 UI 显示 outcome_unknown 确认",
+    );
+    if (outcomeMode === "deterministic_failed") {
+      expect(
+        confirmation.kind,
+        "B3 确定性 failed 应显示 terminal/稳定错误",
+      ).not.toBe("outcome_unknown");
+      expect(
+        confirmation.code,
+        "B3 确定性 failed UI 错误码不得为空",
+      ).not.toBeNull();
+      expect(
+        confirmation.code,
+        "B3 确定性 failed UI 错误码应等于 job failure_code（response=job）",
+      ).toBe(failureCode);
+    } else if (confirmation.kind !== "outcome_unknown") {
+      expect(
+        confirmation.code,
+        "B3 sent_unknown 的 terminal/chat 错误码必须体现 outcome_unknown",
+      ).toMatch(/outcome_unknown/);
+    }
 
-    await sleep(page, env.b3SettleMs)
+    await sleep(page, env.b3SettleMs);
     const chatPosts = recorder.records.filter(
       (record) =>
-        record.phase === 'request' &&
-        record.source === 'browser' &&
-        record.method === 'POST' &&
-        record.path === projectApiPath(env, '/chat'),
-    )
-    const freshChatPosts = chatPosts.filter((record) => !hasHeader(record, 'last-event-id'))
+        record.phase === "request" &&
+        record.source === "browser" &&
+        record.method === "POST" &&
+        record.path === projectApiPath(env, "/chat"),
+    );
+    const freshChatPosts = chatPosts.filter(
+      (record) => !hasHeader(record, "last-event-id"),
+    );
     expect(
       freshChatPosts.length,
-      'B3 已发送失败不得自动重试 POST /chat（只允许 1 次初始发送）',
-    ).toBe(1)
+      "B3 已发送失败不得自动重试 POST /chat（只允许 1 次初始发送）",
+    ).toBe(1);
     expect(
       freshChatPosts[0]?.requestHeaders !== undefined &&
-        hasHeader(freshChatPosts[0], 'idempotency-key'),
-      'B3 初始发送必须携带 Idempotency-Key',
-    ).toBe(true)
+        hasHeader(freshChatPosts[0], "idempotency-key"),
+      "B3 初始发送必须携带 Idempotency-Key",
+    ).toBe(true);
 
-    const jobsAfterSettle = await getJobs(ctx, token)
+    const jobsAfterSettle = await getJobs(ctx, token);
     const expectedJobIds = new Set(
       [...jobsBefore.map(jobIdentity), jobId].map((value) => value),
-    )
+    );
     const unexpectedJobs = jobsAfterSettle.filter(
       (job) => !expectedJobIds.has(jobIdentity(job)),
-    )
-    expect(unexpectedJobs, 'B3 失败后不得自动创建新 job/重试任务').toEqual([])
+    );
+    expect(unexpectedJobs, "B3 失败后不得自动创建新 job/重试任务").toEqual([]);
 
-    const stable = await fetchJob(ctx, token, jobId)
-    expect(trimmedString(stable.job.status)).toBe('failed')
+    const stable = await fetchJob(ctx, token, jobId);
+    expect(trimmedString(stable.job.status)).toBe("failed");
     const stableFailureCode = ((): string | null => {
-      for (const key of ['failure_code', 'error_code', 'code']) {
-        const value = trimmedString(stable.job[key])
-        if (value !== null) return value
+      for (const key of ["failure_code", "error_code", "code"]) {
+        const value = trimmedString(stable.job[key]);
+        if (value !== null) return value;
       }
-      return extractErrorCode(stable.job)
-    })()
-    expect(stableFailureCode, 'B3 settle 后 failure_code 必须保持确定性').toBe(failureCode)
+      return extractErrorCode(stable.job);
+    })();
+    expect(stableFailureCode, "B3 settle 后 failure_code 必须保持确定性").toBe(
+      failureCode,
+    );
+    expect(
+      stableFailureCode as string,
+      "B3 settle 后 failure_code 必须为稳定码",
+    ).toMatch(STABLE_ERROR_CODE_RE);
     const stableRetryValues = Object.fromEntries(
       retryFields
         .map((key) => [
           key,
-          typeof stable.job[key] === 'number' ? (stable.job[key] as number) : null,
+          typeof stable.job[key] === "number"
+            ? (stable.job[key] as number)
+            : null,
         ])
         .filter(([, value]) => value !== null),
-    )
-    expect(stableRetryValues, 'B3 settle 后重试计数不得增长').toEqual(retryValues)
+    );
+    expect(stableRetryValues, "B3 settle 后重试计数不得增长").toEqual(
+      retryValues,
+    );
 
-    let resolvedSessionId = sessionId
+    let resolvedSessionId = sessionId;
     if (resolvedSessionId === null) {
-      resolvedSessionId = deepFindFirst(stable.job, new Set(['session_id']))
+      resolvedSessionId = deepFindFirst(stable.job, new Set(["session_id"]));
     }
     if (resolvedSessionId !== null) {
-      await fetchSessionDetail(ctx, token, resolvedSessionId, 'B3')
+      await fetchSessionDetail(ctx, token, resolvedSessionId, "B3", {
+        forbidPositiveUsage: true,
+      });
     }
 
-    const dom = await captureDomEvidence(page, recorder, testInfo, 'b3', frame)
-    assertNoZeroUsageLabel(dom.domText, 'B3')
+    const dom = await captureDomEvidence(page, recorder, testInfo, "b3", frame);
+    assertNoZeroUsageLabel(dom.domText, "B3");
 
     const afterAudit = await fetchAudit(
       recorder,
       request,
       token,
       { job_id: jobId, limit: 200 },
-      'B3 default audit by job',
-    )
-    const defaultEvents = afterAudit.json?.events ?? []
-    const defaultTypes = new Set(defaultEvents.map((event) => String(event.event_type ?? '')))
+      "B3 default audit by job",
+    );
+    const defaultEvents = afterAudit.json?.events ?? [];
+    const defaultTypes = new Set(
+      defaultEvents.map((event) => String(event.event_type ?? "")),
+    );
     expect(
-      [...defaultTypes].some(
-        (type) => type === 'external_failed' || type === 'external_outcome_unknown',
-      ),
-      `B3 审计应包含 external_failed 或 external_outcome_unknown：${JSON.stringify([...defaultTypes])}`,
-    ).toBe(true)
-    expect(
-      defaultTypes.has('external_completed'),
-      'B3 已发送失败审计不得声称 external_completed',
-    ).toBe(false)
+      defaultTypes.has("external_completed"),
+      "B3 已发送失败审计不得声称 external_completed",
+    ).toBe(false);
+    const externalFailedForJob = defaultEvents.filter(
+      (event) =>
+        String(event.event_type) === "external_failed" &&
+        (event.job_id === undefined ||
+          event.job_id === null ||
+          String(event.job_id) === jobId),
+    );
+    const externalOutcomeForJob = defaultEvents.filter(
+      (event) =>
+        String(event.event_type) === "external_outcome_unknown" &&
+        String(event.job_id) === jobId,
+    );
+    if (outcomeMode === "deterministic_failed") {
+      const failedEvent = externalFailedForJob.find(
+        (event) => String(event.status) === "failed",
+      );
+      expect(
+        failedEvent,
+        `B3 确定性失败审计应包含该 job 的 external_failed/status=failed：${JSON.stringify(defaultEvents)}`,
+      ).toBeDefined();
+      expect(
+        defaultTypes.has("external_outcome_unknown"),
+        "B3 确定性失败审计不得包含 external_outcome_unknown",
+      ).toBe(false);
+      if (failedEvent !== undefined) {
+        const detailFailure = isRecord(failedEvent.detail)
+          ? trimmedString(failedEvent.detail.failure_code)
+          : null;
+        expect(
+          detailFailure,
+          "B3 external_failed.detail.failure_code 必须存在",
+        ).not.toBeNull();
+        expect(
+          detailFailure as string,
+          "B3 external_failed.detail.failure_code 稳定码",
+        ).toMatch(STABLE_ERROR_CODE_RE);
+        expect(
+          failedEvent.token_usage ?? null,
+          "B3 失败外发审计 token_usage 应为未知/空",
+        ).toBeNull();
+      }
+    } else {
+      const unknownEvent = externalOutcomeForJob.find(
+        (event) => String(event.status) === "outcome_unknown",
+      );
+      expect(
+        unknownEvent,
+        `B3 sent_unknown 审计应包含该 job 的 external_outcome_unknown/status=outcome_unknown：${JSON.stringify(defaultEvents)}`,
+      ).toBeDefined();
+      expect(
+        externalFailedForJob.some((event) => String(event.status) === "failed"),
+        "B3 sent_unknown 审计不得同时声称 external_failed/failed",
+      ).toBe(false);
+      if (unknownEvent !== undefined) {
+        const detailFailure = isRecord(unknownEvent.detail)
+          ? trimmedString(unknownEvent.detail.failure_code)
+          : null;
+        expect(
+          detailFailure,
+          "B3 external_outcome_unknown.detail.failure_code 必须存在",
+        ).not.toBeNull();
+        expect(
+          detailFailure as string,
+          "B3 external_outcome_unknown.detail.failure_code 必须体现 outcome_unknown",
+        ).toMatch(/outcome_unknown/);
+        expect(
+          unknownEvent.token_usage ?? null,
+          "B3 outcome_unknown 外发审计 token_usage 应为未知/空",
+        ).toBeNull();
+      }
+    }
     expect(
       scanUsageNumbers(afterAudit.json).positive,
-      'B3 审计 token_usage 不得伪造正数 usage',
-    ).toEqual([])
+      "B3 审计 token_usage 不得伪造正数 usage",
+    ).toEqual([]);
 
     const explicitFailed = await fetchAudit(
       recorder,
       request,
       token,
-      { job_id: jobId, event_types: ['job.failed'], limit: 200 },
-      'B3 explicit job.failed',
-    )
+      { job_id: jobId, event_types: ["job.failed"], limit: 200 },
+      "B3 explicit job.failed",
+    );
     const jobFailedEvents = (explicitFailed.json?.events ?? []).filter(
-      (event) => String(event.event_type) === 'job.failed',
-    )
-    expect(jobFailedEvents.length, 'B3 确定性 failed 应有 job.failed 审计').toBeGreaterThan(0)
+      (event) => String(event.event_type) === "job.failed",
+    );
     expect(
-      jobFailedEvents.some((event) => String(event.status) === 'failed'),
+      jobFailedEvents.length,
+      "B3 failed 终态应有 job.failed 审计",
+    ).toBeGreaterThan(0);
+    expect(
+      jobFailedEvents.some((event) => String(event.status) === "failed"),
       `B3 job.failed 终态应为 failed：${JSON.stringify(jobFailedEvents)}`,
-    ).toBe(true)
+    ).toBe(true);
     expect(
       jobFailedEvents.filter((event) => String(event.job_id) === jobId).length,
-      'B3 job.failed 应绑定该 job',
-    ).toBeGreaterThan(0)
+      "B3 job.failed 应绑定该 job",
+    ).toBeGreaterThan(0);
 
     const explicitCancel = await fetchAudit(
       recorder,
       request,
       token,
-      { job_id: jobId, event_types: ['job.cancelled'], limit: 200 },
-      'B3 explicit job.cancelled',
-    )
+      { job_id: jobId, event_types: ["job.cancelled"], limit: 200 },
+      "B3 explicit job.cancelled",
+    );
     expect(
       (explicitCancel.json?.events ?? []).filter(
-        (event) => event.job_id === jobId && String(event.event_type) === 'job.cancelled',
+        (event) =>
+          event.job_id === jobId &&
+          String(event.event_type) === "job.cancelled",
       ),
-      'B3 失败路径不得写入 job.cancelled',
-    ).toEqual([])
+      "B3 失败路径不得写入 job.cancelled",
+    ).toEqual([]);
 
-    const addedAfterBaseline = newEvents(auditBefore, afterAudit.json?.events ?? [])
-    const summaryPath = await writeSummary(testInfo, 'b3', {
+    const addedAfterBaseline = newEvents(
+      auditBefore,
+      afterAudit.json?.events ?? [],
+    );
+    recorder.setSummary({
       jobId,
       sessionId: resolvedSessionId,
-      status: 'failed',
+      outcomeMode,
+      status: "failed",
       failureCode,
       retryValues,
       jobUsageValues: jobUsage.values,
       outcomeConfirmation: confirmation,
       freshChatPosts: freshChatPosts.length,
-      chatIdempotencyHeaders: freshChatPosts.map((record) => record.requestHeaders?.['idempotency-key'] ?? null),
+      chatIdempotencyHeaders: freshChatPosts.map(
+        (record) => record.requestHeaders?.["idempotency-key"] ?? null,
+      ),
       auditEventTypes: [...defaultTypes],
       defaultAuditEvents: defaultEvents,
       addedAfterBaseline,
-      lifecycle: recorder.lifecycle,
-      steps: recorder.steps,
-    })
-    recorder.mark('b3-summary', { summaryPath })
-    await recorder.flush(testInfo, 'b3')
-  })
-})
+    });
+  });
+});
 
-test('B4 受限 detail/SSE/lookup 无真实 usage，UI 不显示 0 in / 0 out', async ({
+test("B4 受限 detail/SSE/lookup 无真实 usage，UI 不显示 0 in / 0 out", async ({
   page,
   request,
 }, testInfo) => {
-  test.setTimeout(300_000)
-  activeRequest = request
-  await withG5d(page, request, testInfo, 'b4', async (ctx) => {
-    const { recorder, host } = ctx
-    const { frame, token } = host
+  test.setTimeout(300_000);
+  await withG5d(page, request, testInfo, "b4", async (ctx) => {
+    const { recorder, host } = ctx;
+    const { frame, token } = host;
     const restrictedSessionId = requireG5dValue(
       env.b4SessionId,
-      'RD_E2E_G5D_RESTRICTED_SESSION_ID',
-      'B4 真实受限会话',
-    )
+      "RD_E2E_G5D_RESTRICTED_SESSION_ID",
+      "B4 真实受限会话",
+    );
     const lookupToken = requireG5dValue(
       env.b4LookupToken,
-      'RD_E2E_G5D_RESTRICTED_DRAFT_TOKEN',
-      'B4 受限 submission lookup',
-    )
+      "RD_E2E_G5D_RESTRICTED_DRAFT_TOKEN",
+      "B4 受限 submission lookup",
+    );
     const sseFixture = loadRestrictedSseFixture(
       env.b4SseFixturePath,
-      'RD_E2E_G5D_RESTRICTED_SSE_FIXTURE',
-    )
+      "RD_E2E_G5D_RESTRICTED_SSE_FIXTURE",
+    );
 
     // 1) 打开真实受限会话 UI。
-    await openRestrictedConversation(frame, page, recorder)
-    const titleText = await frame.getByTestId('rdlens-target-conversation-title').innerText().catch(() => '')
-    const restrictedHint = await frame.locator('[data-testid="chat-restricted-message"]').allInnerTexts()
-    const domBefore = await captureDomEvidence(page, recorder, testInfo, 'b4', frame)
-    assertNoZeroUsageLabel(domBefore.domText, 'B4 initial restricted conversation')
-    expect(restrictedHint.length, 'B4 受限会话 UI 应显示受限提示').toBeGreaterThan(0)
+    await openRestrictedConversation(frame, page, recorder);
+    const titleText = await frame
+      .getByTestId("rdlens-target-conversation-title")
+      .innerText()
+      .catch(() => "");
+    const restrictedHint = await frame
+      .locator('[data-testid="chat-restricted-message"]')
+      .allInnerTexts();
+    const domBefore = await captureDomEvidence(
+      page,
+      recorder,
+      testInfo,
+      "b4",
+      frame,
+    );
+    assertNoZeroUsageLabel(
+      domBefore.domText,
+      "B4 initial restricted conversation",
+    );
+    expect(
+      restrictedHint.length,
+      "B4 受限会话 UI 应显示受限提示",
+    ).toBeGreaterThan(0);
 
-    // 2) 受限 detail（带 session contract + context-execution 头）无真实 usage、无 context_assembly。
+    recorder.registerSecret(lookupToken);
+
+    // 2) 受限 detail（带 session contract + context-execution 头）无真实 usage、无 context_assembly，
+    //    但保留 model_calls / 受限投影；正值 usage 与敏感键均禁止。
     const detail = await apiCall(
       recorder,
       request,
       token,
       `/chat/sessions/${encodeURIComponent(restrictedSessionId)}`,
       { extraHeaders: SESSION_HEADERS },
-    )
-    expectApiStatus(detail, 200, 'B4 restricted detail')
-    const detailUsage = scanUsageNumbers(detail.json)
+    );
+    expectApiStatus(detail, 200, "B4 restricted detail");
+    const detailUsage = scanUsageNumbers(detail.json);
     expect(
       detailUsage.positive,
       `B4 受限 detail 泄露正数 usage：${JSON.stringify(detailUsage.positive)}`,
-    ).toEqual([])
-    const detailKeyPaths = collectKeyPaths(detail.json, (key) => FORBIDDEN_RESTRICTED_KEYS.has(key))
-    expect(detailKeyPaths, 'B4 受限 detail 不得带 context_assembly/敏感键').toEqual([])
-    const modelCallsPaths = collectKeyPaths(detail.json, (key) => key === 'model_calls')
-    expect(modelCallsPaths.length, 'B4 受限 detail 应保留 model_calls').toBeGreaterThan(0)
-    const detailMessages = extractArray(detail.json).filter(isRecord)
-    const restrictedRows = detailMessages.filter(
-      (message) => message.record_visibility === 'restricted',
-    )
-    expect(restrictedRows.length, 'B4 受限会话 detail 应包含受限消息行').toBeGreaterThan(0)
-    for (const row of restrictedRows) {
-      const rowUsage = scanUsageNumbers(row)
-      expect(rowUsage.positive, 'B4 受限消息行不得含正数 usage').toEqual([])
+    ).toEqual([]);
+    assertRestrictedPayload(detail.json, "B4 restricted detail");
+    const detailKeyPaths = collectKeyPaths(detail.json, (key) =>
+      FORBIDDEN_RESTRICTED_KEYS.has(key),
+    );
+    expect(detailKeyPaths, "B4 受限 detail 不得带 context_assembly").toEqual(
+      [],
+    );
+    const modelCallsPaths = collectKeyPaths(
+      detail.json,
+      (key) => key === "model_calls",
+    );
+    expect(
+      modelCallsPaths.length,
+      "B4 受限 detail 应保留 model_calls",
+    ).toBeGreaterThan(0);
+    const restrictedRows: Record<string, unknown>[] = [];
+    walkRecords(detail.json, (record) => {
+      if (record.record_visibility === "restricted")
+        restrictedRows.push(record);
+    });
+    expect(
+      restrictedRows.length,
+      "B4 受限会话 detail 应包含受限消息行",
+    ).toBeGreaterThan(0);
+    expect(
+      restrictedRows.some(
+        (row) =>
+          row.role === "assistant" &&
+          (row.content === null || row.content === ""),
+      ),
+      "B4 受限 detail 应包含隐藏原文的受限 assistant 行",
+    ).toBe(true);
+    for (const [index, row] of restrictedRows.entries()) {
+      assertRestrictedPayload(row, `B4 restricted row[${index}]`);
+      if ("usage" in row && row.usage !== null) {
+        assertRestrictedUsage(row.usage, `B4 restricted row[${index}]`);
+      }
     }
 
-    // 3) 受限 submission lookup 无真实 usage。
+    // 3) 受限 submission lookup 无真实 usage，保留受限投影且无 context_assembly。
     const lookup = await apiCall(
       recorder,
       request,
       token,
       `/chat/sessions/${encodeURIComponent(restrictedSessionId)}/submissions/${encodeURIComponent(lookupToken)}`,
       { extraHeaders: SESSION_HEADERS },
-    )
-    expectApiStatus(lookup, 200, 'B4 restricted submission lookup')
-    const lookupUsage = scanUsageNumbers(lookup.json)
+    );
+    expectApiStatus(lookup, 200, "B4 restricted submission lookup");
+    const lookupUsage = scanUsageNumbers(lookup.json);
     expect(
       lookupUsage.positive,
       `B4 受限 lookup 泄露正数 usage：${JSON.stringify(lookupUsage.positive)}`,
-    ).toEqual([])
-    const lookupKeyPaths = collectKeyPaths(lookup.json, (key) => FORBIDDEN_RESTRICTED_KEYS.has(key))
-    expect(lookupKeyPaths, 'B4 受限 lookup 不得带 context_assembly/敏感键').toEqual([])
+    ).toEqual([]);
+    assertRestrictedPayload(lookup.json, "B4 restricted lookup");
+    const lookupKeyPaths = collectKeyPaths(lookup.json, (key) =>
+      FORBIDDEN_RESTRICTED_KEYS.has(key),
+    );
+    expect(lookupKeyPaths, "B4 受限 lookup 不得带 context_assembly").toEqual(
+      [],
+    );
 
-    // 4) 受限 SSE（初始 + Last-Event-ID replay）。
-    const ssePath = sseFixture.path ?? '/chat'
+    // 4) 受限 SSE（初始 + Last-Event-ID replay：cursor=0 与 cursor=last/max）。
+    const ssePath = sseFixture.path ?? "/chat";
     const baseSseHeaders: Record<string, string> = {
       Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      'X-Research-Contract': 'c05-v1',
+      "Content-Type": "application/json",
+      "X-Research-Contract": "c05-v1",
       ...SESSION_HEADERS,
-      'Idempotency-Key': sseFixture.idempotency_key ?? `g5d-b4-${randomUUID()}`,
+      "Idempotency-Key": sseFixture.idempotency_key ?? `g5d-b4-${randomUUID()}`,
       ...(sseFixture.headers ?? {}),
-    }
+    };
     const initialSse = await recorder.call(request, apiUrl(env, ssePath), {
-      method: 'POST',
+      method: "POST",
       headers: baseSseHeaders,
       data: sseFixture.body,
       timeoutMs: 60_000,
-    })
-    expect(initialSse.status, `B4 restricted SSE 应 200：${initialSse.text.slice(0, 400)}`).toBe(200)
+    });
     expect(
-      (initialSse.headers['content-type'] ?? '').toLowerCase(),
-      'B4 restricted SSE content-type 应为 text/event-stream',
-    ).toContain('text/event-stream')
-    const initialFrames = parseSseFrames(initialSse.text)
-    expect(initialFrames.length, 'B4 restricted SSE 应包含事件帧').toBeGreaterThan(0)
-    for (const frame of initialFrames) {
-      expect(
-        ['answer', 'usage', 'done'],
-        `B4 restricted SSE 只允许 answer/usage/done：${JSON.stringify(frame)}`,
-      ).toContain(String(frame.type))
-    }
-    const forbiddenInitial = collectKeyPaths(
+      initialSse.status,
+      `B4 restricted SSE 应 200：${initialSse.text.slice(0, 400)}`,
+    ).toBe(200);
+    expect(
+      (initialSse.headers["content-type"] ?? "").toLowerCase(),
+      "B4 restricted SSE content-type 应为 text/event-stream",
+    ).toContain("text/event-stream");
+    const initialFrames = parseSseFrames(initialSse.text);
+    const initialSseCheck = assertRestrictedSseFrames(
       initialFrames,
-      (key) => key === 'citations' || key === 'thinking' || key === 'context_report' || key === 'verification' || key === 'degradations' || key === 'context_assembly',
-    )
-    expect(forbiddenInitial, 'B4 restricted SSE 不得包含真实/敏感字段').toEqual([])
-    const usageFrames = initialFrames.filter((frame) => String(frame.type) === 'usage')
-    expect(usageFrames.length, 'B4 restricted SSE 应包含 usage 帧（0/0 哨兵）').toBeGreaterThan(0)
-    for (const usageFrame of usageFrames) {
-      const usageValue = isRecord(usageFrame.usage) ? usageFrame.usage : usageFrame
-      const input = typeof usageValue.input_tokens === 'number' ? usageValue.input_tokens : null
-      const output = typeof usageValue.output_tokens === 'number' ? usageValue.output_tokens : null
-      expect(input, 'B4 restricted SSE usage.input_tokens 应为 0 哨兵').toBe(0)
-      expect(output, 'B4 restricted SSE usage.output_tokens 应为 0 哨兵').toBe(0)
-    }
-    for (const frame of initialFrames.filter((item) => String(item.type) === 'answer')) {
-      expect(String(frame.delta ?? ''), 'B4 restricted SSE answer.delta 必须为空').toBe('')
-    }
-    const initialUsageScan = scanUsageNumbers(initialFrames)
+      "B4 restricted SSE initial",
+    );
+    const maxEventId = initialSseCheck.maxEventId;
+    expect(maxEventId, "B4 restricted SSE 帧应带 event_id").toBeGreaterThan(0);
     expect(
-      initialUsageScan.positive,
-      `B4 restricted SSE 泄露正数 usage：${JSON.stringify(initialUsageScan.positive)}`,
-    ).toEqual([])
-    const maxEventId = Math.max(
-      ...initialFrames
-        .map((frame) => Number(frame.event_id))
-        .filter((value) => Number.isFinite(value)),
-      0,
-    )
-    expect(maxEventId, 'B4 restricted SSE 帧应带 event_id').toBeGreaterThan(0)
-    const cursor = sseFixture.last_event_id !== undefined ? Number(sseFixture.last_event_id) : maxEventId
-    expect(Number.isFinite(cursor), 'B4 restricted SSE 重连 cursor 必须是数字').toBe(true)
-    const replaySse = await recorder.call(request, apiUrl(env, ssePath), {
-      method: 'POST',
-      headers: { ...baseSseHeaders, 'Last-Event-ID': String(cursor) },
-      data: sseFixture.body,
-      timeoutMs: 60_000,
-    })
-    expect(replaySse.status, `B4 restricted SSE replay 应 200：${replaySse.text.slice(0, 400)}`).toBe(200)
-    const replayFrames = parseSseFrames(replaySse.text)
-    expect(replayFrames.length, 'B4 restricted SSE replay 应返回事件帧').toBeGreaterThan(0)
-    for (const frame of replayFrames) {
-      expect(['answer', 'usage', 'done'], `B4 restricted SSE replay 只允许受控帧：${JSON.stringify(frame)}`).toContain(String(frame.type))
-      const eventId = Number(frame.event_id)
-      if (Number.isFinite(eventId)) {
-        expect(eventId, 'B4 restricted SSE replay 不得重放 cursor 及之前事件').toBeGreaterThan(cursor)
-      }
-    }
-    if (cursor >= maxEventId) {
+      initialFrames.filter((frame) => String(frame.type) === "usage").length,
+      "B4 restricted SSE 应包含 usage 帧（0/0 哨兵）",
+    ).toBeGreaterThan(0);
+
+    const configuredCursor =
+      sseFixture.last_event_id !== undefined &&
+      Number.isFinite(Number(sseFixture.last_event_id))
+        ? Number(sseFixture.last_event_id)
+        : maxEventId;
+    expect(
+      Number.isFinite(configuredCursor) && configuredCursor >= 0,
+      "B4 restricted SSE 重连 cursor 必须是非负数字",
+    ).toBe(true);
+    const replayCursors = Array.from(new Set([0, configuredCursor]));
+    const replays: Array<{
+      cursor: number;
+      status: number;
+      frames: Record<string, unknown>[];
+      eventIds: number[];
+      evidenceFile: string;
+    }> = [];
+    for (const replayCursor of replayCursors) {
+      const replaySse = await recorder.call(request, apiUrl(env, ssePath), {
+        method: "POST",
+        headers: { ...baseSseHeaders, "Last-Event-ID": String(replayCursor) },
+        data: sseFixture.body,
+        timeoutMs: 60_000,
+      });
       expect(
-        replayFrames.every((frame) => String(frame.type) === 'done'),
-        'B4 cursor 已到终态时 restricted SSE replay 应只返回 done',
-      ).toBe(true)
+        replaySse.status,
+        `B4 restricted SSE replay(cursor=${replayCursor}) 应 200：${replaySse.text.slice(0, 400)}`,
+      ).toBe(200);
+      expect(
+        (replaySse.headers["content-type"] ?? "").toLowerCase(),
+        `B4 restricted SSE replay(cursor=${replayCursor}) content-type 应为 text/event-stream`,
+      ).toContain("text/event-stream");
+      const replayFrames = parseSseFrames(replaySse.text);
+      const replayCheck = assertRestrictedSseFrames(
+        replayFrames,
+        `B4 restricted SSE replay(cursor=${replayCursor})`,
+        { cursor: replayCursor },
+      );
+      const evidenceFile = `restricted-sse-replay-${replayCursor}.json`;
+      await writeG5dEvidenceJson(
+        testInfo,
+        "b4",
+        evidenceFile,
+        {
+          cursor: replayCursor,
+          status: replaySse.status,
+          frames: replayFrames,
+        },
+        recorder,
+      );
+      replays.push({
+        cursor: replayCursor,
+        status: replaySse.status,
+        frames: replayFrames,
+        eventIds: replayCheck.eventIds,
+        evidenceFile,
+      });
     }
     expect(
-      scanUsageNumbers(replayFrames).positive,
-      'B4 restricted SSE replay 不得含正数 usage',
-    ).toEqual([])
-    expect(
-      collectKeyPaths(
-        replayFrames,
-        (key) => key === 'citations' || key === 'thinking' || key === 'context_report' || key === 'context_assembly' || key === 'verification' || key === 'degradations',
-      ),
-      'B4 restricted SSE replay 不得包含真实/敏感字段',
-    ).toEqual([])
+      replays.length,
+      "B4 至少一次 Last-Event-ID 重放（含 cursor=0）",
+    ).toBeGreaterThan(0);
 
     // 5) 刷新 / 重连后 UI 仍不显示 `0 in / 0 out`，仍为受限展示。
-    await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(frame.getByTestId('rdlens-target-shell')).toBeVisible({ timeout: 90_000 })
-    await expect(frame.getByTestId('rdlens-target-main')).toBeVisible({ timeout: 30_000 })
-    await openRestrictedConversation(frame, page, recorder)
-    const domAfterReload = await captureDomEvidence(page, recorder, testInfo, 'b4', frame)
-    assertNoZeroUsageLabel(domAfterReload.domText, 'B4 after reload')
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(frame.getByTestId("rdlens-target-shell")).toBeVisible({
+      timeout: 90_000,
+    });
+    await expect(frame.getByTestId("rdlens-target-main")).toBeVisible({
+      timeout: 30_000,
+    });
+    await openRestrictedConversation(frame, page, recorder);
+    const domAfterReload = await captureDomEvidence(
+      page,
+      recorder,
+      testInfo,
+      "b4",
+      frame,
+    );
+    assertNoZeroUsageLabel(domAfterReload.domText, "B4 after reload");
     expect(
       await frame.locator('[data-testid="chat-restricted-message"]').count(),
-      'B4 刷新重连后受限提示仍应存在',
-    ).toBeGreaterThan(0)
+      "B4 刷新重连后受限提示仍应存在",
+    ).toBeGreaterThan(0);
 
-    const evidenceDir = join(
-      dirname(dirname(testInfo.file)),
-      '.artifacts',
-      'real-backend',
-      'g5d',
-      'b4',
-    )
-    mkdirSync(evidenceDir, { recursive: true })
-    writeFileSync(
-      join(evidenceDir, 'restricted-sse-initial.json'),
-      JSON.stringify({ status: initialSse.status, frames: initialFrames }, null, 2),
-    )
-    writeFileSync(
-      join(evidenceDir, 'restricted-sse-replay.json'),
-      JSON.stringify({ status: replaySse.status, cursor, frames: replayFrames }, null, 2),
-    )
-    writeFileSync(
-      join(evidenceDir, 'restricted-detail.json'),
-      JSON.stringify(redactForEvidence(detail.json), null, 2),
-    )
-    writeFileSync(
-      join(evidenceDir, 'restricted-lookup.json'),
-      JSON.stringify(redactForEvidence(lookup.json), null, 2),
-    )
+    const sseInitialEvidence = await writeG5dEvidenceJson(
+      testInfo,
+      "b4",
+      "restricted-sse-initial.json",
+      { status: initialSse.status, frames: initialFrames },
+      recorder,
+    );
+    const detailEvidence = await writeG5dEvidenceJson(
+      testInfo,
+      "b4",
+      "restricted-detail.json",
+      detail.json,
+      recorder,
+    );
+    const lookupEvidence = await writeG5dEvidenceJson(
+      testInfo,
+      "b4",
+      "restricted-lookup.json",
+      lookup.json,
+      recorder,
+    );
 
-    const summaryPath = await writeSummary(testInfo, 'b4', {
+    recorder.setSummary({
       restrictedSessionId,
       titleText,
       restrictedHintCount: restrictedHint.length,
@@ -1374,226 +2240,379 @@ test('B4 受限 detail/SSE/lookup 无真实 usage，UI 不显示 0 in / 0 out', 
       lookupUsageValues: lookupUsage.values,
       sseStatus: initialSse.status,
       sseFrameTypes: initialFrames.map((frame) => frame.type),
-      sseCursor: cursor,
-      replayFrameTypes: replayFrames.map((frame) => frame.type),
+      sseEventIds: initialSseCheck.eventIds,
       initialMaxEventId: maxEventId,
-      reloadedDomZeroLabel: !/0\s*in\s*\/\s*0\s*out/i.test(domAfterReload.domText),
-      lifecycle: recorder.lifecycle,
-      steps: recorder.steps,
-    })
-    recorder.mark('b4-summary', { summaryPath })
-    await recorder.flush(testInfo, 'b4')
-  })
-})
+      replays: replays.map((replay) => ({
+        cursor: replay.cursor,
+        status: replay.status,
+        frameTypes: replay.frames.map((frame) => frame.type),
+        eventIds: replay.eventIds,
+        evidenceFile: replay.evidenceFile,
+      })),
+      evidenceFiles: [
+        sseInitialEvidence,
+        ...replays.map((replay) => replay.evidenceFile),
+        detailEvidence,
+        lookupEvidence,
+      ],
+      reloadedDomZeroLabel: !/0\s*in\s*\/\s*0\s*out/i.test(
+        domAfterReload.domText,
+      ),
+    });
+  });
+});
 
-function redactForEvidence(payload: unknown): unknown {
-  return payload
-}
-
-test('B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送', async ({ page, request }, testInfo) => {
-  test.setTimeout(300_000)
-  activeRequest = request
-  await withG5d(page, request, testInfo, 'b5', async (ctx) => {
-    const { recorder, lifecycle, host } = ctx
-    const { frame, token } = host
+test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", async ({
+  page,
+  request,
+}, testInfo) => {
+  test.setTimeout(480_000);
+  await withG5d(page, request, testInfo, "b5", async (ctx) => {
+    const { recorder, lifecycle, host } = ctx;
+    const { frame, token } = host;
     const noteId = requireG5dValue(
       env.b5NoteId,
-      'RD_E2E_G5D_B5_NOTE_ID',
-      'B5 真实笔记（备注/Writing 草稿）',
-    )
-    const modelId = env.b5ModelId ?? env.b2ModelId ?? env.b3ModelId
-    if (modelId !== null) {
-      await selectModelAndConsent(frame, page, env, recorder, modelId)
-    } else {
-      recorder.mark('b5-model-not-selected', {
-        note: '使用环境预置的已确认模型/同意；如需 UI 选择请设 RD_E2E_G5D_B5_MODEL_ID',
-      })
-    }
-    const jobsBefore = await getJobs(ctx, token)
-    const auditBefore = await baselineAudit(ctx, token, 'B5 baseline audit')
+      "RD_E2E_G5D_B5_NOTE_ID",
+      "B5 真实笔记（备注/Writing 草稿）",
+    );
+    const modelId = requireG5dValue(
+      env.b5ModelId,
+      "RD_E2E_G5D_B5_MODEL_ID",
+      "B5 真实模型（必须选定后才能验证 resume）",
+    );
+    await selectModelAndConsent(frame, page, env, recorder, modelId);
 
-    // 打开真实 writing 入口并进入 compose 对话框（不发送）。
-    await closeRightPaneIfOpen(frame)
-    await frame.getByTestId('rdlens-target-outcomes-trigger').click()
-    await expect(frame.getByTestId('rdlens-target-outcomes-panel')).toBeVisible({ timeout: 20_000 })
-    await expect(frame.getByTestId(`note-catalog-row-${noteId}`)).toBeVisible({ timeout: 30_000 })
-    await frame.getByTestId(`note-open-${noteId}`).click()
-    await expect(frame.getByTestId('note-editor')).toBeVisible({ timeout: 20_000 })
-    const writeFull = frame.getByTestId('note-editor-write-full')
-    await expect(writeFull).toBeVisible({ timeout: 20_000 })
-    await expect(writeFull).toBeEnabled({ timeout: 30_000 })
-    await writeFull.click()
-    await expect(frame.getByTestId('writing-compose-dialog')).toBeVisible({ timeout: 20_000 })
-    // resume 优先：已有待续跑分段任务时 UI 显示 `writing-resume-job`；
-    // 否则走同一 `POST .../writing`（可按 fixture 预置 resume 态）。
-    const resumeButton = frame.getByTestId('writing-resume-job')
-    const writingSend = frame.getByTestId('writing-send')
-    let writingEntry: 'resume-job' | 'send' = 'send'
-    await waitForFunction(
-      page,
-      async () => {
-        for (const [testId, entry] of [
-          ['writing-resume-job', 'resume-job'],
-          ['writing-send', 'send'],
-        ] as const) {
-          const candidate = frame.getByTestId(testId)
-          if (
-            (await candidate.isVisible().catch(() => false)) &&
-            (await candidate.isEnabled().catch(() => false))
-          ) {
-            return { testId, entry }
-          }
-        }
-        return null
+    // 打开真实 writing 入口并进入 compose 对话框。
+    await closeRightPaneIfOpen(frame);
+    await frame.getByTestId("rdlens-target-outcomes-trigger").click();
+    await expect(frame.getByTestId("rdlens-target-outcomes-panel")).toBeVisible(
+      {
+        timeout: 20_000,
       },
-      45_000,
-      400,
-      '等待 writing 发送/恢复按钮可用',
-    )
-    if (await resumeButton.isVisible().catch(() => false)) {
-      writingEntry = 'resume-job'
-    } else {
-      await expect(writingSend).toBeVisible({ timeout: 20_000 })
-      await expect(writingSend).toBeEnabled({ timeout: 45_000 })
-    }
-    recorder.mark('b5-writing-entry', { entry: writingEntry })
+    );
+    await expect(frame.getByTestId(`note-catalog-row-${noteId}`)).toBeVisible({
+      timeout: 30_000,
+    });
+    await frame.getByTestId(`note-open-${noteId}`).click();
+    await expect(frame.getByTestId("note-editor")).toBeVisible({
+      timeout: 20_000,
+    });
+    const writeFull = frame.getByTestId("note-editor-write-full");
+    await expect(writeFull).toBeVisible({ timeout: 20_000 });
+    await expect(writeFull).toBeEnabled({ timeout: 30_000 });
+    await writeFull.click();
+    await expect(frame.getByTestId("writing-compose-dialog")).toBeVisible({
+      timeout: 20_000,
+    });
 
-    await lifecycle.mutate(env.b5Mode, env.b5SourceId ?? env.sourceId, {})
-    recorder.mark('b5-mutated', { mode: env.b5Mode })
+    const resumeButton = frame.getByTestId("writing-resume-job");
+    const isWritingPost = (resp: Response): boolean => {
+      if (resp.request().method() !== "POST") return false;
+      try {
+        return new URL(resp.url()).pathname.endsWith("/writing");
+      } catch {
+        return false;
+      }
+    };
 
-    const beforeEachWriting = recorder.records.filter(
-      (record) =>
-        record.phase === 'request' &&
-        record.method === 'POST' &&
-        record.path.endsWith('/writing'),
-    ).length
-    const writingResponsePromise = page
-      .waitForResponse(
-        (resp) =>
-          resp.request().method() === 'POST' &&
-          new URL(resp.url()).pathname.endsWith('/writing') &&
-          pathIncludes(resp.url(), '/chat/sessions/'),
-        { timeout: 60_000 },
-      )
-      .then((response) => ({ kind: 'response' as const, response }))
-      .catch(() => null)
-    const consentDialogPromise = frame
-      .getByTestId('egress-consent-dialog')
-      .waitFor({ state: 'visible', timeout: 60_000 })
-      .then(() => ({ kind: 'dialog' as const }))
-      .catch(() => null)
-    recorder.mark('writing-send-clicked', { entry: writingEntry })
-    if (writingEntry === 'resume-job') await resumeButton.click()
-    else await writingSend.click()
-    const outcome = await Promise.race([writingResponsePromise, consentDialogPromise])
-    if (outcome === null) throw new Error('B5: 点击写作发送后既无 POST .../writing 响应也无 consent 对话框')
-    let responseStatus: number | null = null
-    let responseCode: string | null = null
-    let domError: { code: string; testId: string | null } | null = null
-    let dialogBlocked = false
-    if (outcome.kind === 'dialog') {
-      await sleep(page, 1_200)
-      dialogBlocked = true
+    // 可续跑入口只在 compose 的 stage=error/cancelled 且 resumeJobId 非空时出现。
+    // 如果 fixture 尚未在 compose 中留下失败分段任务，则先在未变更权限前用同一
+    // 真实 UI 建立基线失败任务；绝不把“撤权后的 resume 点击”回退成 writing-send。
+    let baselinePreparation: "preexisting-resume" | "baseline-failed-job" =
+      "preexisting-resume";
+    let baselineJobId: string | null = null;
+    let baselineJobStatus: string | null = null;
+    if (!(await resumeButton.isVisible().catch(() => false))) {
+      baselinePreparation = "baseline-failed-job";
+      const query = frame.getByTestId("writing-query");
+      await expect(query).toBeVisible({ timeout: 20_000 });
+      await query.fill(`G5-D B5 预置失败分段任务 ${randomUUID().slice(0, 8)}`);
+      const baselineSend = frame.getByTestId("writing-send");
+      await expect(baselineSend).toBeVisible({ timeout: 20_000 });
+      await expect(baselineSend).toBeEnabled({ timeout: 45_000 });
+      const baselineJobsBefore = await getJobs(ctx, token);
+      const baselineResponsePromise = page
+        .waitForResponse(isWritingPost, { timeout: 120_000 })
+        .catch(() => null);
+      recorder.mark("b5-baseline-send-clicked");
+      await baselineSend.click();
+      const baselineResponse = await baselineResponsePromise;
+      if (baselineResponse === null) {
+        throw new Error(
+          "B5 前置失败：点击基线写作发送后未出现 POST .../writing 响应（需真实后端与 B5 模型/fixture）",
+        );
+      }
+      const baselineStatus = baselineResponse.status();
+      const baselineBody = await responseJson(baselineResponse);
+      const responseBaselineJobId = deepFindFirst(
+        baselineBody,
+        new Set(["job_id", "jobId"]),
+      );
+      recorder.mark("b5-baseline-submitted", {
+        status: baselineStatus,
+        baselineJobId: responseBaselineJobId,
+      });
       expect(
-        recorder.records.filter(
-          (record) =>
-            record.phase === 'request' &&
-            record.method === 'POST' &&
-            record.path.endsWith('/writing'),
-        ).length,
-        'B5 consent 对话框阻断时不得已发送 POST .../writing',
-      ).toBe(beforeEachWriting)
-      const dialog = frame.getByTestId('egress-consent-dialog')
-      await dialog.getByTestId('egress-consent-cancel').click()
-      await expect(dialog).toBeHidden({ timeout: 10_000 })
-      recorder.mark('b5-consent-dialog-blocked')
+        baselineStatus,
+        "B5 前置基线写作必须被真实后端接受并创建分段任务",
+      ).toBeGreaterThanOrEqual(200);
+      expect(baselineStatus).toBeLessThan(300);
+      const baselineJob = await waitForNewJob(
+        ctx,
+        token,
+        baselineJobsBefore,
+        responseBaselineJobId,
+        page,
+        30_000,
+      );
+      baselineJobId = baselineJob.jobId;
+      recorder.mark("b5-baseline-job-resolved", {
+        baselineJobId,
+        fromResponseBody: responseBaselineJobId !== null,
+      });
+
+      const prep = await waitForFunction(
+        page,
+        async () => {
+          const resume = frame.getByTestId("writing-resume-job");
+          if (
+            (await resume.isVisible().catch(() => false)) &&
+            (await resume.isEnabled().catch(() => false))
+          ) {
+            return { kind: "resume" as const };
+          }
+          const answer = frame.getByTestId("writing-result-answer");
+          if (await answer.isVisible().catch(() => false)) {
+            return { kind: "completed" as const, text: "" };
+          }
+          for (const id of [
+            "writing-submit-error",
+            "writing-compose-error",
+          ] as const) {
+            const errorNode = frame.getByTestId(id);
+            if (await errorNode.isVisible().catch(() => false)) {
+              return {
+                kind: "error" as const,
+                text: await errorNode.innerText().catch(() => ""),
+              };
+            }
+          }
+          return null;
+        },
+        180_000,
+        1_000,
+        "B5 等待基线分段写作任务失败并出现 writing-resume-job",
+      );
+      if (prep.kind !== "resume") {
+        throw new Error(
+          `B5 真实前置未满足：基线写作任务未进入可续跑失败态（${prep.kind}${prep.text ? `: ${prep.text}` : ""}）。` +
+            "B5 模型/fixture 必须让基线分段任务确定性 failed/cancelled；不得回退点击 writing-send 执行撤权后的 resume。",
+        );
+      }
+      const terminal = await waitForJobStatus(
+        ctx,
+        token,
+        baselineJobId,
+        (status) => status === "failed" || status === "cancelled",
+        page,
+        90_000,
+        "B5 等待基线 Job 终态 failed/cancelled",
+      );
+      baselineJobStatus = terminal.status;
+      // 基线 job 在漂移前完成：usage 应为真实非负整数或缺失/未知，
+      // 不得出现负数/非整数/伪造值；不能把未知当零。
+      for (const entry of scanUsageNumbers(terminal.job).values) {
+        expect(
+          Number.isInteger(entry.value) && entry.value >= 0,
+          `B5 基线 job usage 必须为非负整数或未知：${entry.path}=${String(entry.value)}`,
+        ).toBe(true);
+      }
+      recorder.mark("b5-baseline-terminal", {
+        baselineJobId,
+        status: baselineJobStatus,
+      });
+    }
+
+    await expect(
+      resumeButton,
+      "B5 前置：compose 必须显示真实可续跑失败任务入口 writing-resume-job（不得回退 writing-send）",
+    ).toBeVisible({ timeout: 20_000 });
+    await expect(resumeButton).toBeEnabled({ timeout: 45_000 });
+    recorder.mark("b5-resume-ready", {
+      baselinePreparation,
+      baselineJobId,
+      baselineJobStatus,
+    });
+
+    // 基线之后建立 jobs/audit 快照，再触发漂移；后续只允许 resume 请求/拒绝，不允许新任务或自动重试。
+    const jobsBefore = await getJobs(ctx, token);
+    const auditBefore = await baselineAudit(ctx, token, "B5 baseline audit");
+
+    await lifecycle.mutate(env.b5Mode, env.b5SourceId ?? env.sourceId, {});
+    recorder.mark("b5-mutated", { mode: env.b5Mode });
+
+    const browserWritingFilter = (record: HttpRecord): boolean =>
+      record.phase === "request" &&
+      record.source === "browser" &&
+      record.method === "POST" &&
+      record.path.endsWith("/writing");
+    const beforeBrowserWriting =
+      recorder.records.filter(browserWritingFilter).length;
+    const writingResponsePromise = page
+      .waitForResponse(isWritingPost, { timeout: 60_000 })
+      .then((response) => ({ kind: "response" as const, response }))
+      .catch(() => null);
+    const consentDialogPromise = frame
+      .getByTestId("egress-consent-dialog")
+      .waitFor({ state: "visible", timeout: 60_000 })
+      .then(() => ({ kind: "dialog" as const }))
+      .catch(() => null);
+    recorder.mark("b5-resume-clicked");
+    await resumeButton.click();
+    const outcome = await Promise.race([
+      writingResponsePromise,
+      consentDialogPromise,
+    ]);
+    if (outcome === null) {
+      throw new Error(
+        "B5: 点击 writing-resume-job 后既无 POST .../writing 响应也无 consent 对话框",
+      );
+    }
+    let responseStatus: number | null = null;
+    let responseCode: string | null = null;
+    let domError: { code: string; testId: string | null } | null = null;
+    let dialogBlocked = false;
+    if (outcome.kind === "dialog") {
+      expect(
+        env.b5Mode,
+        "B5: 只有 consent 漂移允许由 UI 同意闸门零发送阻断 resume",
+      ).toBe("invalidate_consent");
+      await sleep(page, 1_200);
+      expect(
+        recorder.records.filter(browserWritingFilter).length,
+        "B5 consent 对话框阻断时不得已发送 resume POST .../writing",
+      ).toBe(beforeBrowserWriting);
+      const dialog = frame.getByTestId("egress-consent-dialog");
+      await dialog.getByTestId("egress-consent-cancel").click();
+      await expect(dialog).toBeHidden({ timeout: 10_000 });
+      dialogBlocked = true;
+      recorder.mark("b5-consent-dialog-blocked-resume");
     } else {
-      const response = outcome.response
-      responseStatus = response.status()
-      const body = await responseJson(response)
-      responseCode = responseErrorCodeFromJson(body)
+      const response = outcome.response;
+      responseStatus = response.status();
+      const body = await responseJson(response);
+      responseCode = responseErrorCodeFromJson(body);
       expect(
         responseStatus,
-        `B5 漂移后 resume/writing send 应被稳定拒绝（非 2xx）：${briefResponse(response, recorder)}`,
-      ).toBeGreaterThanOrEqual(400)
-      domError = await waitVisibleErrorDom(frame, page, 30_000)
-      stableErrorAssertion(responseCode, domError.code, 'B5')
-      recorder.mark('b5-rejected', {
+        `B5 漂移后 resume 应被稳定拒绝（非 2xx）：${briefResponse(response, recorder)}`,
+      ).toBeGreaterThanOrEqual(400);
+      domError = await waitVisibleErrorDom(frame, page, 30_000);
+      stableErrorAssertion(
+        responseCode,
+        domError.code,
+        "B5",
+        G5_WRITING_RESUME_DRIFT_CODES,
+      );
+      recorder.mark("b5-rejected", {
         status: responseStatus,
         responseCode,
         domCode: domError.code,
         domTestId: domError.testId,
-      })
+      });
     }
 
-    await sleep(page, 2_000)
-    const writingRequests = recorder.records.filter(
-      (record) =>
-        record.phase === 'request' &&
-        record.source === 'browser' &&
-        record.method === 'POST' &&
-        record.path.endsWith('/writing'),
-    )
+    await sleep(page, 2_000);
+    const newWritingRequests = recorder.records
+      .filter(browserWritingFilter)
+      .slice(beforeBrowserWriting);
     expect(
-      writingRequests.length,
-      'B5 拒绝/零发送路径不得自动重试 writing POST',
-    ).toBe(beforeEachWriting + (dialogBlocked ? 0 : 1))
+      newWritingRequests.length,
+      "B5 拒绝/零发送路径不得自动重试 resume POST .../writing",
+    ).toBe(dialogBlocked ? 0 : 1);
 
-    const jobsAfter = await getJobs(ctx, token)
+    let resumeHeader: string | null = null;
+    let resumeContextMode: string | null = null;
+    if (!dialogBlocked) {
+      const resumeRequest = newWritingRequests[0];
+      expect(resumeRequest, "B5 必须捕获真实 resume POST 请求").toBeDefined();
+      const headers = resumeRequest?.requestHeaders ?? {};
+      resumeHeader = headers["x-research-writing-resume"] ?? null;
+      resumeContextMode = headers["x-research-writing-context"] ?? null;
+      expect(
+        resumeHeader,
+        "B5 resume 请求必须携带 X-Research-Writing-Resume: <failed_job_id>",
+      ).not.toBeNull();
+      expect(
+        resumeHeader ?? "",
+        "B5 X-Research-Writing-Resume 必须为 job_<id>",
+      ).toMatch(/^job_[A-Za-z0-9_-]+$/);
+      expect(
+        resumeContextMode,
+        "B5 resume 必须声明 X-Research-Writing-Context: v1（禁止 auto 降级）",
+      ).toBe("v1");
+      if (baselineJobId !== null) {
+        expect(resumeHeader, "B5 resume 头应指向基线失败 job").toBe(
+          baselineJobId,
+        );
+      }
+    }
+
+    const jobsAfter = await getJobs(ctx, token);
     const newJobs = jobsAfter.filter(
       (job) => !new Set(jobsBefore.map(jobIdentity)).has(jobIdentity(job)),
-    )
-    expect(newJobs, 'B5 漂移后 resume 零发送/拒绝不得创建任务').toEqual([])
+    );
+    expect(newJobs, "B5 漂移后 resume 零发送/拒绝不得创建任务").toEqual([]);
 
     const afterAudit = await fetchAudit(
       recorder,
       request,
       token,
       { limit: 200 },
-      'B5 post audit',
-    )
-    const added = newEvents(auditBefore, afterAudit.json?.events ?? [])
+      "B5 post audit",
+    );
+    const added = newEvents(auditBefore, afterAudit.json?.events ?? []);
     const forbiddenAudit = added.filter((event) => {
-      const type = String(event.event_type ?? '')
-      if (type === 'external_failed') return String(event.status ?? '') !== 'denied'
-      return !['external_failed'].includes(type)
-    })
+      const type = String(event.event_type ?? "");
+      if (type === "external_failed")
+        return String(event.status ?? "") !== "denied";
+      return !["external_failed"].includes(type);
+    });
     expect(
       forbiddenAudit,
       `B5 漂移拒绝后不得出现外发/成功审计：${JSON.stringify(forbiddenAudit)}`,
-    ).toEqual([])
+    ).toEqual([]);
     expect(
       scanUsageNumbers(afterAudit.json).positive,
-      'B5 审计 token_usage 不得为正数',
-    ).toEqual([])
+      "B5 审计 token_usage 不得为正数",
+    ).toEqual([]);
 
-    const dom = await captureDomEvidence(page, recorder, testInfo, 'b5', frame)
-    assertNoZeroUsageLabel(dom.domText, 'B5')
+    const dom = await captureDomEvidence(page, recorder, testInfo, "b5", frame);
+    assertNoZeroUsageLabel(dom.domText, "B5");
 
-    const summaryPath = await writeSummary(testInfo, 'b5', {
+    recorder.setSummary({
       mode: env.b5Mode,
       noteId,
       modelId,
-      writingEntry,
+      baselinePreparation,
+      baselineJobId,
+      baselineJobStatus,
+      resumeHeader,
+      resumeContextMode,
       dialogBlocked,
       responseStatus,
       responseCode,
       domError,
-      writingRequests: writingRequests.length,
+      writingRequestsDelta: newWritingRequests.length,
       newJobs: newJobs.length,
       addedAuditEvents: added,
-      lifecycle: recorder.lifecycle,
-      steps: recorder.steps,
-    })
-    recorder.mark('b5-summary', { summaryPath })
-    await recorder.flush(testInfo, 'b5')
-  })
-})
+    });
+  });
+});
 
 function pathIncludes(url: string, fragment: string): boolean {
   try {
-    return new URL(url).pathname.includes(fragment)
+    return new URL(url).pathname.includes(fragment);
   } catch {
-    return url.includes(fragment)
+    return url.includes(fragment);
   }
 }

@@ -55,6 +55,9 @@ export const RESEARCH_ERROR_USER_COPY: Record<string, string> = {
   revision_changed: 'research.errors.revisionChanged',
   // ── G5-B/C：权限/冻结/consent 漂移 ──
   source_unavailable: 'research.errors.selectionSourceUnavailable',
+  note_access_restricted: 'research.errors.noteAccessRestricted',
+  consent_scheme_upgrade_required: 'research.errors.consentSchemeUpgradeRequired',
+  writing_segment_not_sent: 'research.notes.writing.errors.writingSegmentNotSent',
 
   // ── Chat SSE / 客户端码 ──
   stream_lost: 'research.errors.streamLost',
@@ -128,6 +131,37 @@ export const RESEARCH_ERROR_USER_COPY: Record<string, string> = {
   compare_duplicate_document_versions: 'research.errors.compareDuplicateDocumentVersions',
   compare_report_sources_revoked: 'research.errors.compareReportSourcesRevoked',
   compare_report_sources_unverifiable: 'research.errors.compareReportSourcesUnverifiable',
+}
+
+/**
+ * G5-B/C 权限/冻结/consent 漂移稳定码（共享表，chat 与写作错误归一化共用）。
+ *
+ * envelope 前提：这些码只来自服务端 HTTP `detail` 为**非数组对象**且
+ * `detail.code` 为非空字符串的稳定错误体；FastAPI 422 校验 detail 数组、
+ * 纯字符串 detail（如旧 409 会话占用）不是稳定码，调用方不得臆造。
+ * c05-v1 走 `classifyC05Error`（未注册对象码也会保留 code 并 stop_and_confirm）；
+ * v1 的 409 与其余 HTTP 错误经本表判定是否原样透传。
+ */
+export const G5_STABLE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'note_access_restricted',
+  'consent_scheme_upgrade_required',
+  'revision_changed',
+  'writing_segment_not_sent',
+  'source_access_restricted',
+  'source_unavailable',
+  'selection_source_unavailable',
+  'selection_source_restricted',
+  'consent_required',
+  'consent_revoked',
+  'consent_scope_changed',
+  'policy_denied',
+  'session_context_changed',
+  'session_store_unavailable',
+  'outcome_unknown',
+])
+
+export function isG5StableErrorCode(code: unknown): code is string {
+  return typeof code === 'string' && G5_STABLE_ERROR_CODES.has(code)
 }
 
 /** 未知/内部码统一兜底（raw 只作次级诊断，不作主消息——AC8）。 */

@@ -595,6 +595,65 @@ describe('useResearchChat #292 P0 终态生命周期', () => {
     expect(first.errorMessage).toBe('boom')
   })
 
+  it('v1 409：G5 权限/冻结/consent 稳定码透传；未知 detail.code 仍 conflict_busy', () => {
+    const streams = openCapture()
+    const { result } = renderHook(() => useResearchChat({ projectId: 'proj_1' }))
+
+    for (const code of [
+      'note_access_restricted',
+      'consent_scheme_upgrade_required',
+      'revision_changed',
+    ]) {
+      sendNow(result, `问题 ${code}`)
+      const id = lastAssistant(result.current.turns).id
+      act(() => {
+        streams[streams.length - 1].httpFail(409, {
+          detail: { code, message: 'stable denial' },
+        })
+      })
+      expect(assistantById(result, id)).toMatchObject({
+        status: 'error',
+        errorCode: code,
+        errorMessage: 'stable denial',
+      })
+    }
+
+    sendNow(result, '问题 unknown')
+    const lastId = lastAssistant(result.current.turns).id
+    act(() => {
+      streams[streams.length - 1].httpFail(409, {
+        detail: { code: 'some_unregistered_409', message: 'plain conflict' },
+      })
+    })
+    expect(assistantById(result, lastId).errorCode).toBe('conflict_busy')
+  })
+
+  it('c05-v1 非 409：对象 detail 的新权限/consent 码经 classifyC05Error 保留', () => {
+    const streams = openCapture()
+    const { result } = renderHook(() =>
+      useResearchChat({ projectId: 'proj_1', c05DispatchReady: () => true }),
+    )
+
+    for (const [status, code] of [
+      [403, 'note_access_restricted'],
+      [403, 'consent_scheme_upgrade_required'],
+      [409, 'revision_changed'],
+    ] as const) {
+      sendNow(result, `c05 问题 ${code}`)
+      const id = lastAssistant(result.current.turns).id
+      act(() => {
+        streams[streams.length - 1].httpFail(status, {
+          detail: { code, message: 'c05 denial' },
+        })
+      })
+      expect(assistantById(result, id)).toMatchObject({
+        status: 'error',
+        errorCode: code,
+        errorMessage: 'c05 denial',
+      })
+    }
+  })
+
   it('网络重连耗尽终态 → send next：上一轮保留 stream_lost', async () => {
     const streams = openCapture()
     const { result } = renderHook(() => useResearchChat({ projectId: 'proj_1' }))
