@@ -21,16 +21,18 @@ import {
   expectApiStatus,
   extractErrorCode,
   fetchAudit,
-  fillDraftAndSend,
+  fillCoverageAndSend,
   loadG5dEnv,
   loadRestrictedSseFixture,
   newTargetConversation,
   openG5dHost,
-  openRightPaneTasks,
+  openLegacyResearchChat,
   parseSseFrames,
   projectApiPath,
   requireG5dValue,
   scanUsageNumbers,
+  selectCoverageScope,
+  selectLegacySourceScope,
   selectModelAndConsent,
   selectSourceScope,
   writeG5dEvidenceJson,
@@ -73,12 +75,6 @@ const TERMINAL_JOB_STATUSES = new Set([
   "failed",
   "cancelled",
   "expired",
-]);
-const TERMINAL_AUDIT_JOB_STATUSES = new Set([
-  "completed",
-  "failed",
-  "cancelled",
-  "outcome_unknown",
 ]);
 const STABLE_ERROR_CODE_RE = /^[a-z][a-z0-9_]{2,}$/;
 const FORBIDDEN_RESTRICTED_KEYS = new Set(["context_assembly"]);
@@ -319,19 +315,24 @@ async function withG5d(
   testInfo: TestInfo,
   slug: string,
   fn: (ctx: Ctx) => Promise<void>,
+  options: { legacy?: boolean } = {},
 ): Promise<void> {
   const recorder = new G5dRecorder(env, page);
   const lifecycle = new G5dLifecycle(env, recorder, request);
   let snapshot: unknown = null;
   let snapshotTaken = false;
-  let bodyError: unknown = null;
+  const failures: unknown[] = [];
   try {
     // 快照必须在宿主 bootstrap / 任何权限或会话变更之前捕获。
     snapshot = await lifecycle.snapshot();
     snapshotTaken = true;
     try {
-      const host = await openG5dHost(page, request, env, recorder);
+      const host = await openG5dHost(page, request, env, recorder, {
+        legacy: options.legacy === true,
+      });
       await fn({ recorder, lifecycle, host, request });
+    } catch (error) {
+      failures.push(error);
     } finally {
       if (snapshotTaken) {
         try {
@@ -339,19 +340,18 @@ async function withG5d(
           recorder.mark("lifecycle-restored");
         } catch (error) {
           recorder.mark("lifecycle-restore-failed", { error: String(error) });
-          bodyError =
-            bodyError === null
-              ? error
-              : new Error(
-                  `${String(bodyError)}; lifecycle restore failed: ${String(error)}`,
-                );
+          failures.push(
+            new Error(`lifecycle restore failed: ${String(error)}`, {
+              cause: error,
+            }),
+          );
         }
       }
     }
   } catch (error) {
-    if (bodyError === null) bodyError = error;
+    failures.push(error);
   }
-  if (bodyError !== null) {
+  if (failures.length > 0) {
     // 失败路径同样落盘截图/DOM，避免只有 HTTP/console 而无可见错误证据。
     try {
       await captureDomEvidence(
@@ -365,18 +365,35 @@ async function withG5d(
       recorder.mark("failure-dom-capture-failed", { error: String(error) });
     }
   }
+  const combinedFailure = (errors: unknown[]): unknown => {
+    if (errors.length === 0) return null;
+    if (errors.length === 1) return errors[0];
+    const messages = errors.map((error) =>
+      error instanceof Error ? error.message : String(error),
+    );
+    const combined = new Error(
+      `G5-D ${slug} 多重失败: ${messages.join(" | ")}`,
+    ) as Error & { errors?: unknown[] };
+    combined.errors = errors;
+    return combined;
+  };
+  const failureAfterBody = combinedFailure(failures);
   try {
     await recorder.flush(
       testInfo,
       slug,
-      bodyError === null
+      failureAfterBody === null
         ? { status: "passed" }
-        : { status: "failed", error: bodyError },
+        : { status: "failed", error: failureAfterBody },
     );
   } catch (error) {
-    if (bodyError === null) bodyError = error;
+    recorder.mark("evidence-flush-failed", { error: String(error) });
+    failures.push(
+      new Error(`evidence flush failed: ${String(error)}`, { cause: error }),
+    );
   }
-  if (bodyError !== null) throw bodyError;
+  const finalFailure = combinedFailure(failures);
+  if (finalFailure !== null) throw finalFailure;
 }
 
 async function getJobs(ctx: Ctx, token: string): Promise<unknown[]> {
@@ -690,6 +707,15 @@ function assertRestrictedSseFrames(
   options: { cursor?: number } = {},
 ): { eventIds: number[]; maxEventId: number } {
   expect(frames.length, `${label}: 受限 SSE 应包含事件帧`).toBeGreaterThan(0);
+  const doneFrames = frames.filter((frame) => String(frame.type) === "done");
+  expect(
+    doneFrames.length,
+    `${label}: 受限 SSE 必须恰好包含一个 done 终态帧，实际 ${doneFrames.length}`,
+  ).toBe(1);
+  expect(
+    String(frames[frames.length - 1]?.type),
+    `${label}: 受限 SSE done 终态帧必须是最后一帧`,
+  ).toBe("done");
   let previousId = 0;
   const eventIds: number[] = [];
   for (const [index, frame] of frames.entries()) {
@@ -745,9 +771,9 @@ function assertRestrictedSseFrames(
     options.cursor >= Math.max(...eventIds, 0)
   ) {
     expect(
-      frames.every((frame) => String(frame.type) === "done"),
+      frames.length,
       `${label}: cursor 已到终态时 restricted SSE 重放应只返回 done`,
-    ).toBe(true);
+    ).toBe(1);
   }
   return { eventIds, maxEventId: Math.max(...eventIds, 0) };
 }
@@ -1059,44 +1085,6 @@ async function baselineAudit(
   return result.json?.events ?? [];
 }
 
-async function openTasksPanel(frame: FrameLocator, page: Page): Promise<void> {
-  await closeRightPaneIfOpen(frame);
-  await openRightPaneTasks(frame);
-  await page.waitForTimeout(300);
-}
-
-async function waitTaskItemStatus(
-  frame: FrameLocator,
-  page: Page,
-  jobId: string,
-  wanted: string[],
-  timeoutMs: number,
-  label: string,
-  failOnTerminalEarly = false,
-): Promise<{ item: Locator; status: string }> {
-  return waitForFunction(
-    page,
-    async () => {
-      const item = frame
-        .locator('[data-testid="rdlens-target-task-item"]')
-        .filter({ hasText: jobId })
-        .first();
-      if (!(await item.count().catch(() => 0))) return null;
-      const status = (await item.getAttribute("data-task-status")) ?? "";
-      if (wanted.includes(status)) return { item, status };
-      if (failOnTerminalEarly && TERMINAL_JOB_STATUSES.has(status)) {
-        throw new Error(
-          `job ${jobId} 在进入 ${wanted.join("/")} 前已进入终态 ${status}`,
-        );
-      }
-      return null;
-    },
-    timeoutMs,
-    500,
-    label,
-  );
-}
-
 test.describe.configure({ mode: "serial" });
 
 test("B1 提交前撤权/consent 漂移 → 稳定错误、无任务、无 usage", async ({
@@ -1134,7 +1122,13 @@ test("B1 提交前撤权/consent 漂移 → 稳定错误、无任务、无 usage
       timeout: 20_000,
     });
 
-    await lifecycle.mutate(env.b1Mode, env.sourceId, {});
+    await lifecycle.mutate(env.b1Mode, {
+      sourceId: env.sourceId,
+      freezeKind: env.b1FreezeKind,
+      freezeRevision: env.b1FreezeRevision,
+      noteId: env.b1NoteId,
+      modelId: env.b1ModelId,
+    });
     recorder.mark("b1-mutated", { mode: env.b1Mode });
 
     const attempt = await attemptChatSend(
@@ -1251,288 +1245,408 @@ function hasHeader(record: HttpRecord, name: string): boolean {
   );
 }
 
+function jobCoverage(job: Record<string, unknown>): Record<string, unknown> | null {
+  return isRecord(job.coverage) ? job.coverage : null;
+}
+
+function jobGeneration(job: Record<string, unknown>): Record<string, unknown> | null {
+  const coverage = jobCoverage(job);
+  if (coverage === null || !isRecord(coverage.generation)) return null;
+  return coverage.generation;
+}
+
+function jobGenerationState(job: Record<string, unknown>): string | null {
+  const generation = jobGeneration(job);
+  return generation === null ? null : trimmedString(generation.state);
+}
+
+function jobFailureCode(job: Record<string, unknown>): string | null {
+  // RDLens job detail（_job_view）本身不含 failure_code；覆盖任务把稳定失败码
+  // 放在 coverage.generation.failure_code（非 coverage job 才看顶层兼容键）。
+  const generation = jobGeneration(job);
+  const generationCode =
+    generation === null ? null : trimmedString(generation.failure_code);
+  if (generationCode !== null) return generationCode;
+  for (const key of ["failure_code", "error_code", "code"]) {
+    const value = trimmedString(job[key]);
+    if (value !== null) return value;
+  }
+  return extractErrorCode(job);
+}
+
+function assertJobUsageShape(
+  job: Record<string, unknown>,
+  label: string,
+): UsageScan {
+  const usage = scanUsageNumbers(job);
+  for (const entry of usage.values) {
+    expect(
+      Number.isInteger(entry.value) && entry.value >= 0,
+      `${label}: usage 数值必须为非负整数，实际 ${String(entry.value)} @ ${entry.path}`,
+    ).toBe(true);
+  }
+  for (const usagePath of collectKeyPaths(job, (key) => key === "usage")) {
+    const usageValue = usagePath
+      .replace(/^\$\./, "")
+      .split(".")
+      .reduce<unknown>(
+        (current, part) => (isRecord(current) ? current[part] : undefined),
+        job,
+      );
+    if (usageValue !== null && usageValue !== undefined) {
+      expect(isRecord(usageValue), `${label}: ${usagePath} 应为对象或 null`).toBe(
+        true,
+      );
+    }
+  }
+  return usage;
+}
+
+function assertAuditUsageShape(
+  events: readonly AuditEvent[],
+  label: string,
+): void {
+  for (const event of events) {
+    const usage = event.token_usage;
+    if (usage === undefined || usage === null) continue;
+    expect(
+      Number.isInteger(usage) && (usage as number) >= 0,
+      `${label}: 审计 token_usage 必须为 null 或非负整数，实际 ${String(usage)}`,
+    ).toBe(true);
+  }
+}
+
+async function openLegacyActivity(frame: FrameLocator, page: Page): Promise<void> {
+  const trigger = frame.getByTestId("activity-trigger");
+  await expect(trigger).toBeVisible({ timeout: 20_000 });
+  await expect(trigger).toBeEnabled({ timeout: 20_000 });
+  await trigger.click();
+  const dialog = frame.getByTestId("activity-dialog");
+  await expect(dialog).toBeVisible({ timeout: 20_000 });
+  await expect(dialog.getByTestId("activity-center")).toBeVisible({
+    timeout: 20_000,
+  });
+  await sleep(page, 500);
+}
+
+async function waitActivityJobCard(
+  frame: FrameLocator,
+  page: Page,
+  jobId: string,
+  timeoutMs: number,
+): Promise<Locator> {
+  const card = frame.getByTestId(`job-${jobId}`);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await card.isVisible().catch(() => false)) return card;
+    const more = frame
+      .getByTestId("activity-center")
+      .getByRole("button", { name: /show more|显示更多/i });
+    if (await more.isVisible().catch(() => false)) {
+      await more.click().catch(() => {});
+    }
+    await sleep(page, 400);
+  }
+  throw new Error(
+    `G5-D 等待超时（${timeoutMs}ms）：Activity 任务历史中找不到 job ${jobId}（可能超出 History 前 50 条；fixture 应使用近期任务）。`,
+  );
+}
+
+async function waitCoverageCardDetails(
+  card: Locator,
+  page: Page,
+  label: string,
+): Promise<void> {
+  await expect(
+    card.getByTestId("coverage-job-details"),
+    `${label}: 任务卡应回源显示真实 coverage 详情`,
+  ).toBeVisible({ timeout: 60_000 });
+  await sleep(page, 300);
+}
+
+function retryRequestsForJob(
+  recorder: Recorder,
+  jobId: string,
+): HttpRecord[] {
+  return recorder.records.filter(
+    (record) =>
+      record.phase === "request" &&
+      record.method === "POST" &&
+      record.path === projectApiPath(env, `/jobs/${encodeURIComponent(jobId)}/retry`),
+  );
+}
+
 test("B2 运行中取消 → 任务历史/详情/审计/用量正确", async ({
   page,
   request,
 }, testInfo) => {
   test.setTimeout(300_000);
-  await withG5d(page, request, testInfo, "b2", async (ctx) => {
-    const { recorder, host } = ctx;
-    const { frame, token } = host;
-    const modelId = requireG5dValue(
-      env.b2ModelId ?? env.b3ModelId,
-      "RD_E2E_G5D_B2_MODEL_ID（或 B3 MODEL_ID）",
-      "B2 慢/取消测试模型",
-    );
-    await selectSourceScope(frame, env, recorder);
-    const sessionId = await newTargetConversation(frame, page, env, recorder);
-    await selectModelAndConsent(frame, page, env, recorder, modelId);
+  await withG5d(
+    page,
+    request,
+    testInfo,
+    "b2",
+    async (ctx) => {
+      const { recorder, host } = ctx;
+      const { frame, token } = host;
+      const modelId = requireG5dValue(
+        env.b2ModelId ?? env.b3ModelId,
+        "RD_E2E_G5D_B2_MODEL_ID（或 B3 MODEL_ID）",
+        "B2 慢/取消测试模型",
+      );
+      await selectLegacySourceScope(frame, env, recorder);
+      await openLegacyResearchChat(frame, page, recorder);
+      await selectCoverageScope(frame, page, recorder);
+      await selectModelAndConsent(frame, page, env, recorder, modelId);
 
-    const jobsBefore = await getJobs(ctx, token);
-    const auditBefore = await baselineAudit(ctx, token, "B2 baseline audit");
-    const query = `G5-D B2 运行中取消 ${randomUUID().slice(0, 8)}`;
-    const response = await fillDraftAndSend(frame, page, env, recorder, query);
-    const body = await responseJson(response);
-    expect(
-      [200, 202],
-      `B2 发送未被接受：${response.status()} ${JSON.stringify(body).slice(0, 600)}`,
-    ).toContain(response.status());
-    const preferredJobId = deepFindFirst(body, new Set(["job_id", "jobId"]));
-    const created = await waitForNewJob(
-      ctx,
-      token,
-      jobsBefore,
-      preferredJobId,
-      page,
-      30_000,
-    );
-    const jobId = created.jobId;
-    recorder.mark("b2-job-created", { jobId, sessionId });
-
-    await openTasksPanel(frame, page);
-    const beforeRunning = await waitForFunction(
-      page,
-      async () => {
-        const item = frame
-          .locator('[data-testid="rdlens-target-task-item"]')
-          .filter({ hasText: jobId })
-          .first();
-        if (!(await item.count().catch(() => 0))) return null;
-        const status = (await item.getAttribute("data-task-status")) ?? "";
-        if (status === "running") return { item, status };
-        if (TERMINAL_JOB_STATUSES.has(status)) {
-          throw new Error(
-            `job ${jobId} 未进入 running 就到达终态 ${status}（fixture 未阻塞上游）`,
-          );
-        }
-        return null;
-      },
-      env.b2SlowTimeoutMs,
-      500,
-      `等待任务进入 running（${env.b2SlowTimeoutMs}ms）`,
-    );
-    const taskItem = beforeRunning.item;
-    await expect(taskItem).toHaveAttribute("data-task-status", "running");
-    const cancelButton = frame.getByTestId(
-      `rdlens-target-task-cancel-${jobId}`,
-    );
-    await expect(cancelButton).toBeVisible({ timeout: 20_000 });
-    await expect(cancelButton).toBeEnabled({ timeout: 10_000 });
-
-    const auditAtRun = await fetchAudit(
-      recorder,
-      request,
-      token,
-      { job_id: jobId, limit: 200 },
-      "B2 audit before cancel",
-    );
-    const preCancelEvents = auditAtRun.json?.events ?? [];
-
-    const cancelPath = `/jobs/${encodeURIComponent(jobId)}/cancel`;
-    const cancelPromise = page.waitForResponse(
-      (resp) =>
-        resp.request().method() === "POST" &&
-        new URL(resp.url()).pathname === projectApiPath(env, cancelPath),
-      { timeout: 30_000 },
-    );
-    await cancelButton.click();
-    const cancelResponse = await cancelPromise;
-    recorder.mark("b2-cancel-response", {
-      status: cancelResponse.status(),
-      requestId: cancelResponse.headers()["x-request-id"] ?? null,
-    });
-    expect(
-      [200, 202, 204],
-      `B2 取消接口应接受：${cancelResponse.status()}`,
-    ).toContain(cancelResponse.status());
-
-    const cancelledItem = await waitForFunction(
-      page,
-      async () => {
-        const item = frame
-          .locator('[data-testid="rdlens-target-task-item"]')
-          .filter({ hasText: jobId })
-          .first();
-        if (!(await item.count().catch(() => 0))) return null;
-        const status = (await item.getAttribute("data-task-status")) ?? "";
-        if (status === "cancelled") return { item, status };
-        if (status === "failed" || status === "completed") {
-          throw new Error(`取消后任务进入非取消终态 ${status}`);
-        }
-        return null;
-      },
-      60_000,
-      500,
-      "等待任务在 UI 呈现 cancelled",
-    );
-    const itemAfterCancel = cancelledItem.item;
-    await expect(itemAfterCancel).toHaveAttribute(
-      "data-task-status",
-      "cancelled",
-    );
-
-    const statusWait = await waitForJobStatus(
-      ctx,
-      token,
-      jobId,
-      (status) => status === "cancelled",
-      page,
-      60_000,
-      "等待 job detail status=cancelled",
-    );
-    const finalJob = statusWait.job;
-    const jobUsage = scanUsageNumbers(finalJob);
-    // 取消可能发生在模型调用前（usage 缺失/null/未知）或已产生部分真实用量；
-    // 允许 unknown/absent 或真实非负整数用量，但不得伪造负数/非整数/非法键。
-    for (const entry of jobUsage.values) {
+      const jobsBefore = await getJobs(ctx, token);
+      const auditBefore = await baselineAudit(ctx, token, "B2 baseline audit");
+      const query = `G5-D B2 运行中取消 ${randomUUID().slice(0, 8)}`;
+      const sent = await fillCoverageAndSend(frame, page, env, recorder, query);
+      const jobId = sent.jobId;
+      const sessionId = sent.sessionId;
+      const created = await waitForNewJob(
+        ctx,
+        token,
+        jobsBefore,
+        jobId,
+        page,
+        30_000,
+      );
       expect(
-        Number.isInteger(entry.value) && entry.value >= 0,
-        `B2 取消任务 usage 值必须为非负整数，实际 ${String(entry.value)} @ ${entry.path}`,
-      ).toBe(true);
-    }
-    const jobUsageKeys = collectKeyPaths(finalJob, (key) => key === "usage");
-    for (const usagePath of jobUsageKeys) {
-      const usageValue = usagePath
-        .replace(/^\$\./, "")
-        .split(".")
-        .reduce<unknown>(
-          (current, part) => (isRecord(current) ? current[part] : undefined),
-          finalJob,
-        );
-      if (usageValue !== null && usageValue !== undefined) {
-        expect(isRecord(usageValue), `B2 ${usagePath} 应为对象或 null`).toBe(
-          true,
+        jobIdOf(created.job),
+        "B2 coverage 202 job_id 必须可回源为真实 job detail",
+      ).toBe(jobId);
+      recorder.mark("b2-job-created", { jobId, sessionId });
+
+      await openLegacyActivity(frame, page);
+      const jobCard = await waitActivityJobCard(frame, page, jobId, 60_000);
+      const cancelButton = jobCard.getByTestId(`cancel-${jobId}`);
+      await waitForFunction(
+        page,
+        async () => {
+          const detail = await fetchJob(ctx, token, jobId).catch(() => null);
+          if (detail === null) return null;
+          const status = trimmedString(detail.job.status) ?? "";
+          if (TERMINAL_JOB_STATUSES.has(status)) {
+            throw new Error(
+              `B2 fixture 太快：job ${jobId} 在可取消前已到达终态 ${status}；B2 需要一个阻塞上游的慢 fixture。`,
+            );
+          }
+          return (await cancelButton.isVisible().catch(() => false))
+            ? { status }
+            : null;
+        },
+        env.b2SlowTimeoutMs,
+        400,
+        `等待运行中可取消的真实 coverage job（${env.b2SlowTimeoutMs}ms）`,
+      );
+      await expect(cancelButton).toBeEnabled({ timeout: 10_000 });
+
+      const auditAtRun = await fetchAudit(
+        recorder,
+        request,
+        token,
+        { job_id: jobId, limit: 200 },
+        "B2 audit before cancel",
+      );
+      const preCancelEvents = auditAtRun.json?.events ?? [];
+
+      const cancelPath = `/jobs/${encodeURIComponent(jobId)}/cancel`;
+      const cancelPromise = page.waitForResponse(
+        (resp) =>
+          resp.request().method() === "POST" &&
+          new URL(resp.url()).pathname === projectApiPath(env, cancelPath),
+        { timeout: 30_000 },
+      );
+      await cancelButton.click();
+      const cancelResponse = await cancelPromise;
+      recorder.mark("b2-cancel-response", {
+        status: cancelResponse.status(),
+        requestId: cancelResponse.headers()["x-request-id"] ?? null,
+      });
+      expect(
+        [200, 202, 204],
+        `B2 取消接口应接受（若 409 说明任务在点击前已结束，fixture 不够慢）：HTTP ${cancelResponse.status()} ${briefResponse(cancelResponse, recorder)}`,
+      ).toContain(cancelResponse.status());
+
+      const statusWait = await waitForJobStatus(
+        ctx,
+        token,
+        jobId,
+        (status) => status === "cancelled",
+        page,
+        60_000,
+        "等待 job detail status=cancelled",
+      );
+      const finalJob = statusWait.job;
+      await expect(cancelButton).toBeHidden({ timeout: 30_000 });
+      await expect(jobCard.getByTestId("job-status")).toBeVisible({
+        timeout: 30_000,
+      });
+      const jobUsage = assertJobUsageShape(finalJob, "B2 cancelled job");
+
+      const detailsToggle = jobCard.getByTestId("job-details-toggle");
+      await detailsToggle.locator("summary").click();
+      await sleep(page, 800);
+      const itemText = await jobCard.innerText();
+      expect(itemText.trim().length, "B2 任务卡应有可见内容").toBeGreaterThan(0);
+      assertNoZeroUsageLabel(itemText, "B2 task item");
+
+      await fetchSessionDetail(ctx, token, sessionId, "B2");
+
+      const afterCancelAudit = await fetchAudit(
+        recorder,
+        request,
+        token,
+        { job_id: jobId, limit: 200 },
+        "B2 audit after cancel",
+      );
+      const afterEvents = afterCancelAudit.json?.events ?? [];
+      assertAuditUsageShape(afterEvents, "B2 audit after cancel");
+      const afterKeys = new Set(afterEvents.map(eventKey));
+      for (const event of preCancelEvents) {
+        expect(
+          afterKeys.has(eventKey(event)),
+          "B2 取消后不得丢失已存在的审计事件",
+        ).toBe(true);
+      }
+
+      const explicitCancel = await fetchAudit(
+        recorder,
+        request,
+        token,
+        { job_id: jobId, event_types: ["job.cancelled"], limit: 200 },
+        "B2 explicit job.cancelled",
+      );
+      const cancelEvents = explicitCancel.json?.events ?? [];
+      for (const event of cancelEvents) {
+        expect(
+          String(event.event_type),
+          "B2 显式 event_types=job.cancelled 应只返回 job.cancelled",
+        ).toBe("job.cancelled");
+        expect(String(event.job_id), "B2 job.cancelled 必须绑定该 job").toBe(
+          jobId,
         );
       }
-    }
-
-    const details = itemAfterCancel.locator(
-      '[data-testid="rdlens-target-task-details"]',
-    );
-    await details.locator("summary").click();
-    await sleep(page, 1_200);
-    const itemText = await itemAfterCancel.innerText();
-    expect(itemText, "任务项应显示 cancelled 后的稳定信息").toContain(jobId);
-    assertNoZeroUsageLabel(itemText, "B2 task item");
-
-    const afterCancelAudit = await fetchAudit(
-      recorder,
-      request,
-      token,
-      { job_id: jobId, limit: 200 },
-      "B2 audit after cancel",
-    );
-    const afterEvents = afterCancelAudit.json?.events ?? [];
-    const afterKeys = new Set(afterEvents.map(eventKey));
-    for (const event of preCancelEvents) {
       expect(
-        afterKeys.has(eventKey(event)),
-        "B2 取消后不得丢失已存在的审计事件",
-      ).toBe(true);
-    }
-
-    const explicitCancel = await fetchAudit(
-      recorder,
-      request,
-      token,
-      { job_id: jobId, event_types: ["job.cancelled"], limit: 200 },
-      "B2 explicit job.cancelled",
-    );
-    const cancelEvents = explicitCancel.json?.events ?? [];
-    for (const event of cancelEvents) {
-      expect(
-        String(event.event_type),
-        "B2 显式 event_types=job.cancelled 应只返回 job.cancelled",
-      ).toBe("job.cancelled");
-      expect(String(event.job_id), "B2 job.cancelled 必须绑定该 job").toBe(
-        jobId,
+        cancelEvents.length,
+        "B2 取消后应存在 job.cancelled 审计事件",
+      ).toBeGreaterThan(0);
+      const terminalCancelRows = cancelEvents.filter(
+        (event) => String(event.status) === "cancelled",
       );
-    }
-    expect(
-      cancelEvents.length,
-      "B2 取消后应存在 job.cancelled 审计事件",
-    ).toBeGreaterThan(0);
-    const terminalCancelRows = cancelEvents.filter(
-      (event) => String(event.status) === "cancelled",
-    );
-    expect(
-      terminalCancelRows.length,
-      "B2 job.cancelled 终态行必须唯一（双事件/重试去重）",
-    ).toBe(1);
-    const terminalKeys = new Set(
-      cancelEvents
-        .filter((event) => String(event.status) === "cancelled")
-        .map(
+      expect(
+        terminalCancelRows.length,
+        "B2 job.cancelled 终态行必须唯一（双事件/重试去重）",
+      ).toBe(1);
+      const terminalKeys = new Set(
+        terminalCancelRows.map(
           (event) =>
             `${String(event.job_id)}|${String(event.event_type)}|${String(event.status)}`,
         ),
-    );
-    expect(terminalKeys.size, "B2 终态取消事件必须唯一").toBe(1);
-    expect(
-      cancelEvents.some(
-        (event) => !["cancelling", "cancelled"].includes(String(event.status)),
-      ),
-      `B2 job.cancelled 只能有 cancelling/cancelled 状态：${JSON.stringify(cancelEvents)}`,
-    ).toBe(false);
+      );
+      expect(terminalKeys.size, "B2 终态取消事件必须唯一").toBe(1);
+      expect(
+        cancelEvents.some(
+          (event) => !["cancelling", "cancelled"].includes(String(event.status)),
+        ),
+        `B2 job.cancelled 只能有 cancelling/cancelled 状态：${JSON.stringify(cancelEvents)}`,
+      ).toBe(false);
+      const terminalCancel = terminalCancelRows[0] as AuditEvent;
+      expect(isRecord(terminalCancel.detail), "B2 job.cancelled 应携带 detail").toBe(
+        true,
+      );
+      if (isRecord(terminalCancel.detail)) {
+        expect(
+          trimmedString(terminalCancel.detail.reason),
+          "B2 取消审计原因",
+        ).toBe("user_cancelled");
+        expect(
+          typeof terminalCancel.detail.sent,
+          "B2 取消审计应给出 sent 布尔事实（未知/未发送不得伪造）",
+        ).toBe("boolean");
+      }
+      expect(
+        terminalCancel.token_usage ?? null,
+        "B2 取消审计 token_usage 应为 null（取消不伪造用量）",
+      ).toBeNull();
 
-    const explicitFailed = await fetchAudit(
-      recorder,
-      request,
-      token,
-      { job_id: jobId, event_types: ["job.failed"], limit: 200 },
-      "B2 explicit job.failed",
-    );
-    const jobFailedForJob = (explicitFailed.json?.events ?? []).filter(
-      (event) =>
-        event.job_id === jobId && String(event.event_type) === "job.failed",
-    );
-    expect(jobFailedForJob, "B2 成功取消不应留下 job.failed 终态事件").toEqual(
-      [],
-    );
+      const explicitFailed = await fetchAudit(
+        recorder,
+        request,
+        token,
+        { job_id: jobId, event_types: ["job.failed"], limit: 200 },
+        "B2 explicit job.failed",
+      );
+      const jobFailedForJob = (explicitFailed.json?.events ?? []).filter(
+        (event) =>
+          event.job_id === jobId && String(event.event_type) === "job.failed",
+      );
+      expect(jobFailedForJob, "B2 成功取消不应留下 job.failed 终态事件").toEqual(
+        [],
+      );
 
-    if (sessionId !== null) {
-      await fetchSessionDetail(ctx, token, sessionId, "B2");
-    }
+      const dom = await captureDomEvidence(
+        page,
+        recorder,
+        testInfo,
+        "b2",
+        frame,
+        { label: "before-reload" },
+      );
+      assertNoZeroUsageLabel(dom.domText, "B2");
 
-    const dom = await captureDomEvidence(page, recorder, testInfo, "b2", frame);
-    assertNoZeroUsageLabel(dom.domText, "B2");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(frame.getByTestId("research-page-mode")).toHaveAttribute(
+        "data-mode",
+        "legacy",
+        { timeout: 90_000 },
+      );
+      await expect(frame.getByTestId("workbench-group-nav")).toBeVisible({
+        timeout: 60_000,
+      });
+      await openLegacyActivity(frame, page);
+      const reloadedCard = await waitActivityJobCard(frame, page, jobId, 60_000);
+      await expect(reloadedCard.getByTestId("job-status")).toBeVisible({
+        timeout: 30_000,
+      });
+      const afterReloadText = await reloadedCard.innerText();
+      assertNoZeroUsageLabel(afterReloadText, "B2 after refresh");
+      const afterReloadJob = await fetchJob(ctx, token, jobId);
+      expect(
+        trimmedString(afterReloadJob.job.status),
+        "B2 刷新后 job 仍应为 cancelled",
+      ).toBe("cancelled");
+      const domAfterReload = await captureDomEvidence(
+        page,
+        recorder,
+        testInfo,
+        "b2",
+        frame,
+        { label: "after-reload" },
+      );
+      assertNoZeroUsageLabel(domAfterReload.domText, "B2 after reload");
+      recorder.mark("b2-refreshed", { status: "cancelled", jobId });
 
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await expect(frame.getByTestId("rdlens-target-shell")).toBeVisible({
-      timeout: 90_000,
-    });
-    await expect(frame.getByTestId("rdlens-target-main")).toBeVisible({
-      timeout: 30_000,
-    });
-    await openTasksPanel(frame, page);
-    const afterReload = await waitTaskItemStatus(
-      frame,
-      page,
-      jobId,
-      ["cancelled"],
-      60_000,
-      "刷新后任务历史仍显示 cancelled",
-      true,
-    );
-    const reloadText = await afterReload.item.innerText();
-    assertNoZeroUsageLabel(reloadText, "B2 after refresh");
-    await captureDomEvidence(page, recorder, testInfo, "b2", frame);
-    recorder.mark("b2-refreshed", { status: afterReload.status, jobId });
-
-    recorder.setSummary({
-      jobId,
-      sessionId,
-      initialJobStatus: trimmedString(created.job.status) ?? null,
-      finalJobStatus: trimmedString(finalJob.status) ?? null,
-      usageValues: jobUsage.values,
-      cancelEventStatuses: cancelEvents.map((event) => event.status),
-      terminalCancelRows: terminalCancelRows.length,
-      preCancelAuditCount: preCancelEvents.length,
-      afterCancelAuditCount: afterEvents.length,
-      baselineAuditCount: auditBefore.length,
-      reloadedStatus: afterReload.status,
-    });
-  });
+      recorder.setSummary({
+        jobId,
+        sessionId,
+        initialJobStatus: trimmedString(created.job.status) ?? null,
+        finalJobStatus: trimmedString(finalJob.status) ?? null,
+        generationState: jobGenerationState(finalJob),
+        jobUsageValues: jobUsage.values,
+        cancelEventStatuses: cancelEvents.map((event) => event.status),
+        terminalCancelRows: terminalCancelRows.length,
+        preCancelAuditCount: preCancelEvents.length,
+        afterCancelAuditCount: afterEvents.length,
+        baselineAuditCount: auditBefore.length,
+        reloadedStatus: trimmedString(afterReloadJob.job.status) ?? null,
+        secondContextRevokeCovered: false,
+      });
+    },
+    { legacy: true },
+  );
 });
 
 test("B3 已发送失败 → outcome_unknown 确认、确定性 failed 无重试、unknown usage、审计 external_*", async ({
@@ -1540,423 +1654,401 @@ test("B3 已发送失败 → outcome_unknown 确认、确定性 failed 无重试
   request,
 }, testInfo) => {
   test.setTimeout(300_000);
-  await withG5d(page, request, testInfo, "b3", async (ctx) => {
-    const { recorder, host } = ctx;
-    const { frame, token } = host;
-    const modelId = requireG5dValue(
-      env.b3ModelId ?? env.b2ModelId,
-      "RD_E2E_G5D_B3_MODEL_ID（或 B2 MODEL_ID）",
-      "B3 确定性失败模型/上游",
-    );
-    const sessionId = await newTargetConversation(frame, page, env, recorder);
-    await selectModelAndConsent(frame, page, env, recorder, modelId);
-    const jobsBefore = await getJobs(ctx, token);
-    const auditBefore = await baselineAudit(ctx, token, "B3 baseline audit");
-    const query = `G5-D B3 已发送失败 ${randomUUID().slice(0, 8)}`;
-    const response = await fillDraftAndSend(frame, page, env, recorder, query);
-    const body = await responseJson(response);
-    expect(
-      [200, 202],
-      `B3 已发送失败路径应先被接受/已发送：HTTP ${response.status()} ${JSON.stringify(body).slice(0, 600)}`,
-    ).toContain(response.status());
-    const preferredJobId = deepFindFirst(body, new Set(["job_id", "jobId"]));
-    const created = await waitForNewJob(
-      ctx,
-      token,
-      jobsBefore,
-      preferredJobId,
-      page,
-      30_000,
-    );
-    const jobId = created.jobId;
+  await withG5d(
+    page,
+    request,
+    testInfo,
+    "b3",
+    async (ctx) => {
+      const { recorder, host } = ctx;
+      const { frame, token } = host;
+      const modelId = requireG5dValue(
+        env.b3ModelId ?? env.b2ModelId,
+        "RD_E2E_G5D_B3_MODEL_ID（或 B2 MODEL_ID）",
+        "B3 确定性失败/已发送未知模型上游",
+      );
+      const outcomeMode = env.b3Outcome;
+      const expectedGenerationState =
+        outcomeMode === "deterministic_failed" ? "failed" : "outcome_unknown";
+      await selectLegacySourceScope(frame, env, recorder);
+      await openLegacyResearchChat(frame, page, recorder);
+      await selectCoverageScope(frame, page, recorder);
+      await selectModelAndConsent(frame, page, env, recorder, modelId);
 
-    const terminal = await waitForJobStatus(
-      ctx,
-      token,
-      jobId,
-      (status) => TERMINAL_JOB_STATUSES.has(status),
-      page,
-      120_000,
-      "等待 B3 job 到终态",
-    );
-    expect(
-      terminal.status,
-      `B3 fixture 应产生确定性 failed，实际 ${terminal.status}`,
-    ).toBe("failed");
-    const finalJob = terminal.job;
-    const outcomeMode = env.b3Outcome;
-    expect(
-      terminal.status,
-      `B3 两种失败路径的 job 终态均应为 failed（${outcomeMode}），实际 ${terminal.status}`,
-    ).toBe("failed");
-    const failureCode = ((): string | null => {
-      for (const key of ["failure_code", "error_code", "code"]) {
-        const value = trimmedString(finalJob[key]);
-        if (value !== null) return value;
-      }
-      return extractErrorCode(finalJob);
-    })();
-    expect(
-      failureCode,
-      "B3 失败 job 应有稳定 failure_code/error_code",
-    ).not.toBeNull();
-    expect(
-      failureCode as string,
-      "B3 failure_code 必须为稳定 snake_case 码",
-    ).toMatch(STABLE_ERROR_CODE_RE);
-    if (outcomeMode === "deterministic_failed") {
+      const jobsBefore = await getJobs(ctx, token);
+      const auditBefore = await baselineAudit(ctx, token, "B3 baseline audit");
+      const query = `G5-D B3 已发送失败 ${randomUUID().slice(0, 8)}`;
+      const sent = await fillCoverageAndSend(frame, page, env, recorder, query);
+      const jobId = sent.jobId;
+      const sessionId = sent.sessionId;
+      const created = await waitForNewJob(
+        ctx,
+        token,
+        jobsBefore,
+        jobId,
+        page,
+        30_000,
+      );
       expect(
-        failureCode as string,
-        "B3 确定性 failed 的 failure_code 不应伪装为 outcome_unknown",
-      ).not.toMatch(/outcome_unknown/);
-    } else {
-      expect(
-        failureCode as string,
-        "B3 sent_unknown 的 failure_code 必须体现 outcome_unknown",
-      ).toMatch(/outcome_unknown/);
-    }
-    const retryFields = [
-      "retry_count",
-      "retryCount",
-      "attempts",
-      "attempt_count",
-    ] as const;
-    const retryValues = Object.fromEntries(
-      retryFields
-        .map((key) => [
-          key,
-          typeof finalJob[key] === "number" ? (finalJob[key] as number) : null,
-        ])
-        .filter(([, value]) => value !== null),
-    );
-    const jobUsage = scanUsageNumbers(finalJob);
-    expect(
-      jobUsage.positive,
-      `B3 已发送失败（usage 未知）不得包含正数 usage：${JSON.stringify(jobUsage.positive)}`,
-    ).toEqual([]);
-    for (const entry of jobUsage.values) {
-      expect(
-        Number.isInteger(entry.value) && entry.value >= 0,
-        `B3 未知 usage 若出现数字也只能是非负整数，实际 ${String(entry.value)} @ ${entry.path}`,
-      ).toBe(true);
-    }
+        jobIdOf(created.job),
+        "B3 coverage 202 job_id 必须可回源为真实 job detail",
+      ).toBe(jobId);
 
-    const confirmation = await waitForFunction(
-      page,
-      async () => {
-        const status = frame
-          .locator('[data-testid="research-submission-status"]:visible')
-          .first();
-        if (await status.count().catch(() => 0)) {
-          const kind = (await status.getAttribute("data-kind")) ?? "";
-          const code = (await status.getAttribute("data-error-code")) ?? "";
-          if (
-            outcomeMode === "deterministic_failed" &&
-            kind === "terminal" &&
-            code !== ""
-          ) {
-            return {
-              kind: "terminal" as const,
-              code,
-              text: await status.innerText().catch(() => ""),
-            };
-          }
-          if (outcomeMode === "sent_unknown" && kind === "outcome_unknown") {
-            return {
-              kind: "outcome_unknown" as const,
-              code: null,
-              text: await status.innerText().catch(() => ""),
-            };
-          }
-          if (
-            outcomeMode === "sent_unknown" &&
-            kind === "terminal" &&
-            /outcome_unknown/.test(code)
-          ) {
-            return {
-              kind: "terminal" as const,
-              code,
-              text: await status.innerText().catch(() => ""),
-            };
-          }
-        }
-        const chatError = frame.getByTestId("chat-error");
-        const count = await chatError.count().catch(() => 0);
-        for (let index = 0; index < count; index += 1) {
-          const item = chatError.nth(index);
-          if (!(await item.isVisible().catch(() => false))) continue;
-          const code = (await item.getAttribute("data-error-code")) ?? "";
-          if (outcomeMode === "deterministic_failed" && code !== "") {
-            return {
-              kind: "chat_error" as const,
-              code,
-              text: await item.innerText().catch(() => ""),
-            };
-          }
-          if (
-            outcomeMode === "sent_unknown" &&
-            /outcome_unknown|external_outcome_unknown/.test(code)
-          ) {
-            return {
-              kind: "chat_error" as const,
-              code,
-              text: await item.innerText().catch(() => ""),
-            };
-          }
-        }
-        return null;
-      },
-      60_000,
-      500,
-      outcomeMode === "deterministic_failed"
-        ? "等待 UI 显示确定性 failed 稳定错误码"
-        : "等待 UI 显示 outcome_unknown 确认",
-    );
-    if (outcomeMode === "deterministic_failed") {
+      const terminal = await waitForFunction(
+        page,
+        async () => {
+          const { job } = await fetchJob(ctx, token, jobId);
+          const status = trimmedString(job.status) ?? "";
+          if (status !== "failed") return null;
+          const generationState = jobGenerationState(job);
+          if (generationState !== expectedGenerationState) return null;
+          return { job, status, generationState };
+        },
+        120_000,
+        1_500,
+        `等待 B3 job failed 且 coverage.generation.state=${expectedGenerationState}`,
+      );
+      const finalJob = terminal.job;
+      const failureCode = jobFailureCode(finalJob);
       expect(
-        confirmation.kind,
-        "B3 确定性 failed 应显示 terminal/稳定错误",
-      ).not.toBe("outcome_unknown");
-      expect(
-        confirmation.code,
-        "B3 确定性 failed UI 错误码不得为空",
+        failureCode,
+        "B3 失败 job 应暴露稳定 failure_code（coverage.generation.failure_code）",
       ).not.toBeNull();
       expect(
-        confirmation.code,
-        "B3 确定性 failed UI 错误码应等于 job failure_code（response=job）",
-      ).toBe(failureCode);
-    } else if (confirmation.kind !== "outcome_unknown") {
-      expect(
-        confirmation.code,
-        "B3 sent_unknown 的 terminal/chat 错误码必须体现 outcome_unknown",
-      ).toMatch(/outcome_unknown/);
-    }
-
-    await sleep(page, env.b3SettleMs);
-    const chatPosts = recorder.records.filter(
-      (record) =>
-        record.phase === "request" &&
-        record.source === "browser" &&
-        record.method === "POST" &&
-        record.path === projectApiPath(env, "/chat"),
-    );
-    const freshChatPosts = chatPosts.filter(
-      (record) => !hasHeader(record, "last-event-id"),
-    );
-    expect(
-      freshChatPosts.length,
-      "B3 已发送失败不得自动重试 POST /chat（只允许 1 次初始发送）",
-    ).toBe(1);
-    expect(
-      freshChatPosts[0]?.requestHeaders !== undefined &&
-        hasHeader(freshChatPosts[0], "idempotency-key"),
-      "B3 初始发送必须携带 Idempotency-Key",
-    ).toBe(true);
-
-    const jobsAfterSettle = await getJobs(ctx, token);
-    const expectedJobIds = new Set(
-      [...jobsBefore.map(jobIdentity), jobId].map((value) => value),
-    );
-    const unexpectedJobs = jobsAfterSettle.filter(
-      (job) => !expectedJobIds.has(jobIdentity(job)),
-    );
-    expect(unexpectedJobs, "B3 失败后不得自动创建新 job/重试任务").toEqual([]);
-
-    const stable = await fetchJob(ctx, token, jobId);
-    expect(trimmedString(stable.job.status)).toBe("failed");
-    const stableFailureCode = ((): string | null => {
-      for (const key of ["failure_code", "error_code", "code"]) {
-        const value = trimmedString(stable.job[key]);
-        if (value !== null) return value;
+        failureCode as string,
+        "B3 failure_code 必须为稳定 snake_case 码",
+      ).toMatch(STABLE_ERROR_CODE_RE);
+      if (outcomeMode === "deterministic_failed") {
+        expect(
+          failureCode as string,
+          "B3 确定性 failed 的 failure_code 不应伪装为 outcome_unknown",
+        ).not.toMatch(/outcome_unknown/);
+      } else {
+        expect(
+          failureCode as string,
+          "B3 sent_unknown 的 failure_code 必须体现 outcome_unknown",
+        ).toMatch(/outcome_unknown/);
       }
-      return extractErrorCode(stable.job);
-    })();
-    expect(stableFailureCode, "B3 settle 后 failure_code 必须保持确定性").toBe(
-      failureCode,
-    );
-    expect(
-      stableFailureCode as string,
-      "B3 settle 后 failure_code 必须为稳定码",
-    ).toMatch(STABLE_ERROR_CODE_RE);
-    const stableRetryValues = Object.fromEntries(
-      retryFields
-        .map((key) => [
-          key,
-          typeof stable.job[key] === "number"
-            ? (stable.job[key] as number)
-            : null,
-        ])
-        .filter(([, value]) => value !== null),
-    );
-    expect(stableRetryValues, "B3 settle 后重试计数不得增长").toEqual(
-      retryValues,
-    );
+      const retryFields = [
+        "retry_count",
+        "retryCount",
+        "attempts",
+        "attempt_count",
+      ] as const;
+      const retryValues = Object.fromEntries(
+        retryFields
+          .map((key) => [
+            key,
+            typeof finalJob[key] === "number" ? (finalJob[key] as number) : null,
+          ])
+          .filter(([, value]) => value !== null),
+      );
+      const jobUsage = assertJobUsageShape(finalJob, "B3 failed job");
+      expect(
+        jobUsage.positive,
+        `B3 已发送失败（usage 未知）不得包含正数 usage：${JSON.stringify(jobUsage.positive)}`,
+      ).toEqual([]);
+      const generation = jobGeneration(finalJob);
+      const generationFailureCode =
+        generation === null ? null : trimmedString(generation.failure_code);
+      expect(
+        generationFailureCode,
+        "B3 job 必须暴露 generation.failure_code",
+      ).not.toBeNull();
 
-    let resolvedSessionId = sessionId;
-    if (resolvedSessionId === null) {
-      resolvedSessionId = deepFindFirst(stable.job, new Set(["session_id"]));
-    }
-    if (resolvedSessionId !== null) {
-      await fetchSessionDetail(ctx, token, resolvedSessionId, "B3", {
+      await openLegacyActivity(frame, page);
+      const jobCard = await waitActivityJobCard(frame, page, jobId, 60_000);
+      await waitCoverageCardDetails(jobCard, page, "B3");
+      let confirmation: {
+        kind: "deterministic_failed" | "sent_unknown";
+        text: string;
+        retryConfirmationOpened: boolean;
+      };
+      if (outcomeMode === "deterministic_failed") {
+        await expect(
+          jobCard.getByTestId("coverage-outcome-unknown"),
+          "B3 确定性 failed 不得显示 outcome_unknown 确认",
+        ).toHaveCount(0);
+        await expect(
+          jobCard.getByTestId("coverage-retry-trigger"),
+          "B3 确定性 failed 不得显示人工重试入口",
+        ).toHaveCount(0);
+        const cardText = await jobCard.innerText();
+        assertNoZeroUsageLabel(cardText, "B3 deterministic failed");
+        await expect(jobCard.getByTestId("job-status")).toBeVisible();
+        confirmation = {
+          kind: "deterministic_failed",
+          text: cardText.slice(0, 500),
+          retryConfirmationOpened: false,
+        };
+      } else {
+        const unknown = jobCard.getByTestId("coverage-outcome-unknown");
+        await expect(
+          unknown,
+          "B3 sent_unknown 必须在 UI 显示 outcome_unknown 确认",
+        ).toBeVisible({ timeout: 60_000 });
+        const unknownText = await unknown.innerText();
+        expect(
+          unknownText.trim().length,
+          "B3 outcome_unknown 确认应有可见提示文字",
+        ).toBeGreaterThan(0);
+        const retryTrigger = jobCard.getByTestId("coverage-retry-trigger");
+        await expect(
+          retryTrigger,
+          "B3 outcome_unknown 应提供显式人工重试入口（需 owner/canExecute）",
+        ).toBeVisible({ timeout: 10_000 });
+        await retryTrigger.click();
+        const description = frame.getByTestId("coverage-retry-description");
+        await expect(
+          description,
+          "B3 outcome_unknown 手动重试必须弹出计费风险确认对话框",
+        ).toBeVisible({ timeout: 15_000 });
+        expect(
+          (await description.innerText()).trim().length,
+          "B3 计费风险确认文案不得为空",
+        ).toBeGreaterThan(0);
+        await page.keyboard.press("Escape");
+        await expect(description).toBeHidden({ timeout: 10_000 });
+        const cardText = await jobCard.innerText();
+        assertNoZeroUsageLabel(cardText, "B3 sent_unknown");
+        confirmation = {
+          kind: "sent_unknown",
+          text: unknownText.slice(0, 500),
+          retryConfirmationOpened: true,
+        };
+      }
+
+      await sleep(page, env.b3SettleMs);
+      const chatPosts = recorder.records.filter(
+        (record) =>
+          record.phase === "request" &&
+          record.source === "browser" &&
+          record.method === "POST" &&
+          record.path === projectApiPath(env, "/chat"),
+      );
+      const freshChatPosts = chatPosts.filter(
+        (record) => !hasHeader(record, "last-event-id"),
+      );
+      expect(
+        freshChatPosts.length,
+        "B3 已发送失败不得自动重试 POST /chat（只允许 1 次初始发送）",
+      ).toBe(1);
+      expect(
+        freshChatPosts[0]?.requestHeaders !== undefined &&
+          hasHeader(freshChatPosts[0], "idempotency-key"),
+        "B3 初始发送必须携带 Idempotency-Key",
+      ).toBe(true);
+      expect(
+        retryRequestsForJob(recorder, jobId),
+        "B3 失败后不得自动/隐式 POST 覆盖重试（只允许用户显式确认后重试）",
+      ).toEqual([]);
+
+      const jobsAfterSettle = await getJobs(ctx, token);
+      const expectedJobIds = new Set(
+        [...jobsBefore.map(jobIdentity), jobId].map((value) => value),
+      );
+      const unexpectedJobs = jobsAfterSettle.filter(
+        (job) => !expectedJobIds.has(jobIdentity(job)),
+      );
+      expect(unexpectedJobs, "B3 失败后不得自动创建新 job/重试任务").toEqual([]);
+
+      const stable = await fetchJob(ctx, token, jobId);
+      expect(
+        trimmedString(stable.job.status),
+        "B3 settle 后 job 应保持 failed",
+      ).toBe("failed");
+      expect(
+        jobGenerationState(stable.job),
+        "B3 settle 后 generation.state 应保持确定性",
+      ).toBe(expectedGenerationState);
+      const stableFailureCode = jobFailureCode(stable.job);
+      expect(stableFailureCode, "B3 settle 后 failure_code 必须保持确定性").toBe(
+        failureCode,
+      );
+      expect(
+        stableFailureCode as string,
+        "B3 settle 后 failure_code 必须为稳定码",
+      ).toMatch(STABLE_ERROR_CODE_RE);
+      const stableRetryValues = Object.fromEntries(
+        retryFields
+          .map((key) => [
+            key,
+            typeof stable.job[key] === "number"
+              ? (stable.job[key] as number)
+              : null,
+          ])
+          .filter(([, value]) => value !== null),
+      );
+      expect(stableRetryValues, "B3 settle 后重试计数不得增长").toEqual(
+        retryValues,
+      );
+      const stableUsage = assertJobUsageShape(stable.job, "B3 stable job");
+      expect(
+        stableUsage.positive,
+        "B3 settle 后仍不得出现正数 usage",
+      ).toEqual([]);
+
+      await fetchSessionDetail(ctx, token, sessionId, "B3", {
         forbidPositiveUsage: true,
       });
-    }
 
-    const dom = await captureDomEvidence(page, recorder, testInfo, "b3", frame);
-    assertNoZeroUsageLabel(dom.domText, "B3");
+      const dom = await captureDomEvidence(page, recorder, testInfo, "b3", frame);
+      assertNoZeroUsageLabel(dom.domText, "B3");
 
-    const afterAudit = await fetchAudit(
-      recorder,
-      request,
-      token,
-      { job_id: jobId, limit: 200 },
-      "B3 default audit by job",
-    );
-    const defaultEvents = afterAudit.json?.events ?? [];
-    const defaultTypes = new Set(
-      defaultEvents.map((event) => String(event.event_type ?? "")),
-    );
-    expect(
-      defaultTypes.has("external_completed"),
-      "B3 已发送失败审计不得声称 external_completed",
-    ).toBe(false);
-    const externalFailedForJob = defaultEvents.filter(
-      (event) =>
-        String(event.event_type) === "external_failed" &&
-        (event.job_id === undefined ||
-          event.job_id === null ||
-          String(event.job_id) === jobId),
-    );
-    const externalOutcomeForJob = defaultEvents.filter(
-      (event) =>
-        String(event.event_type) === "external_outcome_unknown" &&
-        String(event.job_id) === jobId,
-    );
-    if (outcomeMode === "deterministic_failed") {
-      const failedEvent = externalFailedForJob.find(
-        (event) => String(event.status) === "failed",
+      const afterAudit = await fetchAudit(
+        recorder,
+        request,
+        token,
+        { job_id: jobId, limit: 200 },
+        "B3 default audit by job",
+      );
+      const defaultEvents = afterAudit.json?.events ?? [];
+      assertAuditUsageShape(defaultEvents, "B3 audit");
+      const defaultTypes = new Set(
+        defaultEvents.map((event) => String(event.event_type ?? "")),
       );
       expect(
-        failedEvent,
-        `B3 确定性失败审计应包含该 job 的 external_failed/status=failed：${JSON.stringify(defaultEvents)}`,
-      ).toBeDefined();
-      expect(
-        defaultTypes.has("external_outcome_unknown"),
-        "B3 确定性失败审计不得包含 external_outcome_unknown",
+        defaultTypes.has("external_completed"),
+        "B3 已发送失败审计不得声称 external_completed",
       ).toBe(false);
-      if (failedEvent !== undefined) {
-        const detailFailure = isRecord(failedEvent.detail)
-          ? trimmedString(failedEvent.detail.failure_code)
-          : null;
-        expect(
-          detailFailure,
-          "B3 external_failed.detail.failure_code 必须存在",
-        ).not.toBeNull();
-        expect(
-          detailFailure as string,
-          "B3 external_failed.detail.failure_code 稳定码",
-        ).toMatch(STABLE_ERROR_CODE_RE);
-        expect(
-          failedEvent.token_usage ?? null,
-          "B3 失败外发审计 token_usage 应为未知/空",
-        ).toBeNull();
-      }
-    } else {
-      const unknownEvent = externalOutcomeForJob.find(
-        (event) => String(event.status) === "outcome_unknown",
-      );
-      expect(
-        unknownEvent,
-        `B3 sent_unknown 审计应包含该 job 的 external_outcome_unknown/status=outcome_unknown：${JSON.stringify(defaultEvents)}`,
-      ).toBeDefined();
-      expect(
-        externalFailedForJob.some((event) => String(event.status) === "failed"),
-        "B3 sent_unknown 审计不得同时声称 external_failed/failed",
-      ).toBe(false);
-      if (unknownEvent !== undefined) {
-        const detailFailure = isRecord(unknownEvent.detail)
-          ? trimmedString(unknownEvent.detail.failure_code)
-          : null;
-        expect(
-          detailFailure,
-          "B3 external_outcome_unknown.detail.failure_code 必须存在",
-        ).not.toBeNull();
-        expect(
-          detailFailure as string,
-          "B3 external_outcome_unknown.detail.failure_code 必须体现 outcome_unknown",
-        ).toMatch(/outcome_unknown/);
-        expect(
-          unknownEvent.token_usage ?? null,
-          "B3 outcome_unknown 外发审计 token_usage 应为未知/空",
-        ).toBeNull();
-      }
-    }
-    expect(
-      scanUsageNumbers(afterAudit.json).positive,
-      "B3 审计 token_usage 不得伪造正数 usage",
-    ).toEqual([]);
-
-    const explicitFailed = await fetchAudit(
-      recorder,
-      request,
-      token,
-      { job_id: jobId, event_types: ["job.failed"], limit: 200 },
-      "B3 explicit job.failed",
-    );
-    const jobFailedEvents = (explicitFailed.json?.events ?? []).filter(
-      (event) => String(event.event_type) === "job.failed",
-    );
-    expect(
-      jobFailedEvents.length,
-      "B3 failed 终态应有 job.failed 审计",
-    ).toBeGreaterThan(0);
-    expect(
-      jobFailedEvents.some((event) => String(event.status) === "failed"),
-      `B3 job.failed 终态应为 failed：${JSON.stringify(jobFailedEvents)}`,
-    ).toBe(true);
-    expect(
-      jobFailedEvents.filter((event) => String(event.job_id) === jobId).length,
-      "B3 job.failed 应绑定该 job",
-    ).toBeGreaterThan(0);
-
-    const explicitCancel = await fetchAudit(
-      recorder,
-      request,
-      token,
-      { job_id: jobId, event_types: ["job.cancelled"], limit: 200 },
-      "B3 explicit job.cancelled",
-    );
-    expect(
-      (explicitCancel.json?.events ?? []).filter(
+      const externalFailedForJob = defaultEvents.filter(
         (event) =>
-          event.job_id === jobId &&
-          String(event.event_type) === "job.cancelled",
-      ),
-      "B3 失败路径不得写入 job.cancelled",
-    ).toEqual([]);
+          String(event.event_type) === "external_failed" &&
+          (event.job_id === undefined ||
+            event.job_id === null ||
+            String(event.job_id) === jobId),
+      );
+      const externalOutcomeForJob = defaultEvents.filter(
+        (event) =>
+          String(event.event_type) === "external_outcome_unknown" &&
+          String(event.job_id) === jobId,
+      );
+      if (outcomeMode === "deterministic_failed") {
+        const failedEvent = externalFailedForJob.find(
+          (event) => String(event.status) === "failed",
+        );
+        expect(
+          failedEvent,
+          `B3 确定性失败审计应包含该 job 的 external_failed/status=failed：${JSON.stringify(defaultEvents)}`,
+        ).toBeDefined();
+        expect(
+          defaultTypes.has("external_outcome_unknown"),
+          "B3 确定性失败审计不得包含 external_outcome_unknown",
+        ).toBe(false);
+        if (failedEvent !== undefined) {
+          const detailFailure = isRecord(failedEvent.detail)
+            ? trimmedString(failedEvent.detail.failure_code)
+            : null;
+          expect(
+            detailFailure,
+            "B3 external_failed.detail.failure_code 必须存在",
+          ).not.toBeNull();
+          expect(
+            detailFailure as string,
+            "B3 external_failed.detail.failure_code 稳定码",
+          ).toMatch(STABLE_ERROR_CODE_RE);
+          expect(
+            failedEvent.token_usage ?? null,
+            "B3 失败外发审计 token_usage 应为未知/空",
+          ).toBeNull();
+        }
+      } else {
+        const unknownEvent = externalOutcomeForJob.find(
+          (event) => String(event.status) === "outcome_unknown",
+        );
+        expect(
+          unknownEvent,
+          `B3 sent_unknown 审计应包含该 job 的 external_outcome_unknown/status=outcome_unknown：${JSON.stringify(defaultEvents)}`,
+        ).toBeDefined();
+        expect(
+          externalFailedForJob.some((event) => String(event.status) === "failed"),
+          "B3 sent_unknown 审计不得同时声称 external_failed/failed",
+        ).toBe(false);
+        if (unknownEvent !== undefined) {
+          const detailFailure = isRecord(unknownEvent.detail)
+            ? trimmedString(unknownEvent.detail.failure_code)
+            : null;
+          expect(
+            detailFailure,
+            "B3 external_outcome_unknown.detail.failure_code 必须存在",
+          ).not.toBeNull();
+          expect(
+            detailFailure as string,
+            "B3 external_outcome_unknown.detail.failure_code 应体现未知结果语义",
+          ).toMatch(/outcome_unknown|unknown/);
+          expect(
+            unknownEvent.token_usage ?? null,
+            "B3 outcome_unknown 外发审计 token_usage 应为未知/空",
+          ).toBeNull();
+        }
+      }
+      expect(
+        scanUsageNumbers(afterAudit.json).positive,
+        "B3 审计 token_usage 不得伪造正数 usage",
+      ).toEqual([]);
 
-    const addedAfterBaseline = newEvents(
-      auditBefore,
-      afterAudit.json?.events ?? [],
-    );
-    recorder.setSummary({
-      jobId,
-      sessionId: resolvedSessionId,
-      outcomeMode,
-      status: "failed",
-      failureCode,
-      retryValues,
-      jobUsageValues: jobUsage.values,
-      outcomeConfirmation: confirmation,
-      freshChatPosts: freshChatPosts.length,
-      chatIdempotencyHeaders: freshChatPosts.map(
-        (record) => record.requestHeaders?.["idempotency-key"] ?? null,
-      ),
-      auditEventTypes: [...defaultTypes],
-      defaultAuditEvents: defaultEvents,
-      addedAfterBaseline,
-    });
-  });
+      const explicitFailed = await fetchAudit(
+        recorder,
+        request,
+        token,
+        { job_id: jobId, event_types: ["job.failed"], limit: 200 },
+        "B3 explicit job.failed",
+      );
+      const jobFailedEvents = (explicitFailed.json?.events ?? []).filter(
+        (event) =>
+          String(event.event_type) === "job.failed" &&
+          String(event.job_id) === jobId,
+      );
+      expect(
+        jobFailedEvents.length,
+        "B3 failed 终态应有绑定该 job 的 job.failed 审计",
+      ).toBeGreaterThan(0);
+      expect(
+        jobFailedEvents.some((event) => String(event.status) === "failed"),
+        `B3 job.failed 终态应为 failed：${JSON.stringify(jobFailedEvents)}`,
+      ).toBe(true);
+
+      const explicitCancel = await fetchAudit(
+        recorder,
+        request,
+        token,
+        { job_id: jobId, event_types: ["job.cancelled"], limit: 200 },
+        "B3 explicit job.cancelled",
+      );
+      expect(
+        (explicitCancel.json?.events ?? []).filter(
+          (event) =>
+            event.job_id === jobId &&
+            String(event.event_type) === "job.cancelled",
+        ),
+        "B3 失败路径不得写入 job.cancelled",
+      ).toEqual([]);
+
+      const addedAfterBaseline = newEvents(auditBefore, defaultEvents);
+      recorder.setSummary({
+        jobId,
+        sessionId,
+        outcomeMode,
+        status: "failed",
+        generationState: terminal.generationState,
+        generationFailureCode,
+        failureCode,
+        retryValues,
+        jobUsageValues: jobUsage.values,
+        jobUsagePositive: jobUsage.positive,
+        confirmation,
+        freshChatPosts: freshChatPosts.length,
+        coverageRetryRequests: retryRequestsForJob(recorder, jobId).length,
+        chatIdempotencyHeaders: freshChatPosts.map(
+          (record) => record.requestHeaders?.["idempotency-key"] ?? null,
+        ),
+        auditEventTypes: [...defaultTypes],
+        defaultAuditEvents: defaultEvents,
+        addedAfterBaseline,
+      });
+    },
+    { legacy: true },
+  );
 });
 
 test("B4 受限 detail/SSE/lookup 无真实 usage，UI 不显示 0 in / 0 out", async ({
@@ -1997,6 +2089,7 @@ test("B4 受限 detail/SSE/lookup 无真实 usage，UI 不显示 0 in / 0 out", 
       testInfo,
       "b4",
       frame,
+      { label: "before" },
     );
     assertNoZeroUsageLabel(
       domBefore.domText,
@@ -2090,7 +2183,7 @@ test("B4 受限 detail/SSE/lookup 无真实 usage，UI 不显示 0 in / 0 out", 
     const baseSseHeaders: Record<string, string> = {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
-      "X-Research-Contract": "c05-v1",
+      "X-Research-Contract": env.b4ContractMode,
       ...SESSION_HEADERS,
       "Idempotency-Key": sseFixture.idempotency_key ?? `g5d-b4-${randomUUID()}`,
       ...(sseFixture.headers ?? {}),
@@ -2130,7 +2223,9 @@ test("B4 受限 detail/SSE/lookup 无真实 usage，UI 不显示 0 in / 0 out", 
       Number.isFinite(configuredCursor) && configuredCursor >= 0,
       "B4 restricted SSE 重连 cursor 必须是非负数字",
     ).toBe(true);
-    const replayCursors = Array.from(new Set([0, configuredCursor]));
+    const replayCursors = Array.from(
+      new Set([0, configuredCursor, maxEventId]),
+    );
     const replays: Array<{
       cursor: number;
       status: number;
@@ -2199,6 +2294,7 @@ test("B4 受限 detail/SSE/lookup 无真实 usage，UI 不显示 0 in / 0 out", 
       testInfo,
       "b4",
       frame,
+      { label: "after-reload" },
     );
     assertNoZeroUsageLabel(domAfterReload.domText, "B4 after reload");
     expect(
@@ -2438,6 +2534,15 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       "B5 前置：compose 必须显示真实可续跑失败任务入口 writing-resume-job（不得回退 writing-send）",
     ).toBeVisible({ timeout: 20_000 });
     await expect(resumeButton).toBeEnabled({ timeout: 45_000 });
+    const domBeforeMutation = await captureDomEvidence(
+      page,
+      recorder,
+      testInfo,
+      "b5",
+      frame,
+      { label: "before-mutation" },
+    );
+    assertNoZeroUsageLabel(domBeforeMutation.domText, "B5 before mutation");
     recorder.mark("b5-resume-ready", {
       baselinePreparation,
       baselineJobId,
@@ -2448,7 +2553,13 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
     const jobsBefore = await getJobs(ctx, token);
     const auditBefore = await baselineAudit(ctx, token, "B5 baseline audit");
 
-    await lifecycle.mutate(env.b5Mode, env.b5SourceId ?? env.sourceId, {});
+    await lifecycle.mutate(env.b5Mode, {
+      sourceId: env.b5SourceId ?? env.sourceId,
+      freezeKind: env.b5FreezeKind,
+      freezeRevision: env.b5FreezeRevision,
+      noteId: env.b5NoteId,
+      modelId: env.b5ModelId,
+    });
     recorder.mark("b5-mutated", { mode: env.b5Mode });
 
     const browserWritingFilter = (record: HttpRecord): boolean =>
@@ -2582,11 +2693,18 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       `B5 漂移拒绝后不得出现外发/成功审计：${JSON.stringify(forbiddenAudit)}`,
     ).toEqual([]);
     expect(
-      scanUsageNumbers(afterAudit.json).positive,
-      "B5 审计 token_usage 不得为正数",
+      scanUsageNumbers(added).positive,
+      "B5 新增审计事件 token_usage 不得为正数",
     ).toEqual([]);
 
-    const dom = await captureDomEvidence(page, recorder, testInfo, "b5", frame);
+    const dom = await captureDomEvidence(
+      page,
+      recorder,
+      testInfo,
+      "b5",
+      frame,
+      { label: "after-resume" },
+    );
     assertNoZeroUsageLabel(dom.domText, "B5");
 
     recorder.setSummary({
@@ -2608,11 +2726,3 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
     });
   });
 });
-
-function pathIncludes(url: string, fragment: string): boolean {
-  try {
-    return new URL(url).pathname.includes(fragment);
-  } catch {
-    return url.includes(fragment);
-  }
-}

@@ -58,6 +58,13 @@ export const RESEARCH_ERROR_USER_COPY: Record<string, string> = {
   note_access_restricted: 'research.errors.noteAccessRestricted',
   consent_scheme_upgrade_required: 'research.errors.consentSchemeUpgradeRequired',
   writing_segment_not_sent: 'research.notes.writing.errors.writingSegmentNotSent',
+  content_restricted: 'research.errors.sourceAccessRestricted',
+  scope_denied: 'research.errors.policyDenied',
+  forbidden: 'research.errors.policyDenied',
+  writing_access_revoked: 'research.notes.writing.errors.accessDenied',
+  consent_expired: 'research.errors.consentRequired',
+  egress_category_not_authorized: 'research.errors.policyDenied',
+  task_scope_not_authorized: 'research.errors.policyDenied',
 
   // ── Chat SSE / 客户端码 ──
   stream_lost: 'research.errors.streamLost',
@@ -117,6 +124,11 @@ export const RESEARCH_ERROR_USER_COPY: Record<string, string> = {
   selection_version_unavailable: 'research.errors.selectionVersionUnavailable',
   selection_source_unavailable: 'research.errors.selectionSourceUnavailable',
   selection_source_restricted: 'research.errors.sourceAccessRestricted',
+  scope_selected_version_unavailable:
+    'research.errors.selectionVersionUnavailable',
+  scope_selected_source_unavailable:
+    'research.errors.selectionSourceUnavailable',
+  mind_map_version_unavailable: 'research.errors.selectionVersionUnavailable',
   source_access_restricted: 'research.errors.sourceAccessRestricted',
   source_ref_mismatch: 'research.errors.sourceRefMismatch',
   session_store_unavailable: 'research.errors.sessionStoreUnavailable',
@@ -149,8 +161,12 @@ export const G5_STABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'writing_segment_not_sent',
   'source_access_restricted',
   'source_unavailable',
+  'selection_version_unavailable',
   'selection_source_unavailable',
   'selection_source_restricted',
+  'scope_selected_version_unavailable',
+  'scope_selected_source_unavailable',
+  'mind_map_version_unavailable',
   'consent_required',
   'consent_revoked',
   'consent_scope_changed',
@@ -158,6 +174,15 @@ export const G5_STABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'session_context_changed',
   'session_store_unavailable',
   'outcome_unknown',
+  'content_restricted',
+  'scope_denied',
+  'forbidden',
+  'writing_access_revoked',
+  'consent_expired',
+  'egress_category_not_authorized',
+  'task_scope_not_authorized',
+  'data_egress_disabled',
+  'model_disabled',
 ])
 
 export function isG5StableErrorCode(code: unknown): code is string {

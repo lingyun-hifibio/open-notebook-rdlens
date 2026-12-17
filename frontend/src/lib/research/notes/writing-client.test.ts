@@ -414,6 +414,21 @@ describe('错误归一化', () => {
       ['consent_scheme_upgrade_required', 403, 'research.errors.consentSchemeUpgradeRequired'],
       ['revision_changed', 409, 'research.errors.revisionChanged'],
       ['writing_segment_not_sent', 409, 'research.notes.writing.errors.writingSegmentNotSent'],
+      ['selection_version_unavailable', 409, 'research.errors.selectionVersionUnavailable'],
+      ['selection_source_unavailable', 409, 'research.errors.selectionSourceUnavailable'],
+      ['selection_source_restricted', 403, 'research.errors.sourceAccessRestricted'],
+      ['scope_selected_version_unavailable', 409, 'research.errors.selectionVersionUnavailable'],
+      ['scope_selected_source_unavailable', 409, 'research.errors.selectionSourceUnavailable'],
+      ['mind_map_version_unavailable', 410, 'research.errors.selectionVersionUnavailable'],
+      ['content_restricted', 403, 'research.errors.sourceAccessRestricted'],
+      ['scope_denied', 403, 'research.errors.policyDenied'],
+      ['forbidden', 403, 'research.errors.policyDenied'],
+      ['writing_access_revoked', 403, 'research.notes.writing.errors.accessDenied'],
+      ['consent_expired', 403, 'research.errors.consentRequired'],
+      ['data_egress_disabled', 403, 'research.errors.egressDisabled'],
+      ['model_disabled', 403, 'research.errors.modelUnavailable'],
+      ['egress_category_not_authorized', 403, 'research.errors.policyDenied'],
+      ['task_scope_not_authorized', 403, 'research.errors.policyDenied'],
     ] as const
     for (const [code, status, labelKey] of cases) {
       expect(

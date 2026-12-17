@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import {
   expect,
@@ -19,8 +19,9 @@ import {
   redactValue,
   sanitizeHeaders,
 } from "./g5d-redaction";
-
 export { redactText, redactValue } from "./g5d-redaction";
+export { scanUsageNumbers } from "../../src/lib/research/usage-scan";
+export type { UsageScan } from "../../src/lib/research/usage-scan";
 
 /**
  * G5-D 真实浏览器 E2E 的共享 harness（B1–B5）。
@@ -46,6 +47,10 @@ export type G5dB1Mode =
   "revoke_source" | "freeze_version" | "invalidate_consent";
 export type G5dB5Mode = G5dB1Mode;
 export type G5dB3Outcome = "deterministic_failed" | "sent_unknown";
+export type G5dFreezeKind =
+  | "source_version"
+  | "note_version"
+  | "model_execution_revision";
 
 export interface G5dEnv {
   readonly enabled: boolean;
@@ -69,6 +74,12 @@ export interface G5dEnv {
   readonly b5Mode: G5dMode;
   readonly b5ModelId: string | null;
   readonly b5SourceId: string | null;
+  readonly b1FreezeKind: G5dFreezeKind;
+  readonly b1FreezeRevision: string | null;
+  readonly b1NoteId: string | null;
+  readonly b5FreezeKind: G5dFreezeKind;
+  readonly b5FreezeRevision: string | null;
+  readonly b4ContractMode: string;
   readonly b2SlowTimeoutMs: number;
   readonly b3SettleMs: number;
 }
@@ -96,6 +107,21 @@ function outcomeOf(value: string | undefined): G5dB3Outcome {
   const raw = trimmed(value);
   if (raw === "sent_unknown") return "sent_unknown";
   return "deterministic_failed";
+}
+
+function freezeKindOf(
+  value: string | undefined,
+  fallback: G5dFreezeKind,
+): G5dFreezeKind {
+  const raw = trimmed(value);
+  if (
+    raw === "source_version" ||
+    raw === "note_version" ||
+    raw === "model_execution_revision"
+  ) {
+    return raw;
+  }
+  return fallback;
 }
 
 export function loadG5dEnv(): G5dEnv {
@@ -127,6 +153,19 @@ export function loadG5dEnv(): G5dEnv {
     b5Mode: modeOf(process.env.RD_E2E_G5D_B5_MODE, "revoke_source"),
     b5ModelId: trimmed(process.env.RD_E2E_G5D_B5_MODEL_ID),
     b5SourceId: trimmed(process.env.RD_E2E_G5D_B5_SOURCE_ID),
+    b1FreezeKind: freezeKindOf(
+      process.env.RD_E2E_G5D_B1_FREEZE_KIND,
+      "source_version",
+    ),
+    b1FreezeRevision: trimmed(process.env.RD_E2E_G5D_B1_FREEZE_REVISION),
+    b1NoteId: trimmed(process.env.RD_E2E_G5D_B1_NOTE_ID),
+    b5FreezeKind: freezeKindOf(
+      process.env.RD_E2E_G5D_B5_FREEZE_KIND,
+      "note_version",
+    ),
+    b5FreezeRevision: trimmed(process.env.RD_E2E_G5D_B5_FREEZE_REVISION),
+    b4ContractMode:
+      trimmed(process.env.RD_E2E_G5D_B4_CONTRACT_MODE) ?? "c05-v1",
     b2SlowTimeoutMs: Number(
       trimmed(process.env.RD_E2E_G5D_B2_SLOW_TIMEOUT_MS) ?? 90_000,
     ),
@@ -221,6 +260,7 @@ export function hostHtml(
   researchToken: string,
   expiresAt: number,
   projectName: string,
+  legacy = false,
 ): string {
   return `<!doctype html>
 <html lang="zh-CN">
@@ -261,7 +301,7 @@ export function hostHtml(
           );
           window.__e2e.authenticated = true;
         });
-        frame.src = '/research';
+        frame.src = ${JSON.stringify(legacy ? "/research?legacy=1" : "/research")};
       })();
     </script>
   </body>
@@ -744,27 +784,64 @@ export class G5dLifecycle {
 
   async mutate(
     mode: G5dMode,
-    sourceId: string | null,
-    extra: Record<string, unknown> = {},
+    options: {
+      sourceId?: string | null;
+      freezeKind?: G5dFreezeKind;
+      freezeRevision?: string | null;
+      noteId?: string | null;
+      modelId?: string | null;
+      extra?: Record<string, unknown>;
+    } = {},
   ): Promise<void> {
+    const extra = options.extra ?? {};
     if (mode === "invalidate_consent") {
       await this.call("invalidate_consent", extra);
       return;
     }
-    const source = requireG5dValue(
-      sourceId,
-      mode === "freeze_version"
-        ? "RD_E2E_G5D_B5_SOURCE_ID（或 RD_E2E_G5D_SOURCE_ID）"
-        : "RD_E2E_G5D_SOURCE_ID",
-      `${mode} 作用对象来源`,
-    );
-    await this.call(
-      mode === "revoke_source" ? "revoke_source" : "freeze_version",
-      {
-        source_id: source,
-        ...extra,
-      },
-    );
+    if (mode === "revoke_source") {
+      const source = requireG5dValue(
+        options.sourceId ?? null,
+        "RD_E2E_G5D_SOURCE_ID",
+        `${mode} 作用对象来源`,
+      );
+      await this.call("revoke_source", { source_id: source, ...extra });
+      return;
+    }
+
+    // freeze_version 必须显式声明冻结对象（source_version / note_version /
+    // model_execution_revision）与 revision；不能只传 source_id 冒充冻结。
+    const freezeKind = options.freezeKind ?? "source_version";
+    const payload: Record<string, unknown> = { freeze_target: freezeKind };
+    if (freezeKind === "source_version") {
+      const source = requireG5dValue(
+        options.sourceId ?? null,
+        "RD_E2E_G5D_SOURCE_ID",
+        "source_version 冻结的来源对象",
+      );
+      payload.source_id = source;
+      if (options.freezeRevision) payload.revision = options.freezeRevision;
+    } else if (freezeKind === "note_version") {
+      if (options.sourceId) payload.source_id = options.sourceId;
+      payload.note_id = requireG5dValue(
+        options.noteId ?? this.env.b5NoteId ?? this.env.b1NoteId,
+        "RD_E2E_G5D_B5_NOTE_ID（或 RD_E2E_G5D_B1_NOTE_ID）",
+        "note_version 冻结的 Note 对象",
+      );
+      if (options.freezeRevision) payload.revision = options.freezeRevision;
+    } else {
+      if (options.sourceId) payload.source_id = options.sourceId;
+      payload.model_id = requireG5dValue(
+        options.modelId ?? this.env.b5ModelId,
+        "RD_E2E_G5D_B5_MODEL_ID",
+        "model_execution_revision 冻结的模型对象",
+      );
+      payload.execution_revision = requireG5dValue(
+        options.freezeRevision ?? null,
+        "RD_E2E_G5D_B5_FREEZE_REVISION",
+        "model_execution_revision 冻结的 execution_revision",
+      );
+    }
+    await this.call("freeze_version", { ...payload, ...extra });
   }
 }
 
@@ -779,6 +856,7 @@ export async function openG5dHost(
   request: APIRequestContext,
   env: G5dEnv,
   recorder: G5dRecorder,
+  options: { legacy?: boolean } = {},
 ): Promise<HostSession> {
   const health = await recorder.call(request, `${env.backendUrl}/health`);
   expect(health.status, "真实后端 /health").toBe(200);
@@ -811,18 +889,35 @@ export async function openG5dHost(
     await route.fulfill({
       status: 200,
       contentType: "text/html; charset=utf-8",
-      body: hostHtml(token as string, expiresAt as number, env.projectName),
+      body: hostHtml(
+        token as string,
+        expiresAt as number,
+        env.projectName,
+        options.legacy === true,
+      ),
     });
   });
   await page.goto(HOST_PATH, { waitUntil: "domcontentloaded" });
   const frame = page.frameLocator("#research-frame");
-  await expect(frame.getByTestId("rdlens-target-shell")).toBeVisible({
-    timeout: 90_000,
-  });
-  await expect(frame.getByTestId("rdlens-target-main")).toBeVisible({
-    timeout: 30_000,
-  });
-  recorder.mark("host-ready", { url: page.url() });
+  if (options.legacy === true) {
+    const pageMode = frame.getByTestId("research-page-mode");
+    await expect(pageMode).toBeVisible({ timeout: 90_000 });
+    await expect(pageMode).toHaveAttribute("data-mode", "legacy", {
+      timeout: 30_000,
+    });
+    await expect(frame.getByTestId("workspace-tabs-row")).toBeVisible({
+      timeout: 60_000,
+    });
+    recorder.mark("host-ready", { url: page.url(), legacy: true });
+  } else {
+    await expect(frame.getByTestId("rdlens-target-shell")).toBeVisible({
+      timeout: 90_000,
+    });
+    await expect(frame.getByTestId("rdlens-target-main")).toBeVisible({
+      timeout: 30_000,
+    });
+    recorder.mark("host-ready", { url: page.url() });
+  }
   return { frame, token: token as string, expiresAt: expiresAt as number };
 }
 
@@ -1124,9 +1219,15 @@ export async function captureDomEvidence(
   testInfo: TestInfo,
   slug: string,
   target: FrameLocator,
+  options: { label?: string } = {},
 ): Promise<{ screenshot: string; domText: string }> {
   const dir = recorder.evidenceDir(testInfo, slug);
-  const screenshot = join(dir, "page.png");
+  const label = options.label ?? "";
+  const captureDir = label
+    ? join(dir, label.replace(/[^A-Za-z0-9._-]/g, "-"))
+    : dir;
+  mkdirSync(captureDir, { recursive: true });
+  const screenshot = join(captureDir, "page.png");
   await page.screenshot({ path: screenshot, fullPage: false });
   const domText = recorder.redactString(
     await target
@@ -1134,23 +1235,28 @@ export async function captureDomEvidence(
       .innerText()
       .catch(() => ""),
   );
-  writeFileSync(join(dir, "dom.txt"), `${domText}\n`);
+  writeFileSync(join(captureDir, "dom.txt"), `${domText}\n`);
   const html = recorder.redactString(
     await target
       .locator("body")
       .innerHTML()
       .catch(() => ""),
   );
-  writeFileSync(join(dir, "dom.html"), html);
-  await testInfo.attach(`${slug}-page.png`, {
+  writeFileSync(join(captureDir, "dom.html"), html);
+  const attachmentPrefix = label ? `${slug}-${label}` : slug;
+  await testInfo.attach(`${attachmentPrefix}-page.png`, {
     path: screenshot,
     contentType: "image/png",
   });
-  await testInfo.attach(`${slug}-dom.txt`, {
+  await testInfo.attach(`${attachmentPrefix}-dom.txt`, {
     body: `${domText}\n`,
     contentType: "text/plain",
   });
-  recorder.mark("dom-captured", { screenshot, domTextLength: domText.length });
+  recorder.mark("dom-captured", {
+    label: label || null,
+    screenshot,
+    domTextLength: domText.length,
+  });
   return { screenshot, domText };
 }
 
@@ -1192,59 +1298,6 @@ export function assertNoZeroUsageLabel(domText: string, where: string): void {
   }
 }
 
-const USAGE_NUMBER_KEYS = new Set([
-  "input_tokens",
-  "output_tokens",
-  "thinking_tokens",
-  "prompt_tokens",
-  "completion_tokens",
-  "total_prompt_tokens",
-  "total_completion_tokens",
-  "cached_tokens",
-  "cached_input_tokens",
-  "cache_read_input_tokens",
-  "cache_write_input_tokens",
-  "total_tokens",
-  "reasoning_tokens",
-]);
-
-export interface UsageScan {
-  readonly values: Array<{ path: string; value: number }>;
-  readonly positive: Array<{ path: string; value: number }>;
-}
-
-/** 递归扫描 JSON 中所有 token 用量数字，用于「不得泄露真实 usage」断言。 */
-export function scanUsageNumbers(value: unknown, path = "$"): UsageScan {
-  const values: Array<{ path: string; value: number }> = [];
-  const positive: Array<{ path: string; value: number }> = [];
-  const walk = (node: unknown, nodePath: string): void => {
-    if (Array.isArray(node)) {
-      node.forEach((item, index) => walk(item, `${nodePath}[${index}]`));
-      return;
-    }
-    if (node === null || typeof node !== "object") return;
-    for (const [key, inner] of Object.entries(
-      node as Record<string, unknown>,
-    )) {
-      const innerPath = `${nodePath}.${key}`;
-      if (
-        typeof inner === "number" &&
-        (USAGE_NUMBER_KEYS.has(key) || key.endsWith("_tokens"))
-      ) {
-        values.push({ path: innerPath, value: inner });
-        if (inner > 0) positive.push({ path: innerPath, value: inner });
-      } else if (key === "usage" && typeof inner === "number") {
-        values.push({ path: innerPath, value: inner });
-        if (inner > 0) positive.push({ path: innerPath, value: inner });
-      } else {
-        walk(inner, innerPath);
-      }
-    }
-  };
-  walk(value, path);
-  return { values, positive };
-}
-
 export interface AuditEvent {
   id?: unknown;
   event_type?: unknown;
@@ -1278,6 +1331,13 @@ export const EGRESS_AUDIT_DETAIL_ALLOWED_KEYS = new Set([
   "context_level",
   "data_category",
   "target_count",
+  "content_manifest",
+  "manifest_digest",
+  "payload_digest",
+  "counts",
+  "schema_version",
+  "consent_scheme",
+  "sent",
   "data_content_categories",
   "content_refs",
   "category_decision",
@@ -1291,6 +1351,12 @@ export const EGRESS_AUDIT_DETAIL_ALLOWED_KEYS = new Set([
   "component",
   "estimated_input_source",
   "estimated_input_tokens",
+  "tokenizer_profile",
+  "tokenizer_profile_unknown",
+  "daily_status",
+  "daily_delta",
+  "provider_input_tokens",
+  "provider_total_tokens",
   "expected",
   "failure_count",
   "first_hop_sent",
@@ -1544,4 +1610,159 @@ export function parseSseFrames(text: string): Array<Record<string, unknown>> {
     }
   }
   return frames;
+}
+
+/**
+ * Legacy Research shell（?legacy=1）辅助：B2/B3 通过真实 coverage 后台任务
+ * 验证取消/失败/unknown outcome 的 UI 与审计链路；不 mock 任何后端响应。
+ */
+export async function selectLegacySourceScope(
+  frame: FrameLocator,
+  env: G5dEnv,
+  recorder: G5dRecorder,
+): Promise<string> {
+  const sourceId = requireG5dValue(
+    env.sourceId,
+    "RD_E2E_G5D_SOURCE_ID",
+    "legacy 左栏来源选择",
+  );
+  await expect(frame.getByTestId("research-scope-editor")).toBeVisible({
+    timeout: 60_000,
+  });
+  const selected = frame.getByTestId("scope-selected");
+  await expect(selected).toBeVisible({ timeout: 20_000 });
+  if ((await selected.getAttribute("data-state")) !== "checked") {
+    await selected.click();
+  }
+  await expect(selected).toHaveAttribute("data-state", "checked", {
+    timeout: 10_000,
+  });
+  const checkbox = frame.getByTestId(`source-scope-${sourceId}`);
+  await expect(
+    checkbox,
+    `legacy 来源列表（source-list-rows）中找不到 source-scope-${sourceId}；RD_E2E_G5D_SOURCE_ID 必须是当前项目可见来源`,
+  ).toBeVisible({ timeout: 30_000 });
+  if ((await checkbox.getAttribute("data-state")) !== "checked") {
+    await checkbox.click();
+  }
+  await expect(checkbox).toHaveAttribute("data-state", "checked", {
+    timeout: 10_000,
+  });
+  recorder.mark("legacy-source-selected", { sourceId });
+  return sourceId;
+}
+
+export async function openLegacyResearchChat(
+  frame: FrameLocator,
+  _page: Page,
+  recorder: G5dRecorder,
+): Promise<void> {
+  const row = frame.getByTestId("workspace-tabs-row");
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  const chatTab = row
+    .getByRole("tab", { name: /chat|对话|聊天|研究/i })
+    .first();
+  await expect(
+    chatTab,
+    "legacy workspace-tabs-row 必须包含 research-chat tab",
+  ).toBeVisible({ timeout: 20_000 });
+  await chatTab.click();
+  await expect(frame.getByTestId("coverage-scope-selector")).toBeVisible({
+    timeout: 30_000,
+  });
+  recorder.mark("legacy-research-chat-opened");
+}
+
+export async function selectCoverageScope(
+  frame: FrameLocator,
+  page: Page,
+  recorder: G5dRecorder,
+): Promise<void> {
+  const selector = frame.getByTestId("coverage-scope-selector");
+  await expect(selector).toBeVisible({ timeout: 30_000 });
+  const option = frame.getByTestId("scope-all-selected-option");
+  await expect(option, "coverage 作用域选项必须可见").toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(
+    option,
+    "coverage 选项被禁用：需要后端能力开启、已选 source（不含 note）、且来源数不超过 50",
+  ).toBeEnabled({ timeout: 15_000 });
+  if ((await option.getAttribute("aria-checked")) !== "true") {
+    await option.click();
+  }
+  await expect(option).toHaveAttribute("aria-checked", "true", {
+    timeout: 10_000,
+  });
+  await page.waitForTimeout(300);
+  recorder.mark("coverage-scope-selected");
+}
+
+export async function fillCoverageAndSend(
+  frame: FrameLocator,
+  page: Page,
+  env: G5dEnv,
+  recorder: G5dRecorder,
+  query: string,
+): Promise<{
+  jobId: string;
+  sessionId: string;
+  generationId: string;
+  status: number;
+}> {
+  const input = frame.getByTestId("chat-input");
+  await expect(input, "coverage 草稿输入框必须可见").toBeVisible({
+    timeout: 30_000,
+  });
+  await input.fill(query);
+  await expect(input).toHaveValue(query);
+  const send = frame.getByTestId("chat-send");
+  await expect(send, "coverage 发送按钮必须可点击").toBeEnabled({
+    timeout: 15_000,
+  });
+
+  const chatPath = projectApiPath(env, "/chat");
+  const responsePromise = page.waitForResponse(
+    (response) => {
+      if (response.request().method() !== "POST") return false;
+      if (new URL(response.url()).pathname !== chatPath) return false;
+      try {
+        const data = response.request().postDataJSON() as
+          | Record<string, unknown>
+          | null;
+        return data?.synthesis_scope === "all_selected";
+      } catch {
+        return false;
+      }
+    },
+    { timeout: 60_000 },
+  );
+  await send.click();
+  const response = await responsePromise;
+  const status = response.status();
+  const body = (await response.json().catch(() => null)) as
+    | Record<string, unknown>
+    | null;
+  if (status !== 202) {
+    throw new Error(
+      `coverage 提交应返回 202（POST ${chatPath}），实际 HTTP ${status}: ${JSON.stringify(body).slice(0, 300)}`,
+    );
+  }
+  const jobId =
+    typeof body?.job_id === "string" && body.job_id.trim().length > 0
+      ? body.job_id
+      : null;
+  const sessionId =
+    typeof body?.session_id === "string" && body.session_id.trim().length > 0
+      ? body.session_id
+      : null;
+  const generationId =
+    typeof body?.generation_id === "string" ? body.generation_id : "";
+  if (jobId === null || sessionId === null) {
+    throw new Error(
+      `coverage 202 响应缺少 job_id/session_id: ${JSON.stringify(body).slice(0, 300)}`,
+    );
+  }
+  recorder.mark("coverage-sent", { jobId, sessionId, generationId, status });
+  return { jobId, sessionId, generationId, status };
 }

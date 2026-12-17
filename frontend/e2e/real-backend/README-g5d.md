@@ -9,9 +9,10 @@ PostgreSQL/auth 的端到端用例与 harness：覆盖 #1493 设计 §3.5/§5 �
 ## 文件
 
 - `g5d-permission-audit.spec.ts`：B1–B5 五个串行用例。
-- `g5d-harness.ts`：宿主握手/bootstrap、证据记录与脱敏落盘、生命周期变更
+- `g5d-harness.ts`：宿主握手/bootstrap（目标 shell 与 legacy `/research?legacy=1`
+  coverage 后台任务 UI）、证据记录与脱敏落盘、生命周期变更
   （撤权/冻结版本/consent 失效）、受限 SSE fixture/解析、审计拉取与字段校验、
-  目标会话/任务面板/写作 compose 操作。
+  目标会话/写作 compose 操作。
 - `g5d-redaction.ts`：证据脱敏（敏感 header/字段/URL/token/`Bearer`/JWT）与
   唯一 run 证据目录。
 - `README-g5d.md`：本文件。
@@ -31,8 +32,8 @@ PostgreSQL/auth 的端到端用例与 harness：覆盖 #1493 设计 §3.5/§5 �
 | 用例 | 行为                                                                                | 关键断言                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | B1   | 提交前撤权 / 冻结版本 / consent 漂移（`RD_E2E_G5D_B1_MODE`）                        | 稳定错误码（HTTP body `code` 与 UI `data-error-code` 一致；`invalidate_consent` 允许 UI 同意闸门零发送阻断），无新 task、无正数 usage，审计新增只允许 `external_failed` 且 `status=denied`，无自动重试 POST /chat，DOM 无 `0 in / 0 out`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| B2   | 运行中取消（第二上下文撤权共用同一任务/审计/usage 断言，本 spec 走 UI 取消路径）    | `POST .../jobs/{job_id}/cancel` → UI/任务 API `cancelled`；job/会话 detail usage 若出现只能是合法非负整数，未知/缺失不等于 0；审计保留取消前事件，显式 `event_types=job.cancelled` 仅 1 条终态 cancelled 事件（`cancelling` 非终态），无 `job.failed`；刷新后仍显示 cancelled；DOM 无 `0 in / 0 out`                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| B3   | 已发送失败（`RD_E2E_G5D_B3_OUTCOME`：`deterministic_failed` 默认 / `sent_unknown`） | `deterministic_failed`：job 终态 `failed`、稳定非 outcome 类 `failure_code`、显式审计 `job.failed` + `external_failed`（`status=failed`，detail `failure_code` 一致），无 `external_outcome_unknown`、无 `external_completed`、UI 无 `outcome_unknown` 确认。`sent_unknown`：UI 出现 `research-submission-status[data-kind="outcome_unknown"]` 或含 unknown 的稳定错误，job `status=outcome_unknown                                                                                                                                                                                                                                                                                                                                                                 | failed`、`failure_code`为 unknown/outcome 语义，审计含`external_outcome_unknown`（`status=outcome_unknown`、detail `failure_code=outcome_unknown`），若存在 execution detail 必须为 sent + outcome_unknown，无 `external_failed`/`external_completed` 成功假象。两者：`POST /chat`仅 1 次且带`Idempotency-Key`，静默窗口无自动重试/新 job，usage 未知（无正数、缺失/null 不渲染为 0） |
+| B2   | 运行中取消（legacy `/research?legacy=1` 的真实 coverage 后台任务；第二上下文撤权共用同一审计/usage 断言，本 spec 走 UI 取消路径） | 进入 legacy Chat 的 coverage 作用域 `all_selected` 发送 `POST /chat`（202 响应给出 `job_id`/`session_id`），Activity 历史卡片回源 `coverage-job-details` 后通过 `cancel-<job_id>` 发出 `POST .../jobs/{job_id}/cancel` → UI/任务 API `cancelled`；job/会话 detail usage 若出现只能是合法非负整数，未知/缺失不等于 0；审计保留取消前事件，显式 `event_types=job.cancelled` 仅 1 条终态 cancelled 事件（`cancelling` 非终态），无 `job.failed`；刷新后仍显示 cancelled；DOM 无 `0 in / 0 out` |
+| B3   | 已发送失败（legacy coverage 后台任务；`RD_E2E_G5D_B3_OUTCOME`：`deterministic_failed` 默认 / `sent_unknown`） | 两种 outcome 均要求 job 终态 `failed` 且 `coverage.generation.state` 分别匹配 `deterministic_failed` / `outcome_unknown`，`coverage.generation.failure_code` 为稳定码（sent_unknown 含 `outcome_unknown` 语义）；`deterministic_failed` 不显示 `coverage-outcome-unknown` 确认，审计含 `external_failed/status=failed`（detail `failure_code` 稳定码）与绑定 job 的 `job.failed`，无 `external_outcome_unknown`、无 `external_completed`。`sent_unknown` UI 显示 `coverage-outcome-unknown` 确认，`coverage-retry-trigger` 打开计费风险确认对话框（`coverage-retry-description`，只需关闭确认，不实际点击重试），审计含 `external_outcome_unknown/status=outcome_unknown`（detail `failure_code` 含 unknown）且无 `external_failed/failed`。两者：`POST /chat` 仅 1 次且带 `Idempotency-Key`，静默窗口无自动重试/新 job、无隐式 `POST .../jobs/{job_id}/retry`，usage 未知（无正数、缺失/null 不渲染为 0） |
 | B4   | 受限会话 detail / SSE / lookup                                                      | 受限标题/提示可见；detail 与 lookup 白名单校验（无 `context_assembly`、无正数 usage、`citations`/`thinking`/`context_report`/`verification` 仅允许受限投影形态、保留 `model_calls`/受限行，usage 仅允许受限零哨兵字段）；受限 SSE 仅 answer/usage/done，usage 帧 `0/0`、answer delta 空；`Last-Event-ID` replay 游标单调（非终态帧 `event_id > cursor`，done 允许 `event_id <= cursor`；cursor >= max 时只允许 done）；保存初次与每次 replay SSE、detail、lookup JSON；刷新后 DOM 仍显示受限/未知、无 `0 in / 0 out`                                                                                                                                                                                                                                                |
 | B5   | 撤权 / 冻结版本 / consent 变化后 resume                                             | 真实写作用 note 进入 `WritingComposeDialog`，必须先具备可见可点击的 `writing-resume-job`（若尚未显示，先在同一个 compose 会话里用 `writing-query` + `writing-send` 建立 failed/cancelled 的分段写作 job，等待 job 终态后再显示 resume 按钮；若基线 job 成功完成或未出现 resume 按钮则显式失败，不回落到普通 `writing-send`）。lifecycle mutate 后点击 resume：`POST .../writing` 必须带 `X-Research-Writing-Resume: <job_id>` 且 `X-Research-Writing-Context: v1`；被拒时 HTTP ≥400 + 稳定错误码（允许 writing/resume/note/source/consent 稳定码集合，HTTP body `code` 与 UI `data-error-code` 一致），或 `invalidate_consent` 被 UI 同意闸门零发送阻断；不自动重试、无新 job、审计只允许 `external_failed` 且 `status=denied`、无正数 usage、DOM 无 `0 in / 0 out` |
 
@@ -44,6 +45,25 @@ restore 失败会保留在错误/证据中）。测试 project/source/note/sessi
 预先隔离提供，spec 不自行创建或清理这些资源；跑后由环境流程清理测试产物。
 用例异常退出时同样会尝试保存 `page.png` 与 `dom.txt`/`dom.html`，避免失败路径只有
 HTTP/console 证据。
+
+### lifecycle 控制面动作契约
+
+`g5d-harness.ts` 的 `G5dLifecycle` 以 JSON `POST` 到 `RD_E2E_G5D_LIFECYCLE_URL`，
+`action` 字段区分动作，`project_id` 始终附带；由门禁环境的外部生命周期控制面
+（不在本 Fork 仓库内）实现：
+
+- `snapshot` / `restore`：`{ action: "snapshot", project_id }` 返回可序列化的权限/版本
+  快照；`{ action: "restore", project_id, snapshot }` 恢复快照。
+- `revoke_source`：`{ action: "revoke_source", project_id, source_id }`。
+- `invalidate_consent`：`{ action: "invalidate_consent", project_id }`（无 source 字段）。
+- `freeze_version`：`{ action: "freeze_version", project_id, freeze_target, ... }`，
+  `freeze_target` 必须明确为以下之一，不能只用 `source_id` 冒充冻结：
+  - `source_version`：带 `source_id`，可选 `revision`（`RD_E2E_G5D_B1_FREEZE_REVISION`）；
+  - `note_version`：带 `note_id`（B5 取 `RD_E2E_G5D_B5_NOTE_ID`），可选 `revision`；
+  - `model_execution_revision`：带 `model_id` 与 `execution_revision`（`RD_E2E_G5D_B5_FREEZE_REVISION`）。
+
+同一用例多次 DOM 采样（如 B2/B4 刷新前后、B5 漂移前后）写入
+`<label>/page.png`、`<label>/dom.txt`、`<label>/dom.html`，不会互相覆盖。
 
 ## 运行门禁（当前未执行）
 
@@ -85,7 +105,7 @@ lifecycle 控制面与 fixtures 属于运行环境准备，不在本分支内实
 | project                | 隔离项目（默认沿用既有真实冒烟 project id，可用 `RD_E2E_PROJECT_ID` 覆盖）                                                                                                                  |
 | source / source search | B1/B2/B5 用于上下文范围与撤权对象；`RD_E2E_G5D_SOURCE_ID` / `RD_E2E_G5D_SOURCE_SEARCH`                                                                                                      |
 | 模型                   | B1/B2/B3/B5 各需一个已配置模型 id（`RD_E2E_G5D_B{1,2,3,5}_MODEL_ID`）；B2 需慢/可取消，B3 需按 outcome 可控失败，B5 需使分段写作 job 进入 failed/cancelled 以暴露 resume 按钮               |
-| B5 撤权/冻结对象       | `RD_E2E_G5D_B5_SOURCE_ID`（可选，缺省回落到 `RD_E2E_G5D_SOURCE_ID`）                                                                                                                        |
+| B1/B5 冻结对象         | `RD_E2E_G5D_B{1,5}_FREEZE_KIND`：`source_version`（B1 默认）/`note_version`（B5 默认）/`model_execution_revision`；`RD_E2E_G5D_B1_FREEZE_REVISION` / `RD_E2E_G5D_B5_FREEZE_REVISION` 可选 revision；B5 `RD_E2E_G5D_B5_SOURCE_ID` 缺省回落 `RD_E2E_G5D_SOURCE_ID`；B1 note 用 `RD_E2E_G5D_B1_NOTE_ID`（B5 note 用 `RD_E2E_G5D_B5_NOTE_ID`） |
 | 受限会话               | `RD_E2E_G5D_RESTRICTED_SESSION_ID`（及其列表标题 `RD_E2E_G5D_RESTRICTED_SESSION_TITLE`，用于在历史面板定位；未提供时按 `/受限                                                               | Restricted/` 文本匹配） |
 | 受限 lookup            | `RD_E2E_G5D_RESTRICTED_DRAFT_TOKEN`：一个受限无可见 submission 的 draft token                                                                                                               |
 | 受限 SSE fixture       | `RD_E2E_G5D_RESTRICTED_SSE_FIXTURE`（JSON 文件）：`{path?, headers?, body?, last_event_id?}`，用于在已认证会话上复放受限 SSE / Last-Event-ID；`path` 默认为 `/chat`，也可指向受限会话流路径 |
@@ -102,6 +122,8 @@ lifecycle 控制面与 fixtures 属于运行环境准备，不在本分支内实
 | `RD_E2E_G5D_SOURCE_ID` / `_SOURCE_SEARCH`     | 无                                        | 上下文范围源 id / 搜索词                                  |
 | `RD_E2E_G5D_LIFECYCLE_URL` / `_TOKEN`         | 无                                        | 外部 lifecycle 控制面（必填）                             |
 | `RD_E2E_G5D_B1_MODE`                          | `revoke_source`                           | `revoke_source` / `freeze_version` / `invalidate_consent` |
+| `RD_E2E_G5D_B1_FREEZE_KIND` / `_B1_FREEZE_REVISION` / `_B1_NOTE_ID` | `source_version` / 无 / 无 | B1 `freeze_version` 的目标与 revision；`note_version` 需 noteId |
+| `RD_E2E_G5D_B4_CONTRACT_MODE`                 | `c05-v1`                                  | B4 受限 SSE 请求的 `X-Research-Contract` 值               |
 | `RD_E2E_G5D_B{1,2,3,5}_MODEL_ID`              | 无                                        | 各用例模型 id                                             |
 | `RD_E2E_G5D_B2_SLOW_TIMEOUT_MS`               | `90000`                                   | 等待 B2 任务进入 running 的上限                           |
 | `RD_E2E_G5D_B3_OUTCOME`                       | `deterministic_failed`                    | `deterministic_failed` / `sent_unknown`                   |
@@ -112,6 +134,7 @@ lifecycle 控制面与 fixtures 属于运行环境准备，不在本分支内实
 | `RD_E2E_G5D_B5_NOTE_ID`                       | 无                                        | B5 写作用 note                                            |
 | `RD_E2E_G5D_B5_MODE`                          | `revoke_source`                           | B5 的漂移模式（同上三选一）                               |
 | `RD_E2E_G5D_B5_SOURCE_ID`                     | 回落 `RD_E2E_G5D_SOURCE_ID`               | B5 冻结/撤权对象                                          |
+| `RD_E2E_G5D_B5_FREEZE_KIND` / `_B5_FREEZE_REVISION` | `note_version` / 无              | B5 `freeze_version` 的目标与 revision                     |
 | `RD_E2E_AUTH_TOKEN` / `_FILE` / `_JWT_SECRET` | —                                         | 宿主 JWT（沿用既有真实后端配置）                          |
 
 ## 受限 SSE fixture 与 replay 契约
@@ -120,10 +143,11 @@ fixture JSON 允许 `path?`、`body?`、`headers?`、`idempotency_key?`、`last_
 harness 会把它作为真实请求发送到后端（不拦截、不本地拼装响应），并解析返回的 SSE：
 
 - 初始请求：不带 `Last-Event-ID`（除非 fixture 指定 headers）；
-- replay 请求：对 `[0, fixture.last_event_id ?? maxEventId]` 去重后逐个设置
+- replay 请求：对 `[0, fixture.last_event_id ?? maxEventId, maxEventId]` 去重后逐个设置
+  `Last-Event-ID` 再请求，游标 0 与 `maxEventId` 都覆盖；
   `Last-Event-ID` 再请求，游标 0 与 `maxEventId` 都覆盖；
 - 每帧必须是允许类型（`answer`/`usage`/`done`），带非负整数 `event_id` 且序列内严格
-  递增；所有非终态帧的 `event_id` 必须大于请求游标；终态 `done` 允许 `event_id <= cursor`
+  递增；必须恰好包含一个 `done` 帧且为最后一帧；所有非终态帧的 `event_id` 必须大于请求游标；终态 `done` 允许 `event_id <= cursor`
   （游标已到末尾时仅返回 done）；`answer.delta` 为空，`usage` 为受限零哨兵；禁止
   正数与敏感键；
 - 每次响应原始 SSE 文本与请求元数据均脱敏落盘为
@@ -140,7 +164,9 @@ frontend/e2e/.artifacts/real-backend/g5d/bN/<runId>/
 ├── http.json              # 浏览器/直连 API 的请求+响应、x-request-id、SSE 原文（脱敏）
 ├── audit.json             # 全部 /egress-audit 请求/响应（默认与显式 event_types）
 ├── console.log            # 浏览器 console error/warning/pageerror（脱敏）
-├── page.png               # 终态 DOM 截图
+├── page.png               # 终态/无 label DOM 截图
+├── <label>/page.png       # 多次采样的 label 子目录（如 before/after-reload/before-mutation/after-resume）
+├── <label>/dom.txt / .html
 ├── dom.txt / dom.html     # 截图时刻可见 DOM 文本 / body HTML（脱敏）
 ├── meta.json              # runId/状态/错误/脱敏统计等元数据
 ├── steps.json / marks.json
@@ -162,7 +188,11 @@ token/draft_token/lookup_token/idempotency_key 等值均脱敏；安全头（如
   写作恢复拒绝/阻断的错误展示。没有新增审计查看器、批量取消或重试 UI。
 - B1 的 `invalidate_consent` 漂移可能在 UI 同意闸门直接阻断（POST 未发出）；此时断言为
   「零请求 + 稳定错误/同意提示、无 job/usage」。
-- B2 的「第二上下文撤权」由外部 lifecycle 与后端契约驱动；本轮不运行，spec 仅走
+- B2/B3 使用 legacy `/research?legacy=1` 的真实 coverage 后台任务路径（`all_selected`
+  作用域、`POST /chat` 202 响应、Activity 任务历史 `job-<id>` / `coverage-job-details`）；
+  运行环境必须开启 coverage 能力且已选 source 数 ≤ 50、未选 note。B2 的「第二上下文撤权」
+  由外部 lifecycle 与后端契约驱动；本轮不运行，spec 仅走「运行中 UI 取消」分支，
+  未覆盖第二上下文撤权路径。
   「运行中 UI 取消」分支，未覆盖第二上下文撤权路径。
 - B3 的两种 outcome 由 `RD_E2E_G5D_B3_OUTCOME` 切换，单次运行只跑一种；运行环境需提供
   对应的可控失败上游并分别执行两种取值以覆盖 B3 两条语义。

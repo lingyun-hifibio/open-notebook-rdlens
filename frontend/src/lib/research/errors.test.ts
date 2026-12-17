@@ -110,9 +110,35 @@ describe('G5-B/C 共享稳定码表（IMP-8）', () => {
       'writing_segment_not_sent',
       'source_access_restricted',
       'consent_scope_changed',
+      'selection_version_unavailable',
+      'selection_source_unavailable',
+      'selection_source_restricted',
+      'scope_selected_version_unavailable',
+      'scope_selected_source_unavailable',
+      'mind_map_version_unavailable',
+      'content_restricted',
+      'scope_denied',
+      'forbidden',
+      'writing_access_revoked',
+      'consent_expired',
+      'data_egress_disabled',
+      'model_disabled',
+      'egress_category_not_authorized',
+      'task_scope_not_authorized',
     ]) {
       expect(G5_STABLE_ERROR_CODES.has(code)).toBe(true)
       expect(isG5StableErrorCode(code)).toBe(true)
+    }
+  })
+
+  it('G5 共享稳定码表中的每个码都有非 generic 主文案', () => {
+    for (const code of G5_STABLE_ERROR_CODES) {
+      const key = userErrorMessageKey(code)
+      expect(key, `${code} 必须有专用文案`).not.toBe(RESEARCH_GENERIC_ERROR_KEY)
+      expect(
+        key.startsWith('research.'),
+        `${code} 文案 key 必须为完整 dotted key`,
+      ).toBe(true)
     }
   })
 
