@@ -52,13 +52,9 @@ const MESSAGE_AREA_MIN_HEIGHT_PX = 160
  */
 export function TargetConversation({
   conversation,
-  // #1718：统一顶栏接管历史/新对话入口后，此回调保留签名仅为兼容
-  // 并行 proto 的 TargetShell 调用方；组件内不再渲染旧标题区。
-  onOpenHistory: _onOpenHistory,
   onNewConversation,
   onOpenCitation,
   onViewNote,
-  rightPane,
   onOpenRightPane,
   onOpenCompare,
   compareAvailable,
