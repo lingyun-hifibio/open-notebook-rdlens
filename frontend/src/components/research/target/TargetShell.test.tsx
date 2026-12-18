@@ -1468,6 +1468,49 @@ describe('composer（UI-10，§5.5）', () => {
     )
   })
 
+  it('#1718 F3：工具栏合并用途/研究按钮/发送，状态行合并快捷键/空输入说明/深入研究原因', () => {
+    renderShell()
+    const toolbar = screen.getByTestId('research-draft-toolbar')
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-purpose'))
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-compare'))
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-mind-map'))
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-deep-research'))
+    expect(toolbar).toContainElement(screen.getByTestId('chat-send'))
+
+    const statusRow = screen.getByTestId('research-draft-status-row')
+    expect(statusRow).toContainElement(screen.getByTestId('rdlens-target-composer-shortcut-hint'))
+    expect(statusRow).toContainElement(screen.getByTestId('rdlens-target-empty-disabled'))
+    expect(statusRow).toContainElement(screen.getByTestId('rdlens-target-deep-research-reason'))
+    expect(screen.getByTestId('rdlens-target-empty-disabled')).toHaveTextContent(
+      'research.target.composer.emptyDisabled',
+    )
+    expect(screen.getByTestId('rdlens-target-composer-shortcut-hint')).toHaveTextContent(
+      'research.target.composer.shortcutHint',
+    )
+    // 常态空输入不额外渲染独立 alert 行（空输入说明已并入状态行）。
+    expect(screen.queryByTestId('research-draft-gate-hint')).toBeNull()
+    // 深入研究原因与按钮关联，可见且为同一节点。
+    const deepButton = screen.getByTestId('rdlens-target-secondary-deep-research')
+    expect(deepButton).toHaveAttribute('aria-describedby', 'rdlens-target-deep-research-reason')
+    expect(document.getElementById('rdlens-target-deep-research-reason')).toBe(
+      screen.getByTestId('rdlens-target-deep-research-reason'),
+    )
+    // 思维导图禁用原因内联在按钮旁（同一工具栏行），不额外占一行辅助区。
+    expect(toolbar).toContainElement(
+      screen.getByTestId('rdlens-target-secondary-mind-map-blocked'),
+    )
+    expect(document.getElementById('rdlens-target-mind-map-reason')).toBe(
+      screen.getByTestId('rdlens-target-secondary-mind-map-blocked'),
+    )
+    expect(screen.queryByTestId('research-draft-aux')).toBeNull()
+    // 输入框 aria-describedby 同时关联快捷键与空输入说明。
+    const describedBy = (
+      screen.getByTestId('chat-input').getAttribute('aria-describedby') ?? ''
+    ).split(' ')
+    expect(describedBy).toContain('rdlens-target-composer-shortcut')
+    expect(describedBy).toContain('rdlens-target-composer-empty-hint')
+  })
+
   it('#1017 capability true + all：target 壳按 C05 声明范围派发（不再被 legacy 空选阻断）', async () => {
     c05CompareFixture.compareReady = true
     jobsFixture.createCompareDeclaredScope.mockClear()
