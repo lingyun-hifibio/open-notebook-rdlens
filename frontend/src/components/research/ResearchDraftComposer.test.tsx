@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createEvent, fireEvent, render, screen } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen } from '@testing-library/react'
 
 import type { ResearchSessionRef } from '@/lib/research/session-contract'
 import { createEditorState } from '@/lib/research/editor-machine'
@@ -63,6 +63,7 @@ function renderComposer(overrides: {
     readonly onRemove: () => void
     readonly disabled?: boolean
   } | null
+  compact?: boolean
 } = {}) {
   const onDraftChange = overrides.onDraftChange ?? vi.fn()
   const onSend = overrides.onSend ?? vi.fn()
@@ -80,6 +81,7 @@ function renderComposer(overrides: {
       onRetrySave={onRetrySave}
       onRestoreDraft={overrides.onRestoreDraft}
       selectionChip={overrides.selectionChip ?? null}
+      compact={overrides.compact}
     />,
   )
   return { onDraftChange, onSend, onRetrySave }
@@ -499,5 +501,85 @@ describe('ResearchDraftComposer · Issue #1013 F06 选段 chip', () => {
         conversationSnapshot: IDLE_CONVERSATION,
       }),
     ).toEqual({ allowed: true, reason: null })
+  })
+})
+
+describe('ResearchDraftComposer · #1718 R14 宽度变化重测 / R21 紧凑模式', () => {
+  it('输入区宽度变化时即使草稿文本不变也重新测量高度；同宽不重复写入', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'scrollHeight',
+    )
+    let scrollHeight = 60
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    })
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ width: 320 } as DOMRect)
+    const callbacks: ResizeObserverCallback[] = []
+    class FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        callbacks.push(callback)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    try {
+      renderComposer({ snapshot: makeSnapshot({ draftText: 'hello world' }) })
+      const textarea = screen.getByTestId('chat-input') as HTMLTextAreaElement
+      expect(textarea.style.height).toBe('60px')
+      expect(callbacks.length).toBeGreaterThan(0)
+
+      // 文本不变、宽度变化：触发重新测量。
+      scrollHeight = 120
+      act(() => {
+        callbacks[0]?.(
+          [{ contentRect: { width: 200 } }] as unknown as ResizeObserverEntry[],
+          {} as ResizeObserver,
+        )
+      })
+      expect(textarea.style.height).toBe('120px')
+
+      // 高度回写后若宽度未变：不重复测量（避免 ResizeObserver 循环）。
+      scrollHeight = 150
+      act(() => {
+        callbacks[0]?.(
+          [{ contentRect: { width: 200 } }] as unknown as ResizeObserverEntry[],
+          {} as ResizeObserver,
+        )
+      })
+      expect(textarea.style.height).toBe('120px')
+    } finally {
+      rectSpy.mockRestore()
+      vi.unstubAllGlobals()
+      if (originalDescriptor === undefined) {
+        delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight
+      } else {
+        Object.defineProperty(
+          HTMLTextAreaElement.prototype,
+          'scrollHeight',
+          originalDescriptor,
+        )
+      }
+    }
+  })
+
+  it('compact：根标记 data-compact 并移除独立外框；阻止发送原因区限高可滚动', () => {
+    renderComposer({
+      compact: true,
+      snapshot: makeSnapshot({ draftText: '' }),
+      gate: { allowed: false, reason: 'empty_draft' },
+      gateReasonText: '请先输入内容',
+    })
+    const root = screen.getByTestId('research-draft-composer')
+    expect(root).toHaveAttribute('data-compact', 'true')
+    expect(root.className).not.toContain('border-t')
+    const reason = screen.getByText('请先输入内容')
+    expect(reason.parentElement?.className).toContain('max-h-20')
+    expect(reason.parentElement?.className).toContain('overflow-y-auto')
   })
 })

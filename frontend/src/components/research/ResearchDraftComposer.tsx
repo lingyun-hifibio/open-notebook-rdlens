@@ -15,7 +15,7 @@
  * save-local-over-server / submission 恢复回调仅暴露，不渲染（PR-5b）。
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
@@ -84,6 +84,11 @@ export interface ResearchDraftComposerProps {
   readonly footerSlot?: React.ReactNode
   /** W1 #1104：textarea 的额外 `aria-describedby`（如快捷键说明）。 */
   readonly describedById?: string
+  /**
+   * #1718 R14：紧凑密度（目标壳输入区收紧内边距/间距）。默认 false 保持
+   * 旧壳视觉与既有测试不变。
+   */
+  readonly compact?: boolean
 }
 
 /** 门禁原因 → 既有 i18n 键（不使用 `defaultValue` 兜底）。 */
@@ -258,6 +263,7 @@ export function ResearchDraftComposer({
   maxHeightPx = TEXTAREA_MAX_HEIGHT_PX,
   footerSlot,
   describedById,
+  compact = false,
 }: ResearchDraftComposerProps) {
   const { t } = useTranslation()
   const [localDraft, setLocalDraft] = useState('')
@@ -269,14 +275,42 @@ export function ResearchDraftComposer({
   const connectionBusy = conversationSnapshot.isStreaming || conversationSnapshot.isBusy
 
   // 自动增高：先重置为 auto 再按 scrollHeight 截断；不改变文本内容。
-  useEffect(() => {
+  const measureTextareaHeight = useCallback(() => {
     const textarea = textareaRef.current
     if (textarea === null) return
     textarea.style.height = 'auto'
     const next = Math.min(textarea.scrollHeight, maxHeightPx)
     textarea.style.height = `${next}px`
     textarea.style.overflowY = textarea.scrollHeight > maxHeightPx ? 'auto' : 'hidden'
-  }, [value, maxHeightPx])
+  }, [maxHeightPx])
+
+  useEffect(() => {
+    measureTextareaHeight()
+  }, [value, measureTextareaHeight])
+
+  // #1718 R14：容器宽度变化（窗口缩放/栏宽变化）会改变折行行数，即使草稿
+  // 文本未变也必须重测 scrollHeight；只响应宽度变化，避免高度写入触发循环。
+  // 不依赖 ResizeObserver 的环境（旧浏览器/测试）跳过即可，行为保持原样。
+  useEffect(() => {
+    const textarea = textareaRef.current
+    if (textarea === null || typeof ResizeObserver === 'undefined') return
+    let lastWidth: number | null = null
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      const rect = entry?.contentRect
+      const width =
+        rect !== undefined && rect.width > 0
+          ? rect.width
+          : textarea.getBoundingClientRect().width
+      if (width === lastWidth) return
+      lastWidth = width
+      measureTextareaHeight()
+    })
+    const initialRect = textarea.getBoundingClientRect()
+    lastWidth = initialRect.width > 0 ? initialRect.width : null
+    observer.observe(textarea)
+    return () => observer.disconnect()
+  }, [measureTextareaHeight])
 
   // §8.2：切换会话后把焦点还给输入框（仅父层明确请求时；不抢锚点恢复/其它焦点）。
   const lastFocusRequestRef = useRef<number | undefined>(undefined)
@@ -346,9 +380,14 @@ export function ResearchDraftComposer({
 
   return (
     <div
-      className="shrink-0 space-y-1.5 border-t px-4 py-2"
+      className={
+        compact
+          ? 'shrink-0 space-y-1'
+          : 'shrink-0 space-y-1.5 border-t px-4 py-2'
+      }
       data-testid="research-draft-composer"
       data-local-draft={localDraftMode ? 'true' : undefined}
+      data-compact={compact ? 'true' : undefined}
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         {!localDraftMode && (
@@ -456,14 +495,16 @@ export function ResearchDraftComposer({
       {footerSlot}
 
       {gateReasonText !== null && (
-        <p
-          id="research-draft-gate-hint"
-          className="text-xs text-amber-700"
-          role="alert"
-          data-testid="research-draft-gate-hint"
-        >
-          {gateReasonText}
-        </p>
+        <div className={compact ? 'max-h-20 overflow-y-auto' : undefined}>
+          <p
+            id="research-draft-gate-hint"
+            className="text-xs text-amber-700"
+            role="alert"
+            data-testid="research-draft-gate-hint"
+          >
+            {gateReasonText}
+          </p>
+        </div>
       )}
     </div>
   )

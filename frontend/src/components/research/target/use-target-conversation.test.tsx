@@ -151,6 +151,8 @@ const editorFixture = vi.hoisted(() => {
     clearAfterSubmission: vi.fn(async () => 'cleared' as const),
     controller: {
       getSnapshot: () => editorFixture.snapshot,
+      setChatAnchor: vi.fn(),
+      flush: vi.fn(async () => 'saved' as const),
     },
   }
 })
@@ -418,6 +420,8 @@ beforeEach(() => {
   }
   editorFixture.reset()
   editorFixture.setScope.mockClear()
+  editorFixture.controller.setChatAnchor.mockClear()
+  editorFixture.controller.flush.mockClear()
   editorFixture.hold.mockClear()
   editorFixture.release.mockClear()
   editorFixture.flush.mockClear()
@@ -978,5 +982,117 @@ describe('useTargetConversation · W2 #1077 选段 selection_context', () => {
       getSelectionContext?: () => unknown
     }
     expect(session.getSelectionContext?.()).toBeNull()
+  })
+})
+
+describe('useTargetConversation · #1718 R21/R22 视图代际/位置 flush/跟尾通知', () => {
+  it('切换会话前同步调用已注册的 position flush（早于 activate），并递增视图代际', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+    const initialGeneration = result.current.conversation.viewGeneration
+
+    const order: string[] = []
+    const unregister = result.current.conversation.registerPositionFlush!(() => {
+      order.push('flush')
+    })
+    runtimeFixture.runtime.activate.mockImplementationOnce(() => {
+      order.push('activate')
+      return true
+    })
+    act(() => {
+      expect(result.current.conversation.openSession(SESSION_REF_2)).toBe(true)
+    })
+    expect(order).toEqual(['flush', 'activate'])
+    expect(result.current.conversation.viewGeneration).toBe((initialGeneration ?? 0) + 1)
+    unregister()
+  })
+
+  it('成功发送产生一次性跟尾通知：匹配时消费返回 true 并清空；旧代际的迟到通知被拒绝', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    let sent = false
+    await act(async () => {
+      sent = await result.current.conversation.send('Question')
+    })
+    expect(sent).toBe(true)
+    const notice = result.current.conversation.followTailNotice
+    expect(notice).not.toBeNull()
+    expect(notice?.sessionId).toBe('sess_1')
+    expect(notice?.generation).toBe(result.current.conversation.viewGeneration)
+
+    let consumed = false
+    act(() => {
+      consumed = result.current.conversation.consumeFollowTailNotice!(notice ?? null)
+    })
+    expect(consumed).toBe(true)
+    expect(result.current.conversation.followTailNotice).toBeNull()
+    // 一次消费：同一通知再次消费被拒绝。
+    let consumedAgain = true
+    act(() => {
+      consumedAgain = result.current.conversation.consumeFollowTailNotice!(notice ?? null)
+    })
+    expect(consumedAgain).toBe(false)
+
+    // 第二次发送后立刻切换会话（A→B）：未消费通知失效，迟到的旧通知不可消费。
+    await act(async () => {
+      sent = await result.current.conversation.send('Question')
+    })
+    expect(sent).toBe(true)
+    const staleNotice = result.current.conversation.followTailNotice
+    expect(staleNotice).not.toBeNull()
+    act(() => {
+      result.current.conversation.openSession(SESSION_REF_2)
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.activeRef?.sessionId).toBe('sess_2'),
+    )
+    expect(result.current.conversation.followTailNotice).toBeNull()
+    let staleConsumed = true
+    act(() => {
+      staleConsumed =
+        result.current.conversation.consumeFollowTailNotice!(staleNotice ?? null)
+    })
+    expect(staleConsumed).toBe(false)
+  })
+
+  it('旧视图代际绑定的锚点写入/位置 flush 被拒绝，当前代际正常写入', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+    const staleWrite = result.current.conversation.writeChatAnchor!
+    const staleFlush = result.current.conversation.flushPosition!
+    const anchor = { messageId: 'm_1', offsetPx: 10, followTail: false }
+
+    act(() => staleWrite(anchor))
+    expect(editorFixture.controller.setChatAnchor).toHaveBeenCalledWith(anchor)
+    act(() => staleFlush())
+    expect(editorFixture.controller.flush).toHaveBeenCalledWith('position')
+
+    act(() => {
+      result.current.conversation.openSession(SESSION_REF_2)
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.activeRef?.sessionId).toBe('sess_2'),
+    )
+    editorFixture.controller.setChatAnchor.mockClear()
+    editorFixture.controller.flush.mockClear()
+
+    act(() => {
+      staleWrite({ messageId: 'm_stale', offsetPx: 0, followTail: true })
+      staleFlush()
+    })
+    expect(editorFixture.controller.setChatAnchor).not.toHaveBeenCalled()
+    expect(editorFixture.controller.flush).not.toHaveBeenCalled()
+
+    const currentAnchor = { messageId: 'm_2', offsetPx: 0, followTail: true }
+    act(() => {
+      result.current.conversation.writeChatAnchor!(currentAnchor)
+      result.current.conversation.flushPosition!()
+    })
+    expect(editorFixture.controller.setChatAnchor).toHaveBeenCalledWith(currentAnchor)
+    expect(editorFixture.controller.flush).toHaveBeenCalledWith('position')
   })
 })
