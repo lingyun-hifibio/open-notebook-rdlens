@@ -48,9 +48,7 @@ export type G5dB1Mode =
 export type G5dB5Mode = G5dB1Mode;
 export type G5dB3Outcome = "deterministic_failed" | "sent_unknown";
 export type G5dFreezeKind =
-  | "source_version"
-  | "note_version"
-  | "model_execution_revision";
+  "source_version" | "note_version" | "model_execution_revision";
 
 export interface G5dEnv {
   readonly enabled: boolean;
@@ -1462,13 +1460,28 @@ export interface AuditResponse {
   [key: string]: unknown;
 }
 
+/** 解析审计响应 HTTP `Date` 头为服务端毫秒时间；缺失/非法返回 null。 */
+function parseServerDateHeader(headers: Record<string, string>): number | null {
+  const entry = Object.entries(headers).find(
+    ([key]) => key.toLowerCase() === "date",
+  );
+  if (entry === undefined) return null;
+  const parsed = Date.parse(entry[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
 export async function fetchAudit(
   recorder: G5dRecorder,
   request: APIRequestContext,
   token: string,
   params: Record<string, string | string[] | number>,
   label: string,
-): Promise<{ status: number; json: AuditResponse | null; text: string }> {
+): Promise<{
+  status: number;
+  json: AuditResponse | null;
+  text: string;
+  serverDateMs: number | null;
+}> {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (Array.isArray(value)) {
@@ -1505,7 +1518,12 @@ export async function fetchAudit(
       `${label}: audit detail 出现白名单外或禁止内容字段`,
     ).toEqual([]);
   }
-  return { status: result.status, json, text: result.text };
+  return {
+    status: result.status,
+    json,
+    text: result.text,
+    serverDateMs: parseServerDateHeader(result.headers),
+  };
 }
 
 /** 读取受限 SSE fixture（JSON：body/headers/idempotency_key/last_event_id）。 */
@@ -1727,9 +1745,10 @@ export async function fillCoverageAndSend(
       if (response.request().method() !== "POST") return false;
       if (new URL(response.url()).pathname !== chatPath) return false;
       try {
-        const data = response.request().postDataJSON() as
-          | Record<string, unknown>
-          | null;
+        const data = response.request().postDataJSON() as Record<
+          string,
+          unknown
+        > | null;
         return data?.synthesis_scope === "all_selected";
       } catch {
         return false;
@@ -1740,9 +1759,10 @@ export async function fillCoverageAndSend(
   await send.click();
   const response = await responsePromise;
   const status = response.status();
-  const body = (await response.json().catch(() => null)) as
-    | Record<string, unknown>
-    | null;
+  const body = (await response.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
   if (status !== 202) {
     throw new Error(
       `coverage 提交应返回 202（POST ${chatPath}），实际 HTTP ${status}: ${JSON.stringify(body).slice(0, 300)}`,

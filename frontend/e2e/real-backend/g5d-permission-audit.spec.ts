@@ -42,6 +42,7 @@ import {
   type UsageScan,
 } from "./g5d-harness";
 import {
+  auditUsageScan,
   auditEventJobId as eventJobId,
   auditEventKey as eventKey,
   newAuditEvents as newEvents,
@@ -55,6 +56,7 @@ import {
   G5_VERSION_CODES,
   G5_WRITING_ASYNC_FAILURE_CODES,
   g5dWritingResumeSyncAllowlist,
+  g5dWritingResumeSyncStatusAllowed,
   isG5dB5RetryableEnvironmentFailure,
 } from "../../src/lib/research/g5d-resume-allowlist";
 
@@ -247,18 +249,29 @@ function collectKeyPaths(
 
 /**
  * B5 基线审计稳定化：连续快照身份一致后返回；超时抛错（fail-closed），
- * 不允许把不稳定/读取超时的快照当作「零新增」通过证据。
+ * 不允许把不稳定/读取超时的快照当作「零新增」通过证据。返回最后一次
+ * 采样的完整快照，包含本轮服务端 HTTP Date 时间锚点（可能为 null）。
  */
+interface StableAuditSnapshot {
+  readonly events: AuditEvent[];
+  readonly serverDateMs: number | null;
+}
+
 async function waitForStableAudit(
   ctx: Ctx,
   token: string,
   label: string,
   page: Page,
   timeoutMs = 45_000,
-): Promise<AuditEvent[]> {
-  return waitForStableAuditEvents<AuditEvent>({
+): Promise<StableAuditSnapshot> {
+  let latestServerDateMs: number | null = null;
+  const events = await waitForStableAuditEvents<AuditEvent>({
     timeoutMs,
-    capture: () => baselineAudit(ctx, token, label),
+    capture: async () => {
+      const snapshot = await fetchBaselineAudit(ctx, token, label);
+      latestServerDateMs = snapshot.serverDateMs;
+      return snapshot.events;
+    },
     sleep: (ms) => sleep(page, ms),
     onTimeout: ({ events, samples }) => {
       ctx.recorder.mark("audit-stability-timeout", {
@@ -269,6 +282,7 @@ async function waitForStableAudit(
       });
     },
   });
+  return { events, serverDateMs: latestServerDateMs };
 }
 
 function escapeRegExp(text: string): string {
@@ -1074,11 +1088,11 @@ async function openRestrictedConversation(
   await page.waitForTimeout(800);
 }
 
-async function baselineAudit(
+async function fetchBaselineAudit(
   ctx: Ctx,
   token: string,
   label: string,
-): Promise<AuditEvent[]> {
+): Promise<{ events: AuditEvent[]; serverDateMs: number | null }> {
   const result = await fetchAudit(
     ctx.recorder,
     ctx.request,
@@ -1086,7 +1100,18 @@ async function baselineAudit(
     { limit: 200 },
     label,
   );
-  return result.json?.events ?? [];
+  return {
+    events: result.json?.events ?? [],
+    serverDateMs: result.serverDateMs,
+  };
+}
+
+async function baselineAudit(
+  ctx: Ctx,
+  token: string,
+  label: string,
+): Promise<AuditEvent[]> {
+  return (await fetchBaselineAudit(ctx, token, label)).events;
 }
 
 test.describe.configure({ mode: "serial" });
@@ -2477,163 +2502,140 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       }
     };
 
-    // 可续跑入口只在 compose 的 stage=error/cancelled 且 resumeJobId 非空时出现。
-    // 如果 fixture 尚未在 compose 中留下失败分段任务，则先在未变更权限前用同一
-    // 真实 UI 建立基线失败任务；绝不把“撤权后的 resume 点击”回退成 writing-send。
-    let baselinePreparation: "preexisting-resume" | "baseline-failed-job" =
-      "preexisting-resume";
+    // 可续跑入口只在 compose 的 stage=error/cancelled 且 resumeJobId 非空时出现；
+    // fresh 挂载的 compose 不会恢复 resumeJobId（use-writing-compose 只恢复
+    // recovery notice，不恢复 submission），因此本轮统一在未变更权限前用同一
+    // 真实 UI 自建基线失败任务；绝不把“撤权后的 resume 点击”回退成 writing-send。
+    const baselinePreparation = "fresh-self-built-failed-job";
     let baselineJobId: string | null = null;
     let baselineJobStatus: string | null = null;
-    if (!(await resumeButton.isVisible().catch(() => false))) {
-      baselinePreparation = "baseline-failed-job";
-      const query = frame.getByTestId("writing-query");
-      await expect(query).toBeVisible({ timeout: 20_000 });
-      await query.fill(`G5-D B5 预置失败分段任务 ${randomUUID().slice(0, 8)}`);
-      const baselineSend = frame.getByTestId("writing-send");
-      await expect(baselineSend).toBeVisible({ timeout: 20_000 });
-      await expect(baselineSend).toBeEnabled({ timeout: 45_000 });
-      const baselineJobsBefore = await getJobs(ctx, token);
-      const baselineResponsePromise = page
-        .waitForResponse(isWritingPost, { timeout: 120_000 })
-        .catch(() => null);
-      recorder.mark("b5-baseline-send-clicked");
-      await baselineSend.click();
-      const baselineResponse = await baselineResponsePromise;
-      if (baselineResponse === null) {
-        throw new Error(
-          "B5 前置失败：点击基线写作发送后未出现 POST .../writing 响应（需真实后端与 B5 模型/fixture）",
-        );
-      }
-      const baselineStatus = baselineResponse.status();
-      const baselineBody = await responseJson(baselineResponse);
-      const responseBaselineJobId = deepFindFirst(
-        baselineBody,
-        new Set(["job_id", "jobId"]),
+    await expect(
+      resumeButton,
+      "B5 前置：fresh compose 不应预置 writing-resume-job（本轮不依赖预置 resume fixture）",
+    ).toBeHidden({ timeout: 5_000 });
+    const query = frame.getByTestId("writing-query");
+    await expect(query).toBeVisible({ timeout: 20_000 });
+    await query.fill(`G5-D B5 预置失败分段任务 ${randomUUID().slice(0, 8)}`);
+    const baselineSend = frame.getByTestId("writing-send");
+    await expect(baselineSend).toBeVisible({ timeout: 20_000 });
+    await expect(baselineSend).toBeEnabled({ timeout: 45_000 });
+    const baselineJobsBefore = await getJobs(ctx, token);
+    const baselineResponsePromise = page
+      .waitForResponse(isWritingPost, { timeout: 120_000 })
+      .catch(() => null);
+    recorder.mark("b5-baseline-send-clicked");
+    await baselineSend.click();
+    const baselineResponse = await baselineResponsePromise;
+    if (baselineResponse === null) {
+      throw new Error(
+        "B5 前置失败：点击基线写作发送后未出现 POST .../writing 响应（需真实后端与 B5 模型/fixture）",
       );
-      recorder.mark("b5-baseline-submitted", {
-        status: baselineStatus,
-        baselineJobId: responseBaselineJobId,
-      });
-      expect(
-        baselineStatus,
-        "B5 前置基线写作必须被真实后端接受并创建分段任务",
-      ).toBeGreaterThanOrEqual(200);
-      expect(baselineStatus).toBeLessThan(300);
-      const baselineJob = await waitForNewJob(
-        ctx,
-        token,
-        baselineJobsBefore,
-        responseBaselineJobId,
-        page,
-        30_000,
-      );
-      baselineJobId = baselineJob.jobId;
-      recorder.mark("b5-baseline-job-resolved", {
-        baselineJobId,
-        fromResponseBody: responseBaselineJobId !== null,
-      });
-
-      const prep = await waitForFunction(
-        page,
-        async () => {
-          const resume = frame.getByTestId("writing-resume-job");
-          if (
-            (await resume.isVisible().catch(() => false)) &&
-            (await resume.isEnabled().catch(() => false))
-          ) {
-            return { kind: "resume" as const };
-          }
-          const answer = frame.getByTestId("writing-result-answer");
-          if (await answer.isVisible().catch(() => false)) {
-            return { kind: "completed" as const, text: "" };
-          }
-          for (const id of [
-            "writing-submit-error",
-            "writing-compose-error",
-          ] as const) {
-            const errorNode = frame.getByTestId(id);
-            if (await errorNode.isVisible().catch(() => false)) {
-              return {
-                kind: "error" as const,
-                text: await errorNode.innerText().catch(() => ""),
-              };
-            }
-          }
-          return null;
-        },
-        180_000,
-        1_000,
-        "B5 等待基线分段写作任务失败并出现 writing-resume-job",
-      );
-      if (prep.kind !== "resume") {
-        throw new Error(
-          `B5 真实前置未满足：基线写作任务未进入可续跑失败态（${prep.kind}${prep.text ? `: ${prep.text}` : ""}）。` +
-            "B5 模型/fixture 必须让基线分段任务确定性 failed/cancelled；不得回退点击 writing-send 执行撤权后的 resume。",
-        );
-      }
-      const terminal = await waitForJobStatus(
-        ctx,
-        token,
-        baselineJobId,
-        (status) => status === "failed" || status === "cancelled",
-        page,
-        90_000,
-        "B5 等待基线 Job 终态 failed/cancelled",
-      );
-      baselineJobStatus = terminal.status;
-      // 基线 job 在漂移前完成：usage 应为真实非负整数或缺失/未知，
-      // 不得出现负数/非整数/伪造值；不能把未知当零。
-      const baselineUsage = scanUsageNumbers(terminal.job);
-      expect(
-        baselineUsage.nonNumeric,
-        `B5 基线 job usage 不得携带非数值：${JSON.stringify(baselineUsage.nonNumeric)}`,
-      ).toEqual([]);
-      for (const entry of baselineUsage.values) {
-        expect(
-          Number.isInteger(entry.value) && entry.value >= 0,
-          `B5 基线 job usage 必须为非负整数或未知：${entry.path}=${String(entry.value)}`,
-        ).toBe(true);
-      }
-      recorder.mark("b5-baseline-terminal", {
-        baselineJobId,
-        status: baselineJobStatus,
-      });
     }
+    const baselineStatus = baselineResponse.status();
+    const baselineBody = await responseJson(baselineResponse);
+    const responseBaselineJobId = deepFindFirst(
+      baselineBody,
+      new Set(["job_id", "jobId"]),
+    );
+    recorder.mark("b5-baseline-submitted", {
+      status: baselineStatus,
+      baselineJobId: responseBaselineJobId,
+    });
+    expect(
+      baselineStatus,
+      "B5 前置基线写作必须被真实后端接受并创建分段任务",
+    ).toBeGreaterThanOrEqual(200);
+    expect(baselineStatus).toBeLessThan(300);
+    const baselineJob = await waitForNewJob(
+      ctx,
+      token,
+      baselineJobsBefore,
+      responseBaselineJobId,
+      page,
+      30_000,
+    );
+    baselineJobId = baselineJob.jobId;
+    recorder.mark("b5-baseline-job-resolved", {
+      baselineJobId,
+      fromResponseBody: responseBaselineJobId !== null,
+    });
+
+    const prep = await waitForFunction(
+      page,
+      async () => {
+        const resume = frame.getByTestId("writing-resume-job");
+        if (
+          (await resume.isVisible().catch(() => false)) &&
+          (await resume.isEnabled().catch(() => false))
+        ) {
+          return { kind: "resume" as const };
+        }
+        const answer = frame.getByTestId("writing-result-answer");
+        if (await answer.isVisible().catch(() => false)) {
+          return { kind: "completed" as const, text: "" };
+        }
+        for (const id of [
+          "writing-submit-error",
+          "writing-compose-error",
+        ] as const) {
+          const errorNode = frame.getByTestId(id);
+          if (await errorNode.isVisible().catch(() => false)) {
+            return {
+              kind: "error" as const,
+              text: await errorNode.innerText().catch(() => ""),
+            };
+          }
+        }
+        return null;
+      },
+      180_000,
+      1_000,
+      "B5 等待基线分段写作任务失败并出现 writing-resume-job",
+    );
+    if (prep.kind !== "resume") {
+      throw new Error(
+        `B5 真实前置未满足：基线写作任务未进入可续跑失败态（${prep.kind}${prep.text ? `: ${prep.text}` : ""}）。` +
+          "B5 模型/fixture 必须让基线分段任务确定性 failed/cancelled；不得回退点击 writing-send 执行撤权后的 resume。",
+      );
+    }
+    const terminal = await waitForJobStatus(
+      ctx,
+      token,
+      baselineJobId,
+      (status) => status === "failed" || status === "cancelled",
+      page,
+      90_000,
+      "B5 等待基线 Job 终态 failed/cancelled",
+    );
+    baselineJobStatus = terminal.status;
+    // 基线 job 在漂移前完成：usage 应为真实非负整数或缺失/未知，
+    // 不得出现负数/非整数/伪造值；不能把未知当零。
+    const baselineUsage = scanUsageNumbers(terminal.job);
+    expect(
+      baselineUsage.nonNumeric,
+      `B5 基线 job usage 不得携带非数值：${JSON.stringify(baselineUsage.nonNumeric)}`,
+    ).toEqual([]);
+    for (const entry of baselineUsage.values) {
+      expect(
+        Number.isInteger(entry.value) && entry.value >= 0,
+        `B5 基线 job usage 必须为非负整数或未知：${entry.path}=${String(entry.value)}`,
+      ).toBe(true);
+    }
+    recorder.mark("b5-baseline-terminal", {
+      baselineJobId,
+      status: baselineJobStatus,
+    });
 
     await expect(
       resumeButton,
       "B5 前置：compose 必须显示真实可续跑失败任务入口 writing-resume-job（不得回退 writing-send）",
     ).toBeVisible({ timeout: 20_000 });
     await expect(resumeButton).toBeEnabled({ timeout: 45_000 });
-    if (baselinePreparation === "preexisting-resume") {
-      if (baselineJobId === null) {
-        const resumeJobIdAttr = (
-          await resumeButton
-            .getAttribute("data-resume-job-id")
-            .catch(() => null)
-        )?.trim();
-        expect(
-          resumeJobIdAttr ?? "",
-          "B5 compose 预置的 writing-resume-job 必须暴露 data-resume-job-id（job_<id>）以便校验真实基线任务",
-        ).toMatch(/^job_[A-Za-z0-9_-]+$/);
-        baselineJobId = resumeJobIdAttr as string;
-      }
-      const preexistingJob = await fetchJob(ctx, token, baselineJobId);
-      const preexistingStatus = trimmedString(preexistingJob.job.status);
-      expect(
-        preexistingStatus,
-        `B5 预置 resume 基线 job 必须为 failed/cancelled，实际 ${String(preexistingStatus)}`,
-      ).toMatch(/^(failed|cancelled)$/);
-      baselineJobStatus = preexistingStatus;
-      assertJobUsageShape(
-        preexistingJob.job,
-        "B5 预置 resume 基线 job usage",
-      );
-      recorder.mark("b5-preexisting-baseline-validated", {
-        baselineJobId,
-        status: preexistingStatus,
-      });
-    }
+    expect(baselineJobId, "B5 真实自建基线必须解析到 job_id").not.toBeNull();
+    expect(
+      baselineJobStatus,
+      "B5 真实自建基线必须进入 failed/cancelled 终态",
+    ).toMatch(/^(failed|cancelled)$/);
     const domBeforeMutation = await captureDomEvidence(
       page,
       recorder,
@@ -2651,13 +2653,18 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
 
     // 基线之后建立 jobs/audit 快照，再触发漂移；后续只允许 resume 请求/拒绝，不允许新任务或自动重试。
     const jobsBefore = await getJobs(ctx, token);
-    const auditBefore = await waitForStableAudit(
+    const auditBeforeSnapshot = await waitForStableAudit(
       ctx,
       token,
       "B5 baseline audit",
       page,
       45_000,
     );
+    const auditBefore = auditBeforeSnapshot.events;
+    expect(
+      auditBeforeSnapshot.serverDateMs,
+      "B5 基线审计响应必须提供 HTTP Date 服务端时间锚点（不得缺失/非法）",
+    ).not.toBeNull();
 
     const mutationRequestedAtMs = Date.now();
     recorder.mark("b5-mutate-requested", { mutationRequestedAtMs });
@@ -2733,16 +2740,21 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
         );
       }
       if (responseStatus >= 400) {
-        expect(
-          responseStatus,
-          `B5 漂移拒绝必须为 4xx 稳定拒绝，实际 HTTP ${responseStatus}`,
-        ).toBeLessThan(500);
         if (isModelRevisionAsync) {
           throw new Error(
             "B5 model_execution_revision 按 G5-C 契约应返回 202 新 job 后发送前失败，" +
               `实际 HTTP ${responseStatus}：${briefResponse(response, recorder)}`,
           );
         }
+        expect(
+          g5dWritingResumeSyncStatusAllowed(
+            responseStatus,
+            env.b5Mode,
+            env.b5FreezeKind,
+          ),
+          `B5 漂移拒绝状态不符合 G5-C 契约（note_version 必须 409）；` +
+            `实际 HTTP ${responseStatus}, code ${String(responseCode)}：${briefResponse(response, recorder)}`,
+        ).toBe(true);
         domError = await waitVisibleErrorDom(frame, page, 30_000);
         stableErrorAssertion(
           responseCode,
@@ -2875,13 +2887,14 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
     }
 
     await sleep(page, 500);
-    const afterEvents = await waitForStableAudit(
+    const auditAfterSnapshot = await waitForStableAudit(
       ctx,
       token,
       "B5 post audit",
       page,
       45_000,
     );
+    const afterEvents = auditAfterSnapshot.events;
     // 基线 job 的晚到事件只允许限定在变更前且不晚于基线快照时间锚点内，
     // 且必须显式校验不含正 usage；不得按 job_id 整体剔除，否则变更后绑定
     // 基线 job 的失败/usage 事件会被隐藏。
@@ -2890,12 +2903,22 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       after: afterEvents,
       baselineJobIds: [baselineJobId, resumeHeader],
       mutationRequestedAtMs,
+      serverSnapshotObservedAtMs: auditBeforeSnapshot.serverDateMs,
     });
+    expect(
+      partition.serverSnapshotAnchorMs,
+      "B5 基线审计服务端时间锚点必须可用（HTTP Date 或基线事件 created_at）",
+    ).not.toBeNull();
     const added = partition.added;
     const lateBaselineAuditEvents = partition.lateBaseline;
+    const lateBaselineUsage = auditUsageScan(lateBaselineAuditEvents);
     expect(
-      scanUsageNumbers(lateBaselineAuditEvents).positive,
+      lateBaselineUsage.positive,
       `B5 晚到基线审计事件不得含正 usage：${JSON.stringify(lateBaselineAuditEvents)}`,
+    ).toEqual([]);
+    expect(
+      lateBaselineUsage.nonNumeric,
+      `B5 晚到基线审计事件不得含非数值 usage：${JSON.stringify(lateBaselineUsage.nonNumeric)}`,
     ).toEqual([]);
     for (const lateEvent of lateBaselineAuditEvents) {
       const lateCreatedAtMs = parseAuditCreatedAtMs(lateEvent.created_at);
@@ -2907,6 +2930,10 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
         lateCreatedAtMs as number,
         "B5 晚到基线审计事件必须早于变更请求时刻",
       ).toBeLessThan(mutationRequestedAtMs);
+      expect(
+        lateCreatedAtMs as number,
+        "B5 晚到基线审计事件必须不晚于服务端时间锚点",
+      ).toBeLessThanOrEqual(partition.serverSnapshotAnchorMs as number);
     }
     let asyncDeniedEvents: AuditEvent[] = [];
     let jobAuditEvents: AuditEvent[] = [];
@@ -2978,9 +3005,14 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
         `B5 漂移拒绝后不得出现外发/成功审计：${JSON.stringify(forbiddenAudit)}`,
       ).toEqual([]);
     }
+    const addedUsage = auditUsageScan(added);
     expect(
-      scanUsageNumbers(added).positive,
+      addedUsage.positive,
       "B5 新增审计事件 token_usage 不得为正数（已排除基线 job 晚到事件）",
+    ).toEqual([]);
+    expect(
+      addedUsage.nonNumeric,
+      `B5 新增审计事件 token_usage 不得为非数值：${JSON.stringify(addedUsage.nonNumeric)}`,
     ).toEqual([]);
 
     const dom = await captureDomEvidence(
@@ -3015,7 +3047,11 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       lateBaselineAuditEvents,
       mutationRequestedAtMs,
       serverSnapshotLatestMs: partition.serverSnapshotLatestMs,
+      serverSnapshotObservedAtMs: partition.serverSnapshotObservedAtMs,
+      serverSnapshotAnchorMs: partition.serverSnapshotAnchorMs,
       lateBaselineLatestMs: partition.lateBaselineLatestMs,
+      lateBaselineUsage,
+      addedUsage,
       writingRequestsDelta: newWritingRequests.length,
       newJobs: newJobs.length,
       addedAuditEvents: added,

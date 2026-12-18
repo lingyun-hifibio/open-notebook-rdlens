@@ -1,13 +1,17 @@
 /**
  * G5-D E2E 审计快照/基线事件分类的纯函数。
  *
- * 背景（质量复审 3 BLK-1/BLK-2）：
+ * 背景（质量复审 3 BLK-1/BLK-2；round-5 收紧服务端时间锚点）：
  * - 基线 job 的晚到审计事件不能按 job_id 整体剔除（会隐藏漂移后新增、
- *   仍绑定基线 job 的失败/usage）。这里只把「创建时间早于 B5 变更请求、
- *   且不晚于基线快照所见最新服务端 created_at、且绑定基线 job」的事件
- *   归为晚到基线事件；其余一律留在 added，由调用方按新增事件断言。
+ *   仍绑定基线 job 的失败/usage）。这里只把同时满足「绑定基线 job」、
+ *   「created_at 不晚于基线快照服务端时间锚点」、「created_at 严格早于
+ *   B5 变更请求时刻」的事件归为晚到基线事件；其余一律留在 added。
+ *   服务端时间锚点 = max(基线审计快照 HTTP Date 头, 快照事件最新 created_at)。
+ *   无可用锚点或事件时间不可解析时 fail-closed，全部留在 added。
  * - 审计稳定等待超时必须抛错（fail-closed），不能静默返回不稳定快照。
  */
+
+import { scanUsageNumbers, type UsageScan } from "./usage-scan";
 
 export interface G5dAuditEvent {
   id?: unknown;
@@ -84,33 +88,49 @@ export function parseAuditCreatedAtMs(value: unknown): number | null {
   return null;
 }
 
+/** 扫描审计事件数组中的 usage 字段（正数/非数值一律供调用方拒绝）。 */
+export function auditUsageScan(events: readonly G5dAuditEvent[]): UsageScan {
+  return scanUsageNumbers(events);
+}
+
+function positiveFiniteMs(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}
+
 export interface B5AuditPartition<T extends G5dAuditEvent> {
   /** 不得视为基线晚到事件的新增审计（含漂移后仍绑定基线 job 的事件）。 */
   readonly added: T[];
-  /** 基线 job 的晚到事件：仅限变更前创建、且不晚于基线快照最新服务端时间。 */
+  /** 基线 job 的晚到事件：仅限变更前创建、且不晚于基线快照服务端时间锚点。 */
   readonly lateBaseline: T[];
   readonly baselineJobIds: string[];
   readonly mutationRequestedAtMs: number;
   /** 基线快照中已有审计事件的最新 created_at（服务端时间锚点），无则 null。 */
   readonly serverSnapshotLatestMs: number | null;
+  /** 基线审计快照 HTTP 响应 Date 头对应的服务端时间，无则 null。 */
+  readonly serverSnapshotObservedAtMs: number | null;
+  /** 实际使用的服务端时间锚点 = max(observedAt, 快照事件最新 created_at)；无则 null。 */
+  readonly serverSnapshotAnchorMs: number | null;
   readonly lateBaselineLatestMs: number | null;
 }
 
 /**
- * 按快照/时间窄化基线事件（BLK-1）：
+ * 按快照/双时间锚点窄化基线事件（BLK-1 + round-5）：
  * 1. 先按事件身份求出 `auditBefore` 之后的新事件；
- * 2. 只有同时满足「绑定基线 job」「created_at 早于变更请求时刻」的新事件才是
- *    晚到基线事件（含基线快照建立后、变更请求发出前落库的基线终态事件）；
- * 3. 缺失/不可解析 created_at、或事件时间不早于变更请求时刻的，一律保留在
- *    added 中（fail-closed，不会被隐藏）。
- * 快照最新服务端 created_at 仅作为证据记录，不作为二次截断条件——否则在
- * 「快照建立 → 变更请求」窗口内正常晚到的基线终态事件会被误算进 added。
+ * 2. 只有同时满足「绑定基线 job」「created_at 不晚于服务端时间锚点」
+ *    「created_at 严格早于变更请求时刻」的新事件才是晚到基线事件；
+ *    服务端时间锚点 = max(基线快照 HTTP Date 头, 快照事件最新 created_at)；
+ * 3. 缺失/不可解析 created_at、无可用服务端锚点、或超出锚点/变更时刻的，
+ *    一律保留在 added 中（fail-closed，不会被隐藏）。客户端单调时钟即使
+ *    回拨或前跳也不能放宽锚点判定。
  */
 export function partitionB5AuditEvents<T extends G5dAuditEvent>(options: {
   before: readonly G5dAuditEvent[];
   after: readonly T[];
   baselineJobIds: ReadonlyArray<string | null | undefined>;
   mutationRequestedAtMs: number;
+  serverSnapshotObservedAtMs?: number | null;
 }): B5AuditPartition<T> {
   const baselineIds = Array.from(
     new Set(
@@ -129,6 +149,15 @@ export function partitionB5AuditEvents<T extends G5dAuditEvent>(options: {
         ? createdMs
         : Math.max(serverSnapshotLatestMs, createdMs);
   }
+  const serverSnapshotObservedAtMs = positiveFiniteMs(
+    options.serverSnapshotObservedAtMs,
+  );
+  const anchorCandidates = [
+    serverSnapshotLatestMs,
+    serverSnapshotObservedAtMs,
+  ].filter((value): value is number => value !== null);
+  const serverSnapshotAnchorMs =
+    anchorCandidates.length > 0 ? Math.max(...anchorCandidates) : null;
   const added: T[] = [];
   const lateBaseline: T[] = [];
   let lateBaselineLatestMs: number | null = null;
@@ -139,6 +168,8 @@ export function partitionB5AuditEvents<T extends G5dAuditEvent>(options: {
       jobId !== null &&
       baselineIdSet.has(jobId) &&
       createdMs !== null &&
+      serverSnapshotAnchorMs !== null &&
+      createdMs <= serverSnapshotAnchorMs &&
       createdMs < options.mutationRequestedAtMs;
     if (isLateBaseline) {
       lateBaseline.push(event);
@@ -156,6 +187,8 @@ export function partitionB5AuditEvents<T extends G5dAuditEvent>(options: {
     baselineJobIds: baselineIds,
     mutationRequestedAtMs: options.mutationRequestedAtMs,
     serverSnapshotLatestMs,
+    serverSnapshotObservedAtMs,
+    serverSnapshotAnchorMs,
     lateBaselineLatestMs,
   };
 }
@@ -176,8 +209,9 @@ export interface StableAuditWaitOptions<T extends G5dAuditEvent> {
 }
 
 /**
- * 连续两次快照事件身份集合一致才返回；超时必须抛错（BLK-2 fail-closed），
- * 不允许把仍在变化/读取超时的审计快照当作「零新增」通过证据。
+ * 连续采样事件身份集合一致（至少两次连续重复）才返回；超时必须抛错
+ * （BLK-2 fail-closed），不允许把仍在变化/读取超时的审计快照当作「零新增」
+ * 通过证据。返回后不提供观察窗口：调用方需自行用服务端时间锚点约束晚到事件。
  */
 export async function waitForStableAuditEvents<T extends G5dAuditEvent>(
   options: StableAuditWaitOptions<T>,
@@ -189,11 +223,7 @@ export async function waitForStableAuditEvents<T extends G5dAuditEvent>(
   const keyOf =
     options.keyOf ??
     ((events: readonly T[]) =>
-      events
-        .map(auditEventKey)
-        .slice()
-        .sort()
-        .join("\n"));
+      events.map(auditEventKey).slice().sort().join("\n"));
   const startedAt = now();
   const deadline = startedAt + options.timeoutMs;
   let previousKey: string | null = null;

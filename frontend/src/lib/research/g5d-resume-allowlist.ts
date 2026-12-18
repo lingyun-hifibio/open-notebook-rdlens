@@ -9,14 +9,10 @@
  */
 
 export type G5dResumeMode =
-  | "revoke_source"
-  | "freeze_version"
-  | "invalidate_consent";
+  "revoke_source" | "freeze_version" | "invalidate_consent";
 
 export type G5dFreezeKind =
-  | "source_version"
-  | "note_version"
-  | "model_execution_revision";
+  "source_version" | "note_version" | "model_execution_revision";
 
 export const G5_SOURCE_ACCESS_CODES = [
   "source_access_restricted",
@@ -106,4 +102,24 @@ export function isG5dB5RetryableEnvironmentFailure(
     typeof code === "string" &&
     (G5_WRITING_RETRYABLE_FAILURE_CODES as readonly string[]).includes(code)
   );
+}
+
+/**
+ * B5 同步拒绝分支的 HTTP 状态判定（round-5）：
+ * - `freeze_version` + `note_version` 的契约状态是 409（`note_revision_conflict`）；
+ *   403/400/404/422 等同样必须失败，不能只判断 `< 500`。
+ * - 其余模式按公共码映射只接受 403（forbidden）或 409（conflict）；
+ * - 无同步 allowlist 的组合（如 model_execution_revision）一律 false。
+ */
+export function g5dWritingResumeSyncStatusAllowed(
+  status: number,
+  mode: string,
+  freezeKind: string,
+): boolean {
+  if (!Number.isInteger(status)) return false;
+  if (mode === "freeze_version" && freezeKind === "note_version")
+    return status === 409;
+  if (g5dWritingResumeSyncAllowlist(mode, freezeKind).length === 0)
+    return false;
+  return status === 403 || status === 409;
 }
