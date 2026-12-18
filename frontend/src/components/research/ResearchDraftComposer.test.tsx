@@ -583,3 +583,96 @@ describe('ResearchDraftComposer · #1718 R14 宽度变化重测 / R21 紧凑模�
     expect(reason.parentElement?.className).toContain('overflow-y-auto')
   })
 })
+
+// #1718 F3（第 1 轮审查 Medium）：紧凑模式以「输入框 + 单一底部工具栏 + 单一状态行」
+// 为底座；插槽为加性 props，默认（旧壳）调用方布局不变。
+describe('ResearchDraftComposer · #1718 F3 紧凑加性插槽', () => {
+  const baseProps = {
+    editorSnapshot: makeSnapshot({ draftText: '' }),
+    conversationSnapshot: IDLE_CONVERSATION,
+    gate: { allowed: false, reason: 'empty_draft' } as ResearchDraftGate,
+    gateReasonText: null,
+    onDraftChange: vi.fn(),
+    onSend: vi.fn(),
+    onRetrySave: vi.fn(),
+  }
+
+  it('compact：toolbarSlot 进入底部工具栏，statusSlot 进入唯一状态行，auxSlot 限高可滚动', () => {
+    render(
+      <ResearchDraftComposer
+        {...baseProps}
+        compact
+        toolbarSlot={<span data-testid="slot-toolbar">purpose</span>}
+        statusSlot={<span data-testid="slot-status">hint</span>}
+        auxSlot={<p data-testid="slot-aux">reason</p>}
+      />,
+    )
+    const root = screen.getByTestId('research-draft-composer')
+    expect(root.className).not.toContain('border-t')
+    const toolbar = screen.getByTestId('research-draft-toolbar')
+    expect(toolbar).toContainElement(screen.getByTestId('slot-toolbar'))
+    expect(toolbar).toContainElement(screen.getByTestId('chat-send'))
+    expect(toolbar).not.toContainElement(screen.getByTestId('chat-input'))
+    const statusRow = screen.getByTestId('research-draft-status-row')
+    expect(statusRow).toContainElement(screen.getByTestId('slot-status'))
+    expect(statusRow).toContainElement(screen.getByTestId('research-draft-save-state'))
+    expect(statusRow).not.toContainElement(screen.getByTestId('chat-send'))
+    const aux = screen.getByTestId('research-draft-aux')
+    expect(aux).toContainElement(screen.getByTestId('slot-aux'))
+    expect(aux.className).toContain('max-h-20')
+    expect(aux.className).toContain('overflow-y-auto')
+    // 输入框保持在工具栏之前、同容器内；不受辅助区限高影响。
+    expect(root).toContainElement(screen.getByTestId('chat-input'))
+    expect(
+      screen.getByTestId('chat-input').compareDocumentPosition(toolbar)
+      & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
+  it('compact：保存失败重试入口位于状态行且可点', () => {
+    const onRetrySave = vi.fn()
+    render(
+      <ResearchDraftComposer
+        {...baseProps}
+        editorSnapshot={makeSnapshot({
+          draftText: 'x',
+          saveFailure: { code: 'editor_write_failed', retryable: true },
+        })}
+        gate={{ allowed: false, reason: 'save_failed' }}
+        onRetrySave={onRetrySave}
+        compact
+        statusSlot={<span data-testid="slot-status">hint</span>}
+      />,
+    )
+    const row = screen.getByTestId('research-draft-status-row')
+    const retry = screen.getByTestId('research-draft-save-retry')
+    expect(row).toContainElement(retry)
+    fireEvent.click(retry)
+    expect(onRetrySave).toHaveBeenCalledTimes(1)
+  })
+
+  it('默认非 compact：不渲染紧凑工具栏/状态行/辅助区，插槽不改变旧调用方布局', () => {
+    render(
+      <ResearchDraftComposer
+        {...baseProps}
+        toolbarSlot={<span data-testid="slot-toolbar">purpose</span>}
+        statusSlot={<span data-testid="slot-status">hint</span>}
+        auxSlot={<p data-testid="slot-aux">reason</p>}
+      />,
+    )
+    expect(screen.queryByTestId('research-draft-toolbar')).toBeNull()
+    expect(screen.queryByTestId('research-draft-status-row')).toBeNull()
+    expect(screen.queryByTestId('research-draft-aux')).toBeNull()
+    expect(screen.queryByTestId('slot-toolbar')).toBeNull()
+    expect(screen.queryByTestId('slot-status')).toBeNull()
+    expect(screen.queryByTestId('slot-aux')).toBeNull()
+    // 旧布局：顶部保存状态行、textarea + 发送按钮同一行保持。
+    expect(screen.getByTestId('research-draft-save-state')).toHaveTextContent(
+      'research.editor.saved',
+    )
+    expect(screen.getByTestId('chat-send')).toBeInTheDocument()
+    expect(
+      screen.getByTestId('chat-input').parentElement?.contains(screen.getByTestId('chat-send')),
+    ).toBe(false)
+  })
+})

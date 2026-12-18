@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 
 vi.mock('@/lib/hooks/use-translation', () => ({
   useTranslation: () => ({
@@ -53,6 +53,7 @@ function Harness({
   editorSnapshot = null,
   selectionChip = null,
   compact = false,
+  noActiveSession = false,
 }: {
   capability?: boolean
   initialPurpose?: ResearchWorkPurpose | null
@@ -66,6 +67,7 @@ function Harness({
     onRemove: () => void
   } | null
   compact?: boolean
+  noActiveSession?: boolean
 }) {
   const [purpose, setPurpose] = useState<ResearchWorkPurpose | null>(initialPurpose)
   const [open, setOpen] = useState(initialMenuOpen)
@@ -87,7 +89,7 @@ function Harness({
       canExecute
       blockedHint=""
       scopeBlockedText={null}
-      noActiveSession={false}
+      noActiveSession={noActiveSession}
       sendError={null}
       onClearSendError={() => {}}
       onSend={async () => true}
@@ -423,5 +425,135 @@ describe('TargetComposer · #1718 R12/R14 紧凑一体输入区', () => {
     renderComposer({ sessionWired: true, editorSnapshot: snapshot })
     fireEvent.click(screen.getByTestId('research-draft-restore'))
     expect(editorStub.restoreDraft).toHaveBeenCalledWith('writer-9')
+  })
+})
+
+// #1718 F3（第 1 轮审查 Medium）：紧凑 composer 常态高度应约 90–110px。
+// 以下契约锁定「单工具栏 + 单状态行」结构，防止再退回独立用途行 / 常显保存行 /
+// 三按钮原因行 / 独立快捷键行的多行堆叠（旧结构约 194px）。
+describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
+  it('compact：用途、比较/导图/深入研究与发送收敛到同一条底部工具栏', () => {
+    renderComposer({ compact: true })
+    const toolbar = screen.getByTestId('research-draft-toolbar')
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-purpose'))
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-compare'))
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-mind-map'))
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-deep-research'))
+    expect(toolbar).toContainElement(screen.getByTestId('chat-send'))
+    // 旧独立用途行不再占用文档流：用途控件不在 composer 根的直接子块层。
+    const purpose = screen.getByTestId('rdlens-target-purpose')
+    expect(purpose.parentElement).not.toBe(screen.getByTestId('rdlens-target-composer'))
+  })
+
+  it('compact：保存状态、快捷键、空输入禁用说明、深入研究原因合并为唯一状态行', () => {
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: '' }),
+    })
+    const statusRows = screen.getAllByTestId('research-draft-status-row')
+    expect(statusRows).toHaveLength(1)
+    const row = statusRows[0]
+    expect(within(row).getByTestId('research-draft-save-state')).toHaveTextContent(
+      'research.editor.saved',
+    )
+    const shortcut = within(row).getByTestId('rdlens-target-composer-shortcut-hint')
+    expect(shortcut).toHaveTextContent('research.target.composer.shortcutHint')
+    expect(shortcut).toHaveAttribute('id', 'rdlens-target-composer-shortcut')
+    expect(within(row).getByTestId('rdlens-target-empty-disabled')).toHaveTextContent(
+      'research.target.composer.emptyDisabled',
+    )
+    const deepReason = within(row).getByTestId('rdlens-target-deep-research-reason')
+    expect(deepReason).toHaveTextContent('research.target.secondary.deepResearchUnavailable')
+    // 正常空输入不是异常告警：不额外渲染占一行的 alert 区。
+    expect(screen.queryByTestId('research-draft-gate-hint')).toBeNull()
+    // 状态信息各只渲染一次（不存在旧独立行/重复区）。
+    expect(screen.getAllByText('research.target.composer.shortcutHint')).toHaveLength(1)
+    expect(screen.getAllByText('research.target.composer.emptyDisabled')).toHaveLength(1)
+    expect(screen.getAllByText('research.target.secondary.deepResearchUnavailable')).toHaveLength(1)
+    expect(screen.getAllByText('research.editor.saved')).toHaveLength(1)
+  })
+
+  it('compact：空输入说明与快捷键经 aria-describedby 关联 textarea；深入研究原因关联按钮', () => {
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: '' }),
+    })
+    const textarea = screen.getByTestId('chat-input')
+    const describedBy = (textarea.getAttribute('aria-describedby') ?? '').split(' ')
+    expect(describedBy).toContain('rdlens-target-composer-shortcut')
+    expect(describedBy).toContain('rdlens-target-composer-empty-hint')
+    expect(document.getElementById('rdlens-target-composer-empty-hint')).toBe(
+      screen.getByTestId('rdlens-target-empty-disabled'),
+    )
+    const deepButton = screen.getByTestId('rdlens-target-secondary-deep-research')
+    expect(deepButton).toHaveAttribute('aria-describedby', 'rdlens-target-deep-research-reason')
+    expect(document.getElementById('rdlens-target-deep-research-reason')).toBe(
+      screen.getByTestId('rdlens-target-deep-research-reason'),
+    )
+    // 三个研究按钮仍独立、禁用态与可访问名称不丢。
+    const compare = screen.getByTestId('rdlens-target-secondary-compare')
+    expect(compare).toBeEnabled()
+    expect(compare).toHaveAccessibleName()
+    expect(screen.getByTestId('rdlens-target-secondary-mind-map')).toBeDisabled()
+    expect(deepButton).toBeDisabled()
+    expect(deepButton).toHaveAccessibleName()
+  })
+
+  it('compact：异常门禁原因仍走可增长的 alert 行（不误标为常态空输入说明）', () => {
+    renderComposer({ compact: true, noActiveSession: true })
+    expect(screen.getByTestId('research-draft-gate-hint')).toHaveTextContent(
+      'research.target.composer.noActiveSession',
+    )
+    expect(screen.queryByTestId('rdlens-target-empty-disabled')).toBeNull()
+  })
+
+  it('compact：R12 恢复草稿按钮位于状态行且真实可点（不弱化恢复能力）', () => {
+    const restoreDraft = editorStub.restoreDraft as unknown as ReturnType<typeof vi.fn>
+    restoreDraft.mockClear()
+    const snapshot = {
+      ...createEditorState({
+        ref: {
+          domain: 'research',
+          kind: 'global',
+          projectId: 'proj_1',
+          sessionId: 'sess_1',
+          sourceId: null,
+        },
+        writerId: 'writer-1',
+        transportAvailable: true,
+      }),
+      phase: 'ready' as const,
+      loading: false,
+      restoreCandidates: [
+        {
+          writerId: 'writer-9',
+          localVersion: 3,
+          baseRevision: 2,
+          savedAt: '2026-10-27T00:00:00Z',
+          dirty: true,
+        },
+      ],
+    }
+    renderComposer({ compact: true, sessionWired: true, editorSnapshot: snapshot })
+    const restore = screen.getByTestId('research-draft-restore')
+    expect(screen.getByTestId('research-draft-status-row')).toContainElement(restore)
+    fireEvent.click(restore)
+    expect(restoreDraft).toHaveBeenCalledWith('writer-9')
+  })
+
+  it('非 compact 旧调用：不出现紧凑工具栏/状态行，用途与按钮保持旧布局', () => {
+    renderComposer({ sessionWired: true, editorSnapshot: editorSnapshot({ draftText: '' }) })
+    expect(screen.queryByTestId('research-draft-toolbar')).toBeNull()
+    expect(screen.queryByTestId('research-draft-status-row')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-empty-disabled')).toBeNull()
+    // 用途控件仍是 composer 根的直接子块（独立一行），不与按钮合并。
+    const purpose = screen.getByTestId('rdlens-target-purpose')
+    const composerRoot = screen.getByTestId('rdlens-target-composer')
+    expect(purpose.parentElement).toBe(composerRoot)
+    // 旧位置快捷键说明仍存在（独立行 id 不变）。
+    expect(document.getElementById('rdlens-target-composer-shortcut')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-target-deep-research-reason')).toBeInTheDocument()
   })
 })
