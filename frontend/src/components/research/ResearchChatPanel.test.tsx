@@ -2160,6 +2160,117 @@ describe('ResearchChatPanel · PR-4 修复轮（P1-1/P1-2/F3/F4）', () => {
     fireEvent.scroll(screen.getByTestId('chat-messages'))
     expect(onUserScrollTakeover).toHaveBeenCalledTimes(1)
   })
+
+  it('#1718 F1 跟尾滚底按浏览器夹取后的实际 scrollTop 识别为程序化滚动，不误判为用户接管', async () => {
+    const onUserScrollTakeover = vi.fn()
+    const onChatAnchorChange = vi.fn()
+    const onConsumeFollowTailNotice = vi.fn(() => true)
+    const notice = {
+      seq: 8,
+      projectId: PROJECT_ID,
+      identityKey: 'u1:proj',
+      sessionId: 'sess-2',
+      sessionKey: 'global|proj',
+      generation: 3,
+      controller: {} as never,
+      editorController: null,
+      takeoverSeq: 0,
+    } as unknown as TargetFollowTailNotice
+    const baseProps = {
+      onConsumeFollowTailNotice,
+      followTailNotice: notice,
+      viewGeneration: 3,
+      onUserScrollTakeover,
+      onChatAnchorChange,
+      turns: [turn({ id: 't-live', role: 'user', content: '新问题' })],
+      anchor: null,
+    }
+    const view = render(<Harness {...baseProps} surfaceActive={false} />)
+    const chatScroll = screen.getByTestId('chat-messages')
+    Object.defineProperty(chatScroll, 'scrollHeight', { value: 900, configurable: true })
+    Object.defineProperty(chatScroll, 'clientHeight', { value: 300, configurable: true })
+    let scrollTopValue = 0
+    Object.defineProperty(chatScroll, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopValue,
+      set: (value: number) => {
+        // 模拟真实浏览器：scrollTop 被夹取到 scrollHeight - clientHeight。
+        scrollTopValue = Math.max(0, Math.min(value, 900 - 300))
+      },
+    })
+    view.rerender(<Harness {...baseProps} surfaceActive />)
+    await waitFor(() => expect(onConsumeFollowTailNotice).toHaveBeenCalledTimes(1))
+    expect(scrollTopValue).toBe(600)
+
+    // 异步 scroll 事件按程序化滚动处理，不触发用户接管、不清 pending。
+    fireEvent.scroll(chatScroll)
+    expect(onUserScrollTakeover).not.toHaveBeenCalled()
+
+    // pending 仍在：稳定 serverMessageId 回填后仍能结算 follow_tail。
+    view.rerender(
+      <Harness
+        {...baseProps}
+        surfaceActive
+        turns={[
+          turn({ id: 't1', role: 'assistant', content: '回答', serverMessageId: 'm1' }),
+        ]}
+      />,
+    )
+    await waitFor(() =>
+      expect(onChatAnchorChange).toHaveBeenCalledWith({
+        messageId: 'm1',
+        offsetPx: 0,
+        followTail: true,
+      }),
+    )
+    expect(onUserScrollTakeover).not.toHaveBeenCalled()
+  })
+
+  it('#1718 F1 跟尾滚底后用户真实上滚仍触发接管', async () => {
+    const onUserScrollTakeover = vi.fn()
+    const onConsumeFollowTailNotice = vi.fn(() => true)
+    const notice = {
+      seq: 9,
+      projectId: PROJECT_ID,
+      identityKey: 'u1:proj',
+      sessionId: 'sess-2',
+      sessionKey: 'global|proj',
+      generation: 3,
+      controller: {} as never,
+      editorController: null,
+      takeoverSeq: 0,
+    } as unknown as TargetFollowTailNotice
+    const baseProps = {
+      onConsumeFollowTailNotice,
+      followTailNotice: notice,
+      viewGeneration: 3,
+      onUserScrollTakeover,
+      turns: [turn({ id: 't1', role: 'assistant', content: '回答', serverMessageId: 'm1' })],
+      anchor: null,
+    }
+    const view = render(<Harness {...baseProps} surfaceActive={false} />)
+    const chatScroll = screen.getByTestId('chat-messages')
+    Object.defineProperty(chatScroll, 'scrollHeight', { value: 900, configurable: true })
+    Object.defineProperty(chatScroll, 'clientHeight', { value: 300, configurable: true })
+    let scrollTopValue = 0
+    Object.defineProperty(chatScroll, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopValue,
+      set: (value: number) => {
+        scrollTopValue = Math.max(0, Math.min(value, 900 - 300))
+      },
+    })
+    view.rerender(<Harness {...baseProps} surfaceActive />)
+    await waitFor(() => expect(onConsumeFollowTailNotice).toHaveBeenCalledTimes(1))
+    expect(scrollTopValue).toBe(600)
+    fireEvent.scroll(chatScroll)
+    expect(onUserScrollTakeover).not.toHaveBeenCalled()
+
+    // 真实用户上滚：scrollTop 离开程序化期望位置 → 触发接管。
+    scrollTopValue = 180
+    fireEvent.scroll(chatScroll)
+    expect(onUserScrollTakeover).toHaveBeenCalledTimes(1)
+  })
 })
 
 // ── PR-5b（§4.2-4/§6.7/§6.9/§7.3/§9.6）：会话头部、解释 UI 与 Coverage 隔离 ──
