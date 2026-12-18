@@ -104,9 +104,9 @@ const conversationFixture = vi.hoisted(() => ({
   // #1718 R21/R22：滚动契约状态替身（供 TargetConversation 透传给消息面断言）。
   viewGeneration: 3,
   followTailNotice: null as TargetConversationState['followTailNotice'],
-  consumeFollowTailNotice: vi.fn((_notice: unknown) => true),
+  consumeFollowTailNotice: vi.fn(() => true),
   reportUserScrollTakeover: vi.fn(),
-  registerPositionFlush: vi.fn((_flush: () => void) => () => {}),
+  registerPositionFlush: vi.fn(() => () => {}),
   writeChatAnchor: vi.fn(),
   flushPosition: vi.fn(),
 }))
