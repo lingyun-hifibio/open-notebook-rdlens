@@ -830,7 +830,7 @@ function TargetShellBody({
   const sessionsError = sessions !== null && sessions.error !== null
   const historyUnavailableReason =
     sessions === null
-      ? t('research.target.conversation.sessionUnavailable')
+      ? t('research.target.rightPane.conversationsUnavailable')
       : sessionsLoading
         ? t('research.target.conversation.loading')
         : sessionsError
