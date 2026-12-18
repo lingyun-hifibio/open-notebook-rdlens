@@ -1027,8 +1027,10 @@ export function ResearchChatPanel({
     const delta = container.scrollHeight - pending.scrollHeight
     if (delta <= 0) return
     const nextTop = pending.scrollTop + delta
-    programmaticScrollTopRef.current = nextTop
     container.scrollTop = nextTop
+    // 审查 F1：浏览器会把 scrollTop 夹取到可滚动上限，以写入后的实际值作为
+    // 程序化滚动期望，避免异步 scroll 事件按未夹取的位置误判为用户接管。
+    programmaticScrollTopRef.current = container.scrollTop
   }, [turns])
   // PR-5b（Codex P2-#9）：冷启动恢复出的非空持久草稿也必须先查回一次当前
   // draft token（marker 写失败/被清除且 cards 为空时 F10 的兜底路径）。
@@ -1591,8 +1593,10 @@ export function ResearchChatPanel({
     }
     const container = chatScrollRef.current
     if (container !== null) {
-      programmaticScrollTopRef.current = container.scrollHeight
+      // 审查 F1：浏览器将 scrollTop 夹取到 scrollHeight - clientHeight；
+      // 写入后读回实际值作为期望，异步 scroll 事件才能识别为程序化滚底。
       container.scrollTop = container.scrollHeight
+      programmaticScrollTopRef.current = container.scrollTop
     }
     restoringRef.current = false
     restoreExpectedScrollTopRef.current = null
