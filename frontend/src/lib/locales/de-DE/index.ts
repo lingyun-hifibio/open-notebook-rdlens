@@ -1361,6 +1361,12 @@ export const deDE = {
       selectionVersionUnavailable: 'Die ausgewählte Quellversion ist nicht mehr verfügbar. Wählen Sie den Text erneut.',
       selectionSourceUnavailable: 'Die ausgewählte Quelle ist in diesem Projekt nicht verfügbar. Wählen Sie den Text erneut.',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: 'Auf diese Quelle kann nicht mehr zugegriffen werden (Zugriff ggf. widerrufen).',
       sourceRefMismatch: 'Die Quellversion hat sich geändert. Aktualisieren Sie die Quelle und versuchen Sie es erneut.',
       sessionStoreUnavailable: 'Der Zugriff konnte derzeit nicht geprüft werden. Versuchen Sie es gleich erneut.',

@@ -1359,6 +1359,12 @@ export const itIT = {
       selectionVersionUnavailable: 'La versione della fonte selezionata non è più disponibile. Seleziona di nuovo il testo.',
       selectionSourceUnavailable: 'La fonte selezionata non è disponibile in questo progetto. Seleziona di nuovo il testo.',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: "Non è più possibile accedere a questa fonte (l'accesso potrebbe essere stato revocato).",
       sourceRefMismatch: 'La versione della fonte è cambiata. Aggiorna la fonte e riprova.',
       sessionStoreUnavailable: "Impossibile verificare l'accesso in questo momento. Riprova tra poco.",

@@ -1360,6 +1360,12 @@ export const bnIN = {
       selectionVersionUnavailable: 'নির্বাচিত উৎস সংস্করণ আর উপলব্ধ নেই। আবার লেখা নির্বাচন করুন।',
       selectionSourceUnavailable: 'নির্বাচিত উৎস এই প্রকল্পে উপলব্ধ নেই। আবার লেখা নির্বাচন করুন।',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: 'এই উৎসে আর প্রবেশ করা যাবে না (অ্যাক্সেস প্রত্যাহার হতে পারে)।',
       sourceRefMismatch: 'উৎস সংস্করণ পরিবর্তিত হয়েছে। উৎস রিফ্রেশ করে আবার চেষ্টা করুন।',
       sessionStoreUnavailable: 'এখনই অ্যাক্সেস যাচাই করা যায়নি। একটু পরে আবার চেষ্টা করুন।',

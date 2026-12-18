@@ -53,9 +53,13 @@ export const RESEARCH_ERROR_USER_COPY: Record<string, string> = {
   outcome_unknown: 'research.errors.outcomeUnknown',
   generation_in_progress: 'research.errors.generationInProgress',
   revision_changed: 'research.errors.revisionChanged',
+  conflict: 'research.notes.writing.errors.conflict',
   // ── G5-B/C：权限/冻结/consent 漂移 ──
   source_unavailable: 'research.errors.selectionSourceUnavailable',
   note_access_restricted: 'research.errors.noteAccessRestricted',
+  note_revision_conflict: 'research.errors.noteRevisionConflict',
+  note_snapshot_unavailable: 'research.errors.noteSnapshotUnavailable',
+  note_dependency_unavailable: 'research.errors.noteDependencyUnavailable',
   consent_scheme_upgrade_required: 'research.errors.consentSchemeUpgradeRequired',
   writing_segment_not_sent: 'research.notes.writing.errors.writingSegmentNotSent',
   content_restricted: 'research.errors.sourceAccessRestricted',
@@ -155,7 +159,11 @@ export const RESEARCH_ERROR_USER_COPY: Record<string, string> = {
  * v1 的 409 与其余 HTTP 错误经本表判定是否原样透传。
  */
 export const G5_STABLE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'conflict',
   'note_access_restricted',
+  'note_revision_conflict',
+  'note_snapshot_unavailable',
+  'note_dependency_unavailable',
   'consent_scheme_upgrade_required',
   'revision_changed',
   'writing_segment_not_sent',

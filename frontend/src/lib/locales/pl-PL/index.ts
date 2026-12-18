@@ -1359,6 +1359,12 @@ export const plPL = {
       selectionVersionUnavailable: 'Wybrana wersja źródła nie jest już dostępna. Zaznacz tekst ponownie.',
       selectionSourceUnavailable: 'Wybrane źródło nie jest dostępne w tym projekcie. Zaznacz tekst ponownie.',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: 'Dostęp do tego źródła nie jest już możliwy (dostęp mógł zostać odebrany).',
       sourceRefMismatch: 'Wersja źródła uległa zmianie. Odśwież źródło i spróbuj ponownie.',
       sessionStoreUnavailable: 'Nie udało się teraz zweryfikować dostępu. Spróbuj ponownie za chwilę.',

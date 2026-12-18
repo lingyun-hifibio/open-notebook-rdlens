@@ -411,6 +411,10 @@ describe('错误归一化', () => {
   it('G5-C 权限/冻结/consent 漂移新码：axios 与 HTTP 两条路径均保留并映射文案', () => {
     const cases = [
       ['note_access_restricted', 403, 'research.errors.noteAccessRestricted'],
+      ['note_revision_conflict', 409, 'research.errors.noteRevisionConflict'],
+      ['note_snapshot_unavailable', 503, 'research.errors.noteSnapshotUnavailable'],
+      ['note_dependency_unavailable', 503, 'research.errors.noteDependencyUnavailable'],
+      ['conflict', 409, 'research.notes.writing.errors.conflict'],
       ['consent_scheme_upgrade_required', 403, 'research.errors.consentSchemeUpgradeRequired'],
       ['revision_changed', 409, 'research.errors.revisionChanged'],
       ['writing_segment_not_sent', 409, 'research.notes.writing.errors.writingSegmentNotSent'],

@@ -100,11 +100,25 @@ describe('G5-B/C 共享稳定码表（IMP-8）', () => {
       'research.errors.consentSchemeUpgradeRequired',
     )
     expect(userErrorMessageKey('revision_changed')).toBe('research.errors.revisionChanged')
+    expect(userErrorMessageKey('note_revision_conflict')).toBe(
+      'research.errors.noteRevisionConflict',
+    )
+    expect(userErrorMessageKey('note_snapshot_unavailable')).toBe(
+      'research.errors.noteSnapshotUnavailable',
+    )
+    expect(userErrorMessageKey('note_dependency_unavailable')).toBe(
+      'research.errors.noteDependencyUnavailable',
+    )
+    expect(userErrorMessageKey('conflict')).toBe('research.notes.writing.errors.conflict')
     expect(userErrorMessageKey('writing_segment_not_sent')).toBe(
       'research.notes.writing.errors.writingSegmentNotSent',
     )
     for (const code of [
+      'conflict',
       'note_access_restricted',
+      'note_revision_conflict',
+      'note_snapshot_unavailable',
+      'note_dependency_unavailable',
       'consent_scheme_upgrade_required',
       'revision_changed',
       'writing_segment_not_sent',

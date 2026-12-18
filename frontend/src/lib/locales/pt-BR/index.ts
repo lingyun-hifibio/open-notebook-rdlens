@@ -1359,6 +1359,12 @@ export const ptBR = {
       selectionVersionUnavailable: 'A versão da fonte selecionada não está mais disponível. Selecione o texto novamente.',
       selectionSourceUnavailable: 'A fonte selecionada não está disponível neste projeto. Selecione o texto novamente.',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: 'Esta fonte não está mais acessível (o acesso pode ter sido revogado).',
       sourceRefMismatch: 'A versão da fonte mudou. Atualize a fonte e tente novamente.',
       sessionStoreUnavailable: 'Não foi possível verificar o acesso agora. Tente novamente em instantes.',

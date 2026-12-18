@@ -1359,6 +1359,12 @@ export const caES = {
       selectionVersionUnavailable: 'La versió de la font seleccionada ja no està disponible. Torna a seleccionar el text.',
       selectionSourceUnavailable: 'La font seleccionada no està disponible en aquest projecte. Torna a seleccionar el text.',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: 'Ja no es pot accedir a aquesta font (l’accés pot haver estat revocat).',
       sourceRefMismatch: 'La versió de la font ha canviat. Actualitza la font i torna-ho a provar.',
       sessionStoreUnavailable: 'No s’ha pogut verificar l’accés ara mateix. Torna-ho a provar d’aquí a poc.',

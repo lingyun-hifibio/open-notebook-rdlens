@@ -1359,6 +1359,12 @@ export const ruRU = {
       selectionVersionUnavailable: 'Выбранная версия источника больше недоступна. Выберите текст заново.',
       selectionSourceUnavailable: 'Выбранный источник недоступен в этом проекте. Выберите текст заново.',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: 'Доступ к этому источнику больше невозможен (возможно, доступ отозван).',
       sourceRefMismatch: 'Версия источника изменилась. Обновите источник и повторите попытку.',
       sessionStoreUnavailable: 'Не удалось проверить доступ прямо сейчас. Повторите попытку чуть позже.',

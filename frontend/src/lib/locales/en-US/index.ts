@@ -1359,6 +1359,12 @@ export const enUS = {
       selectionVersionUnavailable: 'The selected source version is no longer available. Select the text again.',
       selectionSourceUnavailable: 'The selected source is not available in this project. Select the text again.',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: 'This source is no longer accessible (access may have been revoked).',
       sourceRefMismatch: 'The source version changed. Refresh the source and try again.',
       sessionStoreUnavailable: 'Access could not be verified right now. Try again shortly.',

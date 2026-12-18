@@ -1359,6 +1359,12 @@ export const jaJP = {
       selectionVersionUnavailable: '選択したソースバージョンは利用できません。選び直してください。',
       selectionSourceUnavailable: '選択したソースはこのプロジェクトで利用できません。選び直してください。',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: 'このソースにはアクセスできなくなりました（権限が取り消された可能性があります）。',
       sourceRefMismatch: 'ソースのバージョンが変わりました。更新して再試行してください。',
       sessionStoreUnavailable: '現在アクセス権を確認できません。しばらくして再試行してください。',

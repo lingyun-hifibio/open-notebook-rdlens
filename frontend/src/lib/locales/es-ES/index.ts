@@ -1360,6 +1360,12 @@ export const esES = {
       selectionVersionUnavailable: 'La versión de la fuente seleccionada ya no está disponible. Vuelva a seleccionar el texto.',
       selectionSourceUnavailable: 'La fuente seleccionada no está disponible en este proyecto. Vuelva a seleccionar el texto.',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: 'Ya no se puede acceder a esta fuente (el acceso puede haber sido revocado).',
       sourceRefMismatch: 'La versión de la fuente cambió. Actualice la fuente e inténtelo de nuevo.',
       sessionStoreUnavailable: 'No se pudo verificar el acceso en este momento. Inténtelo de nuevo en breve.',

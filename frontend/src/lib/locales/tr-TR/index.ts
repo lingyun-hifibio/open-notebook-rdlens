@@ -1359,6 +1359,12 @@ export const trTR = {
       selectionVersionUnavailable: 'Seçilen kaynak sürümü artık kullanılamıyor. Metni yeniden seçin.',
       selectionSourceUnavailable: 'Seçilen kaynak bu projede kullanılamıyor. Metni yeniden seçin.',
       noteAccessRestricted: "This note is not accessible with your current permissions.",
+      noteRevisionConflict:
+        "This note changed after the request was prepared. Refresh the note and try again.",
+      noteSnapshotUnavailable:
+        "The note snapshot could not be verified. Try again shortly.",
+      noteDependencyUnavailable:
+        "This note's access could not be verified right now. Try again shortly.",
       sourceAccessRestricted: 'Bu kaynağa artık erişilemiyor (erişim iptal edilmiş olabilir).',
       sourceRefMismatch: 'Kaynak sürümü değişti. Kaynağı yenileyip tekrar deneyin.',
       sessionStoreUnavailable: 'Erişim şu anda doğrulanamadı. Kısa süre sonra tekrar deneyin.',
