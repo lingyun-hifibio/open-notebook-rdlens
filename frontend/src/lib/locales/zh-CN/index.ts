@@ -1358,6 +1358,7 @@ export const zhCN = {
       selectionPositionUnavailable: '选段位置与来源不再匹配，请重新选择。',
       selectionVersionUnavailable: '所选来源版本已不可用，请重新选择。',
       selectionSourceUnavailable: '所选来源在当前项目中不可用，请重新选择。',
+      conflict: "请求与当前状态冲突，请刷新后重试。",
       noteAccessRestricted: "当前权限无法访问该笔记。",
       noteRevisionConflict: "请求准备后笔记已被修改。请刷新笔记后重试。",
       noteSnapshotUnavailable: "无法校验笔记快照，请稍后重试。",

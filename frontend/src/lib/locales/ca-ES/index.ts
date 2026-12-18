@@ -1358,6 +1358,7 @@ export const caES = {
       selectionPositionUnavailable: 'La posició seleccionada ja no coincideix amb la font. Torna a seleccionar el text.',
       selectionVersionUnavailable: 'La versió de la font seleccionada ja no està disponible. Torna a seleccionar el text.',
       selectionSourceUnavailable: 'La font seleccionada no està disponible en aquest projecte. Torna a seleccionar el text.',
+      conflict: "La sol·licitud entra en conflicte amb l'estat actual. Actualitza i torna-ho a provar.",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",

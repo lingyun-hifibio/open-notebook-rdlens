@@ -1359,6 +1359,7 @@ export const bnIN = {
       selectionPositionUnavailable: 'নির্বাচিত অবস্থান আর উৎসের সাথে মেলে না। আবার লেখা নির্বাচন করুন।',
       selectionVersionUnavailable: 'নির্বাচিত উৎস সংস্করণ আর উপলব্ধ নেই। আবার লেখা নির্বাচন করুন।',
       selectionSourceUnavailable: 'নির্বাচিত উৎস এই প্রকল্পে উপলব্ধ নেই। আবার লেখা নির্বাচন করুন।',
+      conflict: "অনুরোধটি বর্তমান অবস্থার সাথে সংঘর্ষে রয়েছে। রিফ্রেশ করে আবার চেষ্টা করুন।",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",

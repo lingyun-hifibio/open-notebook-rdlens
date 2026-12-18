@@ -41,6 +41,22 @@ import {
   type HttpRecord,
   type UsageScan,
 } from "./g5d-harness";
+import {
+  auditEventJobId as eventJobId,
+  auditEventKey as eventKey,
+  newAuditEvents as newEvents,
+  parseAuditCreatedAtMs,
+  partitionB5AuditEvents,
+  waitForStableAuditEvents,
+} from "../../src/lib/research/g5d-audit";
+import {
+  G5_CONSENT_CODES,
+  G5_SOURCE_ACCESS_CODES,
+  G5_VERSION_CODES,
+  G5_WRITING_ASYNC_FAILURE_CODES,
+  g5dWritingResumeSyncAllowlist,
+  isG5dB5RetryableEnvironmentFailure,
+} from "../../src/lib/research/g5d-resume-allowlist";
 
 /**
  * G5-D B1–B5 真实浏览器 E2E：
@@ -118,60 +134,11 @@ const RESTRICTED_VERIFICATION_KEYS = new Set([
   "executor",
 ]);
 /** G5-B/C 稳定错误码允许集（按漂移模式，避免任意内部错误被误判通过）。 */
-const G5_SOURCE_ACCESS_CODES = [
-  "source_access_restricted",
-  "source_unavailable",
-  "selection_source_restricted",
-  "scope_selected_source_unavailable",
-  "content_restricted",
-  "scope_denied",
-  "forbidden",
-  "note_access_restricted",
-  "writing_access_revoked",
-] as const;
-const G5_VERSION_CODES = [
-  "selection_version_unavailable",
-  "scope_selected_version_unavailable",
-  "mind_map_version_unavailable",
-  "source_access_restricted",
-  "source_unavailable",
-  "content_restricted",
-] as const;
-const G5_CONSENT_CODES = [
-  "consent_required",
-  "consent_revoked",
-  "consent_scope_changed",
-  "consent_expired",
-  "consent_scheme_upgrade_required",
-  "policy_denied",
-  "data_egress_disabled",
-  "egress_category_not_authorized",
-  "task_scope_not_authorized",
-  "model_disabled",
-] as const;
 const G5_DRIFT_CODES_BY_MODE: Record<string, readonly string[]> = {
   revoke_source: G5_SOURCE_ACCESS_CODES,
   freeze_version: G5_VERSION_CODES,
   invalidate_consent: G5_CONSENT_CODES,
 };
-const G5_WRITING_RESUME_DRIFT_CODES = [
-  ...G5_SOURCE_ACCESS_CODES,
-  ...G5_VERSION_CODES,
-  ...G5_CONSENT_CODES,
-  // B5：G5-C 的同步拒绝码（Note 冻结/删除冲突、快照/依赖校验失败、通用 conflict）
-  // 与 worker 发送前失败稳定码（model_execution_revision 变化）。
-  "note_revision_conflict",
-  "note_snapshot_unavailable",
-  "note_dependency_unavailable",
-  "revision_changed",
-  "writing_segment_not_sent",
-  "conflict",
-] as const;
-/** B5 异步（202 新 job 后发送前失败）允许的稳定失败码。 */
-const G5_WRITING_ASYNC_FAILURE_CODES = [
-  "writing_segment_not_sent",
-  "revision_changed",
-] as const;
 
 type Recorder = G5dRecorder;
 
@@ -278,56 +245,9 @@ function collectKeyPaths(
   return out;
 }
 
-function eventKey(event: AuditEvent): string {
-  if (event.id !== undefined && event.id !== null)
-    return `id:${String(event.id)}`;
-  return [
-    "composite",
-    String(event.event_type ?? ""),
-    String(event.status ?? ""),
-    String(event.job_id ?? ""),
-    String(event.request_id ?? ""),
-    String(event.created_at ?? ""),
-  ].join("|");
-}
-
-function newEvents(before: AuditEvent[], after: AuditEvent[]): AuditEvent[] {
-  const known = new Set(before.map(eventKey));
-  return after.filter((event) => !known.has(eventKey(event)));
-}
-
-function eventJobId(event: AuditEvent): string | null {
-  const top = trimmedString(event.job_id);
-  if (top !== null) return top;
-  if (isRecord(event.detail)) {
-    return (
-      trimmedString(event.detail.job_id) ?? trimmedString(event.detail.jobId)
-    );
-  }
-  return null;
-}
-
 /**
- * 排除指定基线 job 的晚到审计事件（B5 基线任务在快照建立后才落终态时，
- * `external_failed`/`job.failed` 等事件可能晚到；不能误算成漂移后新增外发）。
- */
-function withoutBaselineJobEvents(
-  events: AuditEvent[],
-  baselineJobIds: ReadonlyArray<string | null>,
-): AuditEvent[] {
-  const ids = new Set(
-    baselineJobIds.filter((id): id is string => id !== null && id.length > 0),
-  );
-  if (ids.size === 0) return events;
-  return events.filter((event) => {
-    const jobId = eventJobId(event);
-    return jobId === null || !ids.has(jobId);
-  });
-}
-
-/**
- * B5 基线审计稳定化：连续两次相同事件集后再取快照，避免基线 job 的
- * external_failed 晚到事件混入 `afterAudit` 的 `added`。
+ * B5 基线审计稳定化：连续快照身份一致后返回；超时抛错（fail-closed），
+ * 不允许把不稳定/读取超时的快照当作「零新增」通过证据。
  */
 async function waitForStableAudit(
   ctx: Ctx,
@@ -336,28 +256,19 @@ async function waitForStableAudit(
   page: Page,
   timeoutMs = 45_000,
 ): Promise<AuditEvent[]> {
-  const deadline = Date.now() + timeoutMs;
-  let previousKey: string | null = null;
-  let stableSamples = 0;
-  let events: AuditEvent[] = [];
-  while (Date.now() < deadline) {
-    events = await baselineAudit(ctx, token, label);
-    const key = events.map(eventKey).sort().join("\n");
-    if (key === previousKey) {
-      stableSamples += 1;
-      if (stableSamples >= 2) return events;
-    } else {
-      stableSamples = 0;
-      previousKey = key;
-    }
-    await sleep(page, 1_000);
-  }
-  ctx.recorder.mark("audit-stability-timeout", {
-    label,
-    eventCount: events.length,
+  return waitForStableAuditEvents<AuditEvent>({
     timeoutMs,
+    capture: () => baselineAudit(ctx, token, label),
+    sleep: (ms) => sleep(page, ms),
+    onTimeout: ({ events, samples }) => {
+      ctx.recorder.mark("audit-stability-timeout", {
+        label,
+        eventCount: events.length,
+        samples,
+        timeoutMs,
+      });
+    },
   });
-  return events;
 }
 
 function escapeRegExp(text: string): string {
@@ -711,6 +622,10 @@ function assertRestrictedPayload(payload: unknown, label: string): void {
     `${label}: 受限载荷泄露正数 usage ${JSON.stringify(scan.positive)}`,
   ).toEqual([]);
   expect(
+    scan.nonNumeric,
+    `${label}: 受限载荷携带非数值 usage ${JSON.stringify(scan.nonNumeric)}`,
+  ).toEqual([]);
+  expect(
     collectKeyPaths(payload, (key) => FORBIDDEN_RESTRICTED_KEYS.has(key)),
     `${label}: 受限载荷泄露 context_assembly`,
   ).toEqual([]);
@@ -891,6 +806,10 @@ async function fetchSessionDetail(
     ).toEqual([]);
     expect(keyPaths, `${label}: 受限详情泄露 context_assembly`).toEqual([]);
   } else {
+    expect(
+      usage.nonNumeric,
+      `${label}: 会话详情携带非数值 usage ${JSON.stringify(usage.nonNumeric)}`,
+    ).toEqual([]);
     for (const entry of usage.values) {
       expect(
         Number.isInteger(entry.value) && entry.value >= 0,
@@ -1380,6 +1299,10 @@ function assertJobUsageShape(
   label: string,
 ): UsageScan {
   const usage = scanUsageNumbers(job);
+  expect(
+    usage.nonNumeric,
+    `${label}: job 携带非数值 usage ${JSON.stringify(usage.nonNumeric)}`,
+  ).toEqual([]);
   for (const entry of usage.values) {
     expect(
       Number.isInteger(entry.value) && entry.value >= 0,
@@ -2125,13 +2048,13 @@ test("B3 已发送失败 → outcome_unknown 确认、确定性 failed 无重试
           String(event.job_id) === jobId,
       );
       expect(
-        jobFailedEvents.length,
-        "B3 failed 终态应有绑定该 job 的 job.failed 审计",
-      ).toBeGreaterThan(0);
+        jobFailedEvents,
+        "B3 failed 终态应有唯一绑定该 job 的 job.failed 审计",
+      ).toHaveLength(1);
       expect(
-        jobFailedEvents.some((event) => String(event.status) === "failed"),
+        String(jobFailedEvents[0]?.status ?? ""),
         `B3 job.failed 终态应为 failed：${JSON.stringify(jobFailedEvents)}`,
-      ).toBe(true);
+      ).toBe("failed");
 
       const explicitCancel = await fetchAudit(
         recorder,
@@ -2660,7 +2583,12 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       baselineJobStatus = terminal.status;
       // 基线 job 在漂移前完成：usage 应为真实非负整数或缺失/未知，
       // 不得出现负数/非整数/伪造值；不能把未知当零。
-      for (const entry of scanUsageNumbers(terminal.job).values) {
+      const baselineUsage = scanUsageNumbers(terminal.job);
+      expect(
+        baselineUsage.nonNumeric,
+        `B5 基线 job usage 不得携带非数值：${JSON.stringify(baselineUsage.nonNumeric)}`,
+      ).toEqual([]);
+      for (const entry of baselineUsage.values) {
         expect(
           Number.isInteger(entry.value) && entry.value >= 0,
           `B5 基线 job usage 必须为非负整数或未知：${entry.path}=${String(entry.value)}`,
@@ -2677,6 +2605,35 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       "B5 前置：compose 必须显示真实可续跑失败任务入口 writing-resume-job（不得回退 writing-send）",
     ).toBeVisible({ timeout: 20_000 });
     await expect(resumeButton).toBeEnabled({ timeout: 45_000 });
+    if (baselinePreparation === "preexisting-resume") {
+      if (baselineJobId === null) {
+        const resumeJobIdAttr = (
+          await resumeButton
+            .getAttribute("data-resume-job-id")
+            .catch(() => null)
+        )?.trim();
+        expect(
+          resumeJobIdAttr ?? "",
+          "B5 compose 预置的 writing-resume-job 必须暴露 data-resume-job-id（job_<id>）以便校验真实基线任务",
+        ).toMatch(/^job_[A-Za-z0-9_-]+$/);
+        baselineJobId = resumeJobIdAttr as string;
+      }
+      const preexistingJob = await fetchJob(ctx, token, baselineJobId);
+      const preexistingStatus = trimmedString(preexistingJob.job.status);
+      expect(
+        preexistingStatus,
+        `B5 预置 resume 基线 job 必须为 failed/cancelled，实际 ${String(preexistingStatus)}`,
+      ).toMatch(/^(failed|cancelled)$/);
+      baselineJobStatus = preexistingStatus;
+      assertJobUsageShape(
+        preexistingJob.job,
+        "B5 预置 resume 基线 job usage",
+      );
+      recorder.mark("b5-preexisting-baseline-validated", {
+        baselineJobId,
+        status: preexistingStatus,
+      });
+    }
     const domBeforeMutation = await captureDomEvidence(
       page,
       recorder,
@@ -2702,6 +2659,8 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       45_000,
     );
 
+    const mutationRequestedAtMs = Date.now();
+    recorder.mark("b5-mutate-requested", { mutationRequestedAtMs });
     await lifecycle.mutate(env.b5Mode, {
       sourceId: env.b5SourceId ?? env.sourceId,
       freezeKind: env.b5FreezeKind,
@@ -2766,7 +2725,18 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       responseStatus = response.status();
       const body = await responseJson(response);
       responseCode = responseErrorCodeFromJson(body);
+      if (isG5dB5RetryableEnvironmentFailure(responseStatus, responseCode)) {
+        throw new Error(
+          `B5 resume 返回可重试环境/依赖故障（HTTP ${responseStatus}, code ${String(responseCode)}），` +
+            "不得计为漂移稳定拒绝；需恢复依赖后重跑：" +
+            briefResponse(response, recorder),
+        );
+      }
       if (responseStatus >= 400) {
+        expect(
+          responseStatus,
+          `B5 漂移拒绝必须为 4xx 稳定拒绝，实际 HTTP ${responseStatus}`,
+        ).toBeLessThan(500);
         if (isModelRevisionAsync) {
           throw new Error(
             "B5 model_execution_revision 按 G5-C 契约应返回 202 新 job 后发送前失败，" +
@@ -2778,7 +2748,7 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
           responseCode,
           domError.code,
           "B5",
-          G5_WRITING_RESUME_DRIFT_CODES,
+          g5dWritingResumeSyncAllowlist(env.b5Mode, env.b5FreezeKind),
         );
         recorder.mark("b5-rejected", {
           status: responseStatus,
@@ -2912,16 +2882,32 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       page,
       45_000,
     );
-    const addedAll = newEvents(auditBefore, afterEvents);
-    // 基线快照建立后仍可能落库基线 job 的 external_failed（或在 preexisting
-    // 场景下 resume 头才揭示 baseline job id）；这些晚到事件不属于漂移后的
-    // 新增外发，按 job_id 排除，避免假失败/漏判。
-    const baselineJobIds = [baselineJobId, resumeHeader];
-    const added = withoutBaselineJobEvents(addedAll, baselineJobIds);
-    const addedIdentity = new Set(added);
-    const lateBaselineAuditEvents = addedAll.filter(
-      (event) => !addedIdentity.has(event),
-    );
+    // 基线 job 的晚到事件只允许限定在变更前且不晚于基线快照时间锚点内，
+    // 且必须显式校验不含正 usage；不得按 job_id 整体剔除，否则变更后绑定
+    // 基线 job 的失败/usage 事件会被隐藏。
+    const partition = partitionB5AuditEvents({
+      before: auditBefore,
+      after: afterEvents,
+      baselineJobIds: [baselineJobId, resumeHeader],
+      mutationRequestedAtMs,
+    });
+    const added = partition.added;
+    const lateBaselineAuditEvents = partition.lateBaseline;
+    expect(
+      scanUsageNumbers(lateBaselineAuditEvents).positive,
+      `B5 晚到基线审计事件不得含正 usage：${JSON.stringify(lateBaselineAuditEvents)}`,
+    ).toEqual([]);
+    for (const lateEvent of lateBaselineAuditEvents) {
+      const lateCreatedAtMs = parseAuditCreatedAtMs(lateEvent.created_at);
+      expect(
+        lateCreatedAtMs,
+        `B5 晚到基线审计事件必须有可解析 created_at：${JSON.stringify(lateEvent)}`,
+      ).not.toBeNull();
+      expect(
+        lateCreatedAtMs as number,
+        "B5 晚到基线审计事件必须早于变更请求时刻",
+      ).toBeLessThan(mutationRequestedAtMs);
+    }
     let asyncDeniedEvents: AuditEvent[] = [];
     let jobAuditEvents: AuditEvent[] = [];
     if (asyncResume) {
@@ -3027,6 +3013,9 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       asyncDeniedEvents,
       jobAuditEvents,
       lateBaselineAuditEvents,
+      mutationRequestedAtMs,
+      serverSnapshotLatestMs: partition.serverSnapshotLatestMs,
+      lateBaselineLatestMs: partition.lateBaselineLatestMs,
       writingRequestsDelta: newWritingRequests.length,
       newJobs: newJobs.length,
       addedAuditEvents: added,

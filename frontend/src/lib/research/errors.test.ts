@@ -109,7 +109,7 @@ describe('G5-B/C 共享稳定码表（IMP-8）', () => {
     expect(userErrorMessageKey('note_dependency_unavailable')).toBe(
       'research.errors.noteDependencyUnavailable',
     )
-    expect(userErrorMessageKey('conflict')).toBe('research.notes.writing.errors.conflict')
+    expect(userErrorMessageKey('conflict')).toBe('research.errors.conflict')
     expect(userErrorMessageKey('writing_segment_not_sent')).toBe(
       'research.notes.writing.errors.writingSegmentNotSent',
     )

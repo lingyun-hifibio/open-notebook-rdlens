@@ -66,4 +66,29 @@ describe('scanUsageNumbers', () => {
     })
     expect(scan.positive.map((entry) => entry.value)).toEqual([1, 2])
   })
+
+  it('暴露字符串化/布尔 usage 而非静默忽略', () => {
+    const scan = scanUsageNumbers({
+      usage: { input_tokens: '3', output_tokens: 0 },
+      token_usage: true,
+      other: { input_tokens: '0' },
+    })
+    expect(scan.values).toEqual([
+      { path: '$.usage.output_tokens', value: 0 },
+    ])
+    expect(scan.nonNumeric).toEqual([
+      { path: '$.usage.input_tokens', value: '3' },
+      { path: '$.token_usage', value: true },
+      { path: '$.other.input_tokens', value: '0' },
+    ])
+  })
+
+  it('usage: null 是合法未知/受限投影，不计入 nonNumeric', () => {
+    const scan = scanUsageNumbers({
+      usage: null,
+      token_usage: null,
+      context_execution: { current: { usage: null } },
+    })
+    expect(scan.nonNumeric).toEqual([])
+  })
 })

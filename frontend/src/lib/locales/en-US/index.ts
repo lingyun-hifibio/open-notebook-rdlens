@@ -1358,6 +1358,7 @@ export const enUS = {
       selectionPositionUnavailable: 'The selected position no longer matches the source. Select the text again.',
       selectionVersionUnavailable: 'The selected source version is no longer available. Select the text again.',
       selectionSourceUnavailable: 'The selected source is not available in this project. Select the text again.',
+      conflict: "The request conflicts with the current state. Refresh and try again.",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",

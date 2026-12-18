@@ -53,7 +53,7 @@ export const RESEARCH_ERROR_USER_COPY: Record<string, string> = {
   outcome_unknown: 'research.errors.outcomeUnknown',
   generation_in_progress: 'research.errors.generationInProgress',
   revision_changed: 'research.errors.revisionChanged',
-  conflict: 'research.notes.writing.errors.conflict',
+  conflict: 'research.errors.conflict',
   // ── G5-B/C：权限/冻结/consent 漂移 ──
   source_unavailable: 'research.errors.selectionSourceUnavailable',
   note_access_restricted: 'research.errors.noteAccessRestricted',

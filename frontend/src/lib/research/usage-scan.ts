@@ -46,12 +46,15 @@ function isUsageField(key: string, insideUsageContainer: boolean): boolean {
 export interface UsageScan {
   readonly values: Array<{ path: string; value: number }>
   readonly positive: Array<{ path: string; value: number }>
+  /** 非数值 usage 字段（如字符串化数字）——调用方 shape 断言应拒绝。 */
+  readonly nonNumeric: Array<{ path: string; value: unknown }>
 }
 
 /** 递归扫描 JSON 中真正的 token 用量数字，用于「不得泄露真实 usage」断言。 */
 export function scanUsageNumbers(value: unknown, path = '$'): UsageScan {
   const values: Array<{ path: string; value: number }> = []
   const positive: Array<{ path: string; value: number }> = []
+  const nonNumeric: Array<{ path: string; value: unknown }> = []
   const walk = (node: unknown, nodePath: string, insideUsage: boolean): void => {
     if (Array.isArray(node)) {
       node.forEach((item, index) =>
@@ -72,11 +75,19 @@ export function scanUsageNumbers(value: unknown, path = '$'): UsageScan {
         }
         continue
       }
+      if (
+        inner !== null &&
+        typeof inner !== 'object' &&
+        isUsageField(key, insideUsage)
+      ) {
+        nonNumeric.push({ path: innerPath, value: inner })
+        continue
+      }
       if (inner !== null && typeof inner === 'object') {
         walk(inner, innerPath, childInsideUsage)
       }
     }
   }
   walk(value, path, false)
-  return { values, positive }
+  return { values, positive, nonNumeric }
 }

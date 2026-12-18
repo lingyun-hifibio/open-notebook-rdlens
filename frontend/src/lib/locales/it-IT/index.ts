@@ -1358,6 +1358,7 @@ export const itIT = {
       selectionPositionUnavailable: 'La posizione selezionata non corrisponde più alla fonte. Seleziona di nuovo il testo.',
       selectionVersionUnavailable: 'La versione della fonte selezionata non è più disponibile. Seleziona di nuovo il testo.',
       selectionSourceUnavailable: 'La fonte selezionata non è disponibile in questo progetto. Seleziona di nuovo il testo.',
+      conflict: "La richiesta è in conflitto con lo stato attuale. Aggiorna e riprova.",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",

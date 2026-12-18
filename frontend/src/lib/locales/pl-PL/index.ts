@@ -1358,6 +1358,7 @@ export const plPL = {
       selectionPositionUnavailable: 'Zaznaczona pozycja nie odpowiada już źródłu. Zaznacz tekst ponownie.',
       selectionVersionUnavailable: 'Wybrana wersja źródła nie jest już dostępna. Zaznacz tekst ponownie.',
       selectionSourceUnavailable: 'Wybrane źródło nie jest dostępne w tym projekcie. Zaznacz tekst ponownie.',
+      conflict: "Żądanie koliduje z bieżącym stanem. Odśwież i spróbuj ponownie.",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",

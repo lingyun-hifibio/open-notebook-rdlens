@@ -1358,6 +1358,7 @@ export const jaJP = {
       selectionPositionUnavailable: '選択位置がソースと一致しなくなりました。選び直してください。',
       selectionVersionUnavailable: '選択したソースバージョンは利用できません。選び直してください。',
       selectionSourceUnavailable: '選択したソースはこのプロジェクトで利用できません。選び直してください。',
+      conflict: "リクエストが現在の状態と競合しています。更新して再試行してください。",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",

@@ -36,7 +36,7 @@ PostgreSQL/auth 的端到端用例与 harness：覆盖 #1493 设计 §3.5/§5 �
 | B2   | 运行中取消（legacy `/research?legacy=1` 的真实 coverage 后台任务；第二上下文撤权共用同一审计/usage 断言，本 spec 走 UI 取消路径） | 进入 legacy Chat 的 coverage 作用域 `all_selected` 发送 `POST /chat`（202 响应给出 `job_id`/`session_id`），Activity 历史卡片回源 `coverage-job-details` 后通过 `cancel-<job_id>` 发出 `POST .../jobs/{job_id}/cancel` → UI/任务 API `cancelled`；job/会话 detail usage 若出现只能是合法非负整数，未知/缺失不等于 0；审计保留取消前事件，显式 `event_types=job.cancelled` 仅 1 条终态 cancelled 事件（`cancelling` 非终态），无 `job.failed`；刷新后仍显示 cancelled；DOM 无 `0 in / 0 out` |
 | B3   | 已发送失败（legacy coverage 后台任务；`RD_E2E_G5D_B3_OUTCOME`：`deterministic_failed` 默认 / `sent_unknown`） | 两种 outcome 均要求 job 终态 `failed` 且 `coverage.generation.state` 分别匹配 `deterministic_failed` / `outcome_unknown`，`coverage.generation.failure_code` 为稳定码（sent_unknown 含 `outcome_unknown` 语义）；`deterministic_failed` 不显示 `coverage-outcome-unknown` 确认，审计含 `external_failed/status=failed`（detail `failure_code` 稳定码）与绑定 job 的 `job.failed`，无 `external_outcome_unknown`、无 `external_completed`。`sent_unknown` UI 显示 `coverage-outcome-unknown` 确认，`coverage-retry-trigger` 打开计费风险确认对话框（`coverage-retry-description`，只需关闭确认，不实际点击重试），审计含 `external_outcome_unknown/status=outcome_unknown`（detail `failure_code` 含 unknown）且无 `external_failed/failed`。两者：`POST /chat` 仅 1 次且带 `Idempotency-Key`，静默窗口无自动重试/新 job、无隐式 `POST .../jobs/{job_id}/retry`，usage 未知（无正数、缺失/null 不渲染为 0） |
 | B4   | 受限会话 detail / SSE / lookup                                                      | 受限标题/提示可见；detail 与 lookup 白名单校验（无 `context_assembly`、无正数 usage、`citations`/`thinking`/`context_report`/`verification` 仅允许受限投影形态、保留 `model_calls`/受限行，usage 仅允许受限零哨兵字段；受限 assistant 行允许 non-bound `content=null`/空串，或 bound 固定占位 `内容因资料权限变化不可用` 且 `available=false`）；受限 SSE 仅 answer/usage/done，usage 帧 `0/0`、answer delta 空；`Last-Event-ID` replay 游标单调（非终态帧 `event_id > cursor`，done 允许 `event_id <= cursor`；cursor >= max 时只允许 done）；保存初次与每次 replay SSE、detail、lookup JSON；刷新后 DOM 仍显示受限/未知、无 `0 in / 0 out`                                                                                                                                                                                                                                                |
-| B5   | 撤权 / 冻结版本 / consent 变化后 resume                                             | 真实写作用 note 进入 `WritingComposeDialog`，必须先具备可见可点击的 `writing-resume-job`（若尚未显示，先在同一个 compose 会话里用 `writing-query` + `writing-send` 建立 failed/cancelled 的分段写作 job，等待 job 终态后再显示 resume 按钮；若基线 job 成功完成或未出现 resume 按钮则显式失败，不回落到普通 `writing-send`）。lifecycle mutate 后点击 resume：`POST .../writing` 必须带 `X-Research-Writing-Resume: <job_id>` 且 `X-Research-Writing-Context: v1`。**同步拒绝分支**（Note/Source/consent 漂移；含 `note_revision_conflict`、`note_snapshot_unavailable`、`note_dependency_unavailable`、`revision_changed`、`writing_segment_not_sent`、`conflict` 与 source/consent 稳定码）要求 HTTP ≥400、body `code` 与 UI `data-error-code` 一致、无新 job；`invalidate_consent` 可被 UI 同意闸门零发送阻断。**异步分支**（仅 `RD_E2E_G5D_B5_MODE=freeze_version` + `RD_E2E_G5D_B5_FREEZE_KIND=model_execution_revision`，按 G5-C 契约）要求 resume 返回 HTTP 202、创建 1 个与基线不同的新 job，worker 发送前失败为 `writing_segment_not_sent`（或 `revision_changed`），外部审计仅 `external_failed/status=denied` 且绑定新 job、`detail.failure_code` 为 `revision_changed`/`writing_segment_not_sent`，显式 `event_types=job.failed` 唯一绑定新 job 且 `status=failed`/`detail.failure_code` 为发送前稳定码；无自动重试。两分支均要求基线 job 的晚到审计事件按 `baselineJobId`/resume 头排除后，无其他外发/成功审计、无正数 usage、DOM 无 `0 in / 0 out` |
+| B5   | 撤权 / 冻结版本 / consent 变化后 resume                                             | 真实写作用 note 进入 `WritingComposeDialog`，必须先具备可见可点击的 `writing-resume-job`（若尚未显示，先在同一个 compose 会话里用 `writing-query` + `writing-send` 建立 failed/cancelled 的分段写作 job，等待 job 终态后再显示 resume 按钮；若基线 job 成功完成或未出现 resume 按钮则显式失败，不回落到普通 `writing-send`）。lifecycle mutate 后点击 resume：`POST .../writing` 必须带 `X-Research-Writing-Resume: <job_id>` 且 `X-Research-Writing-Context: v1`。**同步拒绝分支**按模式/冻结对象分别匹配 allowlist：`revoke_source`→source 稳定码；`invalidate_consent`→consent 稳定码；`freeze_version`+`source_version`→version 稳定码；`freeze_version`+`note_version`→仅 HTTP 409 `note_revision_conflict`；`model_execution_revision` 同步 4xx 不允许（走异步 202 分支）。要求 HTTP 4xx、body `code` 与 UI `data-error-code` 一致、无新 job；`invalidate_consent` 可被 UI 同意闸门零发送阻断。G5-C fix7 下 `note_snapshot_unavailable`/`note_dependency_unavailable` 为 503 可重试环境/依赖故障（不收敛既有 Generation/Job）；遇到 5xx 或可重试码 spec 显式失败，不计为漂移稳定拒绝。**异步分支**（仅 `RD_E2E_G5D_B5_MODE=freeze_version` + `RD_E2E_G5D_B5_FREEZE_KIND=model_execution_revision`，按 G5-C 契约）要求 resume 返回 HTTP 202、创建 1 个与基线不同的新 job，worker 发送前失败为 `writing_segment_not_sent`（或 `revision_changed`），外部审计仅 `external_failed/status=denied` 且绑定新 job、`detail.failure_code` 为 `revision_changed`/`writing_segment_not_sent`，显式 `event_types=job.failed` 唯一绑定新 job 且 `status=failed`/`detail.failure_code` 为发送前稳定码；无自动重试。两分支均要求基线 job 的晚到审计事件按事件身份 + 绑定基线 job + `created_at` 早于变更请求时刻窄化排除（不按 job id 整体剔除），并显式断言晚到事件无正数 usage；时间缺失/不可解析或晚于变更时刻的事件留在新增集合严格校验；无其他外发/成功审计、无正数 usage、DOM 无 `0 in / 0 out` |
 
 每个用例结束（通过或异常）由 harness 保存 `DOM 截图 + 截图时刻 DOM 文本/usage 扫描 + HTTP JSON +
 audit JSON + console log + summary.json`；DOM 采样时机为：B1/B3 仅结束后，B2/B4 为刷新前/后（B4 另含初始），B5 为漂移前与 resume 后，异常路径额外保存失败截图/DOM。用例之间串行（`workers=1`、
@@ -72,7 +72,8 @@ HTTP/console 证据。
 
 1. G5-A 权限/受限投影契约、G5-B 审计/取消契约、G5-C 权限/取消/resume 后端已合并并可
    在本地真实环境启动（当前 G5-B 已随 PR #1712 合入 main `5408387d7`（head `99fee02e4`）；
-   G5-C PR #1715 仍未合入、当前 head `fd4f61e76`，真实运行前需合入或基于该 head 重对齐；
+   G5-C PR #1715 仍未合入、当前 head `b8537fc3`（fix7：写作 503 恢复不收敛既有 Generation/Job，
+   `writing_rejection_is_permanent` 仅永久 4xx 收敛），真实运行前需合入或基于该 head 重对齐；
    若后端尚未提供 `job.cancelled` / `job.failed` /
    `external_outcome_unknown` 审计、受限投影或确定性 resume 拒绝，相应 case 会按契约
    失败，**不要**为让用例变绿而 mock 后端或放宽断言）；
@@ -111,7 +112,7 @@ lifecycle 控制面与 fixtures 属于运行环境准备，不在本分支内实
 | B1/B5 冻结对象         | `RD_E2E_G5D_B{1,5}_FREEZE_KIND`：`source_version`（B1 默认）/`note_version`（B5 默认）/`model_execution_revision`；`RD_E2E_G5D_B1_FREEZE_REVISION` / `RD_E2E_G5D_B5_FREEZE_REVISION` 可选 revision；B5 `RD_E2E_G5D_B5_SOURCE_ID` 缺省回落 `RD_E2E_G5D_SOURCE_ID`；B1 note 用 `RD_E2E_G5D_B1_NOTE_ID`（B5 note 用 `RD_E2E_G5D_B5_NOTE_ID`） |
 | 受限会话               | `RD_E2E_G5D_RESTRICTED_SESSION_ID`（及其列表标题 `RD_E2E_G5D_RESTRICTED_SESSION_TITLE`，用于在历史面板定位；未提供时按 `/受限                                                               | Restricted/` 文本匹配）；可为 non-bound 受限会话（assistant 行 `content=null`/空串），或 bound 受限会话（固定占位 `内容因资料权限变化不可用` 且 `available=false`），spec 两种形状均按相应投影断言 |
 | 受限 lookup            | `RD_E2E_G5D_RESTRICTED_DRAFT_TOKEN`：一个受限无可见 submission 的 draft token                                                                                                               |
-| 受限 SSE fixture       | `RD_E2E_G5D_RESTRICTED_SSE_FIXTURE`（JSON 文件）：`{path?, headers?, body?, last_event_id?}`，用于在已认证会话上复放受限 SSE / Last-Event-ID；`path` 默认为 `/chat`，也可指向受限会话流路径 |
+| 受限 SSE fixture       | `RD_E2E_G5D_RESTRICTED_SSE_FIXTURE`（JSON 文件）：`{body, path?, headers?, idempotency_key?, last_event_id?}`，`body` 必填且必须为 JSON 对象，用于在已认证会话上复放受限 SSE / Last-Event-ID；`path` 默认为 `/chat`，也可指向受限会话流路径 |
 | B5 note                | `RD_E2E_G5D_B5_NOTE_ID`：可进入 write-full 的已授权 note；若当前用户被撤权则由 UI 受控阻断路径覆盖；`B5_FREEZE_KIND=model_execution_revision` 时 resume 走 202 新 job 异步发送前失败分支（见 B5 行）                                                                                          |
 | lifecycle              | `RD_E2E_G5D_LIFECYCLE_URL` / `_TOKEN`：测试侧控制 `revoke_source` / `freeze_version` / `invalidate_consent` 与 `snapshot` / `restore` 的真实后端动作                                        |
 
@@ -126,7 +127,7 @@ lifecycle 控制面与 fixtures 属于运行环境准备，不在本分支内实
 | `RD_E2E_G5D_LIFECYCLE_URL` / `_TOKEN`         | 无                                        | 外部 lifecycle 控制面（必填）                             |
 | `RD_E2E_G5D_B1_MODE`                          | `revoke_source`                           | `revoke_source` / `freeze_version` / `invalidate_consent` |
 | `RD_E2E_G5D_B1_FREEZE_KIND` / `_B1_FREEZE_REVISION` / `_B1_NOTE_ID` | `source_version` / 无 / 无 | B1 `freeze_version` 的目标与 revision；`note_version` 需 noteId |
-| `RD_E2E_G5D_B4_CONTRACT_MODE`                 | `c05-v1`                                  | B4 受限 SSE 请求的 `X-Research-Contract` 值               |
+| `RD_E2E_G5D_B4_CONTRACT_MODE`                 | `c05-v1`                                  | B4 受限 SSE 请求的 `X-Research-Contract` 值；默认 `c05-v1` 要求后端开启 C-05/context-execution，未开启时需设为 `v1`，否则受限 SSE 可能返回 426 |
 | `RD_E2E_G5D_B{1,2,3,5}_MODEL_ID`              | 无                                        | 各用例模型 id                                             |
 | `RD_E2E_G5D_B2_SLOW_TIMEOUT_MS`               | `90000`                                   | 等待 B2 任务进入 running 的上限                           |
 | `RD_E2E_G5D_B3_OUTCOME`                       | `deterministic_failed`                    | `deterministic_failed` / `sent_unknown`                   |
@@ -142,7 +143,7 @@ lifecycle 控制面与 fixtures 属于运行环境准备，不在本分支内实
 
 ## 受限 SSE fixture 与 replay 契约
 
-fixture JSON 允许 `path?`、`body?`、`headers?`、`idempotency_key?`、`last_event_id?`。
+fixture JSON 要求 `body`（JSON 对象，必填）并允许 `path?`、`headers?`、`idempotency_key?`、`last_event_id?`。
 harness 会把它作为真实请求发送到后端（不拦截、不本地拼装响应），并解析返回的 SSE：
 
 - 初始请求：不带 `Last-Event-ID`（除非 fixture 指定 headers）；
@@ -206,16 +207,23 @@ token/draft_token/lookup_token/idempotency_key 等值均脱敏；安全头（如
   断言限定占位文本且 `available=false`，不会把占位当真实正文。B4 的 SSE 复放夹具需由
   RDLens 侧提供受限会话/请求上下文；若真实后端的受限流
   路径与 `fixture.path` 不一致，通过环境变量调整，不改 mock 路径。
+  B4 默认 `RD_E2E_G5D_B4_CONTRACT_MODE=c05-v1` 要求后端开启 C-05/context-execution；
+  若真实环境未开启，需显式设 `RD_E2E_G5D_B4_CONTRACT_MODE=v1`，否则受限 SSE 可能返回 426。
 - B5 的 resume 按钮只在同一 compose 会话内 job 处于 failed/cancelled 且持有
-  `resumeJobId` 时渲染（页面刷新不恢复该内存态）；因此 spec 若不预置 resume 态，会在
-  该对话框内先发起一次基线写作并等待失败/取消。基线 job 若成功或未进入 failed/cancelled，
-  B5 会显式失败而不是改用普通 `writing-send`；基线 job id 优先取 `POST .../writing`
-  响应体，否则通过 `/jobs` 前后集差解析，并读 job detail 校验终态与 usage（仅允许
-  合法非负整数或缺失/未知）。运行环境需用可控失败的 B5 模型/上游或同会话预置 fixture
-  满足此前提。`RD_E2E_G5D_B5_MODE=freeze_version` 时：`FREEZE_KIND=note_version` 期望
-  resume 同步 409 `note_revision_conflict`；`FREEZE_KIND=model_execution_revision` 期望
-  resume 202 新 job 后 worker 发送前失败（零外发、仅 external_failed denied + job.failed）。
-  基线审计快照做稳定性等待，并按基线 job id（含 preexisting 场景下 resume 头揭示的 id）
-  排除晚到基线审计事件；基线 job 的晚到事件不计入漂移后新增审计。
+  `resumeJobId` 时渲染（页面刷新不恢复该内存态）；按钮带 `data-resume-job-id` 暴露
+  `resumeJobId`。因此 spec 若不预置 resume 态，会在该对话框内先发起一次基线写作并等待
+  失败/取消。基线 job 若成功或未进入 failed/cancelled，B5 会显式失败而不是改用普通
+  `writing-send`；基线 job id 优先取 `POST .../writing` 响应体，否则通过 `/jobs` 前后集差
+  解析；自建基线路径与 preexisting 路径（从 `data-resume-job-id` 读取）都会读 job detail
+  校验 `failed`/`cancelled` 终态与 usage（合法非负整数或缺失/未知，非数值 usage 拒绝）。
+  运行环境需用可控失败的 B5 模型/上游或同会话预置 fixture 满足此前提。
+  `RD_E2E_G5D_B5_MODE=freeze_version` 时：`FREEZE_KIND=note_version` 期望 resume 同步 409
+  `note_revision_conflict`；`FREEZE_KIND=model_execution_revision` 期望 resume 202 新 job
+  后 worker 发送前失败（零外发、仅 external_failed denied + job.failed）。503
+  `note_snapshot_unavailable`/`note_dependency_unavailable` 或可重试环境故障会使 B5 显式
+  失败（不计为稳定拒绝，需恢复依赖重跑）。基线审计快照做稳定性等待，超时 fail-closed
+  抛错；晚到基线审计事件按「不在 before 快照 + 绑定基线 job + `created_at` 早于变更请求
+  时刻」窄化识别（不按 job id 整体剔除），并断言其无正 usage；变更后/不可解析时间事件
+  留在新增集合校验。
 - 本轮未跑 preflight/live/真实浏览器，因此报告中的 TC 结果均为静态/单测与类型检查，
   真实用例结果待门禁后填写。

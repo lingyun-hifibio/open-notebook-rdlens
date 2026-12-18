@@ -808,6 +808,7 @@ export function WritingComposeDialog({
                   variant="outline"
                   onClick={handleResumeSegmented}
                   data-testid="writing-resume-job"
+                  data-resume-job-id={submission.resumeJobId ?? undefined}
                 >
                   {t('research.notes.writing.candidate.resume')}
                 </Button>

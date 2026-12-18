@@ -1360,6 +1360,7 @@ export const deDE = {
       selectionPositionUnavailable: 'Die Auswahlposition stimmt nicht mehr mit der Quelle überein. Wählen Sie den Text erneut.',
       selectionVersionUnavailable: 'Die ausgewählte Quellversion ist nicht mehr verfügbar. Wählen Sie den Text erneut.',
       selectionSourceUnavailable: 'Die ausgewählte Quelle ist in diesem Projekt nicht verfügbar. Wählen Sie den Text erneut.',
+      conflict: "Die Anfrage steht im Konflikt mit dem aktuellen Stand. Aktualisieren und erneut versuchen.",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",

@@ -1359,6 +1359,7 @@ export const esES = {
       selectionPositionUnavailable: 'La posición seleccionada ya no coincide con la fuente. Vuelva a seleccionar el texto.',
       selectionVersionUnavailable: 'La versión de la fuente seleccionada ya no está disponible. Vuelva a seleccionar el texto.',
       selectionSourceUnavailable: 'La fuente seleccionada no está disponible en este proyecto. Vuelva a seleccionar el texto.',
+      conflict: "La solicitud entra en conflicto con el estado actual. Actualiza e inténtalo de nuevo.",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",

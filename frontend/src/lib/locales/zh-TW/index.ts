@@ -1358,6 +1358,7 @@ export const zhTW = {
       selectionPositionUnavailable: '選段位置與來源不再相符，請重新選擇。',
       selectionVersionUnavailable: '所選來源版本已無法使用，請重新選擇。',
       selectionSourceUnavailable: '所選來源在目前專案中無法使用，請重新選擇。',
+      conflict: "請求與目前狀態衝突，請重新整理後再試。",
       noteAccessRestricted: "目前權限無法存取此筆記。",
       noteRevisionConflict: "請求準備後筆記已被修改。請重新整理筆記後重試。",
       noteSnapshotUnavailable: "無法驗證筆記快照，請稍後重試。",

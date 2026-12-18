@@ -1358,6 +1358,7 @@ export const ptBR = {
       selectionPositionUnavailable: 'A posição selecionada não corresponde mais à fonte. Selecione o texto novamente.',
       selectionVersionUnavailable: 'A versão da fonte selecionada não está mais disponível. Selecione o texto novamente.',
       selectionSourceUnavailable: 'A fonte selecionada não está disponível neste projeto. Selecione o texto novamente.',
+      conflict: "A solicitação está em conflito com o estado atual. Atualize e tente novamente.",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",

@@ -1358,6 +1358,7 @@ export const trTR = {
       selectionPositionUnavailable: 'Seçilen konum artık kaynakla eşleşmiyor. Metni yeniden seçin.',
       selectionVersionUnavailable: 'Seçilen kaynak sürümü artık kullanılamıyor. Metni yeniden seçin.',
       selectionSourceUnavailable: 'Seçilen kaynak bu projede kullanılamıyor. Metni yeniden seçin.',
+      conflict: "İstek mevcut durumla çakışıyor. Yenileyip tekrar deneyin.",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",

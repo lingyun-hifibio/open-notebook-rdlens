@@ -1358,6 +1358,7 @@ export const ruRU = {
       selectionPositionUnavailable: 'Позиция выделения больше не соответствует источнику. Выберите текст заново.',
       selectionVersionUnavailable: 'Выбранная версия источника больше недоступна. Выберите текст заново.',
       selectionSourceUnavailable: 'Выбранный источник недоступен в этом проекте. Выберите текст заново.',
+      conflict: "Запрос конфликтует с текущим состоянием. Обновите и повторите попытку.",
       noteAccessRestricted: "This note is not accessible with your current permissions.",
       noteRevisionConflict:
         "This note changed after the request was prepared. Refresh the note and try again.",
