@@ -436,7 +436,8 @@ export function ResearchDraftComposer({
             value={value}
             rows={1}
             style={{ minHeight: `${minHeightPx}px` }}
-            className="w-full min-w-0 resize-none rounded-md border bg-background px-3 py-2 text-sm"
+            // #1718 F3：紧凑态用 block 消除 textarea 下方约 5px 的行盒/基线间隙。
+            className="block w-full min-w-0 resize-none rounded-md border bg-background px-3 py-2 text-sm"
             placeholder={t('research.chatPlaceholder')}
             aria-label={t('research.editor.composerLabel')}
             aria-describedby={

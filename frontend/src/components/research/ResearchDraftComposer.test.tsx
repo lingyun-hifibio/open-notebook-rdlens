@@ -675,4 +675,18 @@ describe('ResearchDraftComposer · #1718 F3 紧凑加性插槽', () => {
       screen.getByTestId('chat-input').parentElement?.contains(screen.getByTestId('chat-send')),
     ).toBe(false)
   })
+
+  it('compact：textarea 使用 block 盒模型消除行盒间隙，默认最小高度 36px，根间距保持 space-y-0.5；非 compact 默认路径不变', () => {
+    const first = render(<ResearchDraftComposer {...baseProps} compact />)
+    const compactInput = screen.getByTestId('chat-input')
+    expect(compactInput).toHaveClass('block')
+    expect(compactInput.style.minHeight).toBe('36px')
+    expect(screen.getByTestId('research-draft-composer')).toHaveClass('space-y-0.5')
+    first.unmount()
+
+    render(<ResearchDraftComposer {...baseProps} />)
+    const defaultInput = screen.getByTestId('chat-input')
+    expect(defaultInput).not.toHaveClass('block')
+    expect(defaultInput.style.minHeight).toBe('36px')
+  })
 })

@@ -586,7 +586,7 @@ export function TargetComposer({
       id="rdlens-target-composer"
       className={
         compact
-          ? 'shrink-0 space-y-1 rounded-[6px] border px-2 py-1'
+          ? 'shrink-0 space-y-1 rounded-[6px] border px-2 py-0.5'
           : 'shrink-0'
       }
       style={
@@ -671,7 +671,8 @@ export function TargetComposer({
         selectionChip={singleChip}
         localDraftMode={!sessionWired}
         submitShortcut="mod-enter"
-        minHeightPx={52}
+        // #1718 F3：紧凑态单行最小 36px（非 compact 保持旧 52px）；上限仍 170px。
+        minHeightPx={compact ? 36 : 52}
         maxHeightPx={170}
         describedById={compactDescribedBy}
         footerSlot={compact ? undefined : secondary}

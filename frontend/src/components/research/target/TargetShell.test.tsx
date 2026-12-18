@@ -1509,6 +1509,12 @@ describe('composer（UI-10，§5.5）', () => {
     ).split(' ')
     expect(describedBy).toContain('rdlens-target-composer-shortcut')
     expect(describedBy).toContain('rdlens-target-composer-empty-hint')
+    // #1718 F3 高度契约：真实 TargetConversation 路径也保持紧凑 textarea 36px/block
+    // 与 outer py-0.5，确保 1366×650 消息区 ≥470。
+    const chatInput = screen.getByTestId('chat-input')
+    expect(chatInput.style.minHeight).toBe('36px')
+    expect(chatInput).toHaveClass('block')
+    expect(screen.getByTestId('rdlens-target-composer')).toHaveClass('py-0.5')
   })
 
   it('#1017 capability true + all：target 壳按 C05 声明范围派发（不再被 legacy 空选阻断）', async () => {

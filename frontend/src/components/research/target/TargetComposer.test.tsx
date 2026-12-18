@@ -579,4 +579,50 @@ describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
     expect(defaultPurpose.className).toContain('max-lg:flex-none')
     expect(defaultPurpose.className).toContain('max-lg:basis-full')
   })
+
+  // #1718 F3 高度契约（PR-3 1366×650 message≥470）：紧凑态目标 108px（无模型 gate）/
+  // 90px（无 gate）；块级 textarea 消除 5px 行盒间隙，minHeight 52→36，outer py-1→py-0.5。
+  it('compact：textarea 为块级盒模型且最小高度 36px，outer 垂直内边距 py-0.5；非 compact 保持 52px', () => {
+    const first = renderComposer({ compact: true })
+    const compactInput = screen.getByTestId('chat-input')
+    expect(compactInput.style.minHeight).toBe('36px')
+    expect(compactInput).toHaveClass('block')
+    const compactRoot = screen.getByTestId('rdlens-target-composer')
+    expect(compactRoot).toHaveClass('py-0.5')
+    expect(compactRoot).not.toHaveClass('py-1')
+    first.unmount()
+
+    renderComposer()
+    const defaultInput = screen.getByTestId('chat-input')
+    expect(defaultInput.style.minHeight).toBe('52px')
+    expect(defaultInput).not.toHaveClass('block')
+  })
+
+  it('compact：R14 自动增高窗口上限保持 170px（minHeight 36px 不改变上限）', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'scrollHeight',
+    )
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => 320,
+    })
+    try {
+      renderComposer({ compact: true })
+      const textarea = screen.getByTestId('chat-input')
+      expect(textarea.style.minHeight).toBe('36px')
+      expect(textarea.style.height).toBe('170px')
+      expect(textarea.style.overflowY).toBe('auto')
+    } finally {
+      if (originalDescriptor === undefined) {
+        delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight
+      } else {
+        Object.defineProperty(
+          HTMLTextAreaElement.prototype,
+          'scrollHeight',
+          originalDescriptor,
+        )
+      }
+    }
+  })
 })
