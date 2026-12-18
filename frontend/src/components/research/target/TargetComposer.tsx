@@ -671,8 +671,9 @@ export function TargetComposer({
         selectionChip={singleChip}
         localDraftMode={!sessionWired}
         submitShortcut="mod-enter"
-        // #1718 F3：紧凑态单行最小 36px（非 compact 保持旧 52px）；上限仍 170px。
-        minHeightPx={compact ? 36 : 52}
+        // #1718 F3：目标壳（含 compact）输入最小高度按 UI 规格 §3.4 保持 52px；
+        // 紧凑减高由 ResearchDraftComposer 的 block + outer py-0.5 提供；上限仍 170px。
+        minHeightPx={52}
         maxHeightPx={170}
         describedById={compactDescribedBy}
         footerSlot={compact ? undefined : secondary}

@@ -580,12 +580,12 @@ describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
     expect(defaultPurpose.className).toContain('max-lg:basis-full')
   })
 
-  // #1718 F3 高度契约（PR-3 1366×650 message≥470）：紧凑态目标 108px（无模型 gate）/
-  // 90px（无 gate）；块级 textarea 消除 5px 行盒间隙，minHeight 52→36，outer py-1→py-0.5。
-  it('compact：textarea 为块级盒模型且最小高度 36px，outer 垂直内边距 py-0.5；非 compact 保持 52px', () => {
+  // #1718 F3 高度契约：目标壳沿用 UI 规格 §3.4 最小 52px；紧凑减高由 block（消除
+  // textarea 下方约 5px 行盒间隙）+ outer py-0.5 提供，实际高度以浏览器测量为准。
+  it('compact：textarea 为块级盒模型且最小高度 52px（UI 规格 §3.4），outer 垂直内边距 py-0.5；非 compact 保持 52px', () => {
     const first = renderComposer({ compact: true })
     const compactInput = screen.getByTestId('chat-input')
-    expect(compactInput.style.minHeight).toBe('36px')
+    expect(compactInput.style.minHeight).toBe('52px')
     expect(compactInput).toHaveClass('block')
     const compactRoot = screen.getByTestId('rdlens-target-composer')
     expect(compactRoot).toHaveClass('py-0.5')
@@ -598,7 +598,7 @@ describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
     expect(defaultInput).not.toHaveClass('block')
   })
 
-  it('compact：R14 自动增高窗口上限保持 170px（minHeight 36px 不改变上限）', () => {
+  it('compact：R14 自动增高窗口上限保持 170px（minHeight 52px 不改变上限）', () => {
     const originalDescriptor = Object.getOwnPropertyDescriptor(
       HTMLTextAreaElement.prototype,
       'scrollHeight',
@@ -610,7 +610,7 @@ describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
     try {
       renderComposer({ compact: true })
       const textarea = screen.getByTestId('chat-input')
-      expect(textarea.style.minHeight).toBe('36px')
+      expect(textarea.style.minHeight).toBe('52px')
       expect(textarea.style.height).toBe('170px')
       expect(textarea.style.overflowY).toBe('auto')
     } finally {
