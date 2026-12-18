@@ -72,8 +72,10 @@ HTTP/console 证据。
 
 1. G5-A 权限/受限投影契约、G5-B 审计/取消契约、G5-C 权限/取消/resume 后端已合并并可
    在本地真实环境启动（当前 G5-B 已随 PR #1712 合入 main `5408387d7`（head `99fee02e4`）；
-   G5-C PR #1715 仍未合入、当前 head `b8537fc3`（fix7：写作 503 恢复不收敛既有 Generation/Job，
-   `writing_rejection_is_permanent` 仅永久 4xx 收敛），真实运行前需合入或基于该 head 重对齐；
+   G5-C PR #1715 已合入 main（PR head `b8537fc3`、merge commit `fa2376bf`，
+   2026-12-18T01:57:35Z；含 fix7：写作 503 恢复不收敛既有 Generation/Job，
+   `writing_rejection_is_permanent` 仅永久 4xx 收敛），真实运行前需以包含该 merge commit 的
+   main 或最终重对齐 commit 启动；
    若后端尚未提供 `job.cancelled` / `job.failed` /
    `external_outcome_unknown` 审计、受限投影或确定性 resume 拒绝，相应 case 会按契约
    失败，**不要**为让用例变绿而 mock 后端或放宽断言）；
