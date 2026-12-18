@@ -465,7 +465,7 @@ export function ResearchDraftComposer({
           <Button
             type="button"
             size="sm"
-            className="ml-auto h-7 shrink-0 px-2 text-xs"
+            className="ml-auto h-7 shrink-0 px-2 text-xs max-lg:ml-0"
             disabled={!gate.allowed}
             onClick={() => {
               if (gate.allowed) onSend()

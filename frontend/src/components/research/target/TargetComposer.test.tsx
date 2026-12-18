@@ -556,4 +556,27 @@ describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
     expect(document.getElementById('rdlens-target-composer-shortcut')).toBeInTheDocument()
     expect(screen.getByTestId('rdlens-target-deep-research-reason')).toBeInTheDocument()
   })
+
+  it('compact：<1024 视口 purpose 独占一行、Send 左对齐；≥1024 保留 flex-1/ml-auto 基线', () => {
+    // <1024 时 TargetShell 的 main 为既有 min-w-[640px]（767 下右侧被裁切），
+    // purpose 若继续 flex-1 会把 Compare/Mind map 推到可视区之外（F3 回归）。
+    // 用 max-lg 变体让 purpose 在窄视口独占一行、Send 不再被 ml-auto 推到行尾；
+    // 无前缀类保持原样，确保 ≥1024 视觉与高度预算不变。
+    const first = renderComposer({ compact: true })
+    const purpose = screen.getByTestId('rdlens-target-purpose')
+    expect(purpose.className).toContain('flex-1')
+    expect(purpose.className).toContain('max-lg:flex-none')
+    expect(purpose.className).toContain('max-lg:basis-full')
+    const send = screen.getByTestId('chat-send')
+    expect(send.className).toContain('ml-auto')
+    expect(send.className).toContain('max-lg:ml-0')
+    first.unmount()
+
+    // 能力关闭时的缺省摘要分支同样需要窄视口独占行。
+    renderComposer({ compact: true, capability: false })
+    const defaultPurpose = screen.getByTestId('rdlens-target-purpose')
+    expect(defaultPurpose.className).toContain('flex-1')
+    expect(defaultPurpose.className).toContain('max-lg:flex-none')
+    expect(defaultPurpose.className).toContain('max-lg:basis-full')
+  })
 })

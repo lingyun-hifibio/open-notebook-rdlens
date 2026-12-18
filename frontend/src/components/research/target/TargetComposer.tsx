@@ -244,7 +244,7 @@ export function TargetComposer({
     <div
       className={
         compact
-          ? 'flex min-w-[12rem] flex-1 items-center'
+          ? 'flex min-w-[12rem] flex-1 items-center max-lg:flex-none max-lg:basis-full'
           : 'flex min-w-0 px-1 pb-1.5'
       }
       data-testid="rdlens-target-purpose"
@@ -267,7 +267,7 @@ export function TargetComposer({
       ref={purposeRootRef}
       className={
         compact
-          ? 'relative flex min-w-[12rem] flex-1 items-center self-stretch'
+          ? 'relative flex min-w-[12rem] flex-1 items-center self-stretch max-lg:flex-none max-lg:basis-full'
           : 'relative flex min-w-0 flex-col gap-1 px-1 pb-1.5'
       }
       data-testid="rdlens-target-purpose"
