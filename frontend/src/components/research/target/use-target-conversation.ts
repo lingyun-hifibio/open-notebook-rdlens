@@ -299,6 +299,9 @@ export function useTargetConversation(options: {
   const [followTailNotice, setFollowTailNotice] = useState<TargetFollowTailNotice | null>(null)
   const followTailNoticeRef = useRef<TargetFollowTailNotice | null>(null)
   const followTailSeqRef = useRef(0)
+  // 审查 F2：最近一次实际发布的跟尾通知所属发送意图序号；更早意图的迟到
+  // 成功不得覆盖更新/当前 pending 的通知。
+  const followTailPublishedSeqRef = useRef(0)
   const takeoverSeqRef = useRef(0)
   const positionFlushCallbacksRef = useRef(new Set<() => void>())
   /**
@@ -728,6 +731,12 @@ export function useTargetConversation(options: {
       const sendTakeoverSeq = takeoverSeqRef.current
       const sendController = chatConversation
       const sendEditorController = editorControllerRef.current
+      // 审查 F2：发送意图在发起时分配序号并捕获视图/身份快照；迟到成功只有在
+      // 仍是当前视图且未被用户接管、且未落后于已发布通知时才可发布通知。
+      const sendIntentSeq = (followTailSeqRef.current += 1)
+      const sendProjectId = projectId ?? null
+      const sendIdentityKey = identityKey
+      const sendSessionKey = sessionKey(activeRef)
       const snapshot = scopeApi.getSnapshot()
       const selection = selectionFromSnapshot(snapshot)
       const base = deriveScopeSnapshot(selection)
@@ -839,20 +848,34 @@ export function useTargetConversation(options: {
           // D7/§9：显式用途只作用于刚派发的这一请求；下一请求回到自动判断
           // （不扩 EditorStateWire，不做会话级记忆）。
           setWorkPurposeState(null)
-          followTailSeqRef.current += 1
-          const notice: TargetFollowTailNotice = {
-            seq: followTailSeqRef.current,
-            projectId: projectId ?? null,
-            identityKey,
-            sessionId: targetSessionId,
-            sessionKey: sessionKey(activeRef),
-            generation: sendViewGeneration,
-            controller: sendController,
-            editorController: sendEditorController,
-            takeoverSeq: sendTakeoverSeq,
+          const currentActive = activeRefRef.current
+          const stillCurrent =
+            sendIntentSeq > followTailPublishedSeqRef.current &&
+            sendProjectId === projectIdRef.current &&
+            sendIdentityKey === identityKeyRef.current &&
+            currentActive !== null &&
+            currentActive.sessionId === targetSessionId &&
+            sessionKey(currentActive) === sendSessionKey &&
+            sendViewGeneration === viewGenerationRef.current &&
+            sendController === chatControllerRef.current &&
+            sendEditorController === editorControllerRef.current &&
+            sendTakeoverSeq === takeoverSeqRef.current
+          if (stillCurrent) {
+            followTailPublishedSeqRef.current = sendIntentSeq
+            const notice: TargetFollowTailNotice = {
+              seq: sendIntentSeq,
+              projectId: sendProjectId,
+              identityKey: sendIdentityKey,
+              sessionId: targetSessionId,
+              sessionKey: sendSessionKey,
+              generation: sendViewGeneration,
+              controller: sendController,
+              editorController: sendEditorController,
+              takeoverSeq: sendTakeoverSeq,
+            }
+            followTailNoticeRef.current = notice
+            setFollowTailNotice(notice)
           }
-          followTailNoticeRef.current = notice
-          setFollowTailNotice(notice)
           return true
         },
         { scopeLabel },

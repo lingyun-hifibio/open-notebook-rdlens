@@ -405,6 +405,14 @@ function useTargetHarness() {
   }
 }
 
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
 beforeEach(() => {
   cleanup()
   window.localStorage.clear()
@@ -1094,5 +1102,165 @@ describe('useTargetConversation · #1718 R21/R22 视图代际/位置 flush/跟�
     })
     expect(editorFixture.controller.setChatAnchor).toHaveBeenCalledWith(currentAnchor)
     expect(editorFixture.controller.flush).toHaveBeenCalledWith('position')
+  })
+
+  it('F2 旧会话在途发送迟到成功不得覆盖新会话的待消费跟尾通知', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    const deferredA = deferred<{ status: 'ok'; value: { turnId: string } }>()
+    controllerFixture.send
+      .mockImplementationOnce(() => deferredA.promise)
+      .mockResolvedValueOnce({ status: 'ok', value: { turnId: 'turn_b' } })
+
+    let sendAPromise!: Promise<boolean>
+    await act(async () => {
+      sendAPromise = result.current.conversation.send('Question')
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      result.current.conversation.openSession(SESSION_REF_2)
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.activeRef?.sessionId).toBe('sess_2'),
+    )
+
+    let sentB = false
+    await act(async () => {
+      sentB = await result.current.conversation.send('Question')
+    })
+    expect(sentB).toBe(true)
+    const noticeB = result.current.conversation.followTailNotice
+    expect(noticeB).not.toBeNull()
+    expect(noticeB?.sessionId).toBe('sess_2')
+    expect(noticeB?.generation).toBe(result.current.conversation.viewGeneration)
+
+    let sentA = false
+    await act(async () => {
+      deferredA.resolve({ status: 'ok', value: { turnId: 'turn_a' } })
+      sentA = await sendAPromise
+    })
+    expect(sentA).toBe(true)
+    // A 的迟到结算不得发布/覆盖 B 的待消费通知；B 仍可被合法消费。
+    expect(result.current.conversation.followTailNotice).toEqual(noticeB)
+    let consumedB = false
+    act(() => {
+      consumedB = result.current.conversation.consumeFollowTailNotice!(noticeB ?? null)
+    })
+    expect(consumedB).toBe(true)
+    expect(result.current.conversation.followTailNotice).toBeNull()
+  })
+
+  it('F2 同会话快速连发：旧意图迟到成功不得覆盖后发意图的更新跟尾通知', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    const deferredA = deferred<{ status: 'ok'; value: { turnId: string } }>()
+    const deferredB = deferred<{ status: 'ok'; value: { turnId: string } }>()
+    controllerFixture.send
+      .mockImplementationOnce(() => deferredA.promise)
+      .mockImplementationOnce(() => deferredB.promise)
+
+    let sendAPromise!: Promise<boolean>
+    let sendBPromise!: Promise<boolean>
+    await act(async () => {
+      sendAPromise = result.current.conversation.send('Question')
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      sendBPromise = result.current.conversation.send('Question')
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(2))
+
+    // 后发意图 B 先成功：它的通知成为当前待消费通知。
+    let sentB = false
+    await act(async () => {
+      deferredB.resolve({ status: 'ok', value: { turnId: 'turn_b' } })
+      sentB = await sendBPromise
+    })
+    expect(sentB).toBe(true)
+    const noticeB = result.current.conversation.followTailNotice
+    expect(noticeB).not.toBeNull()
+    expect(noticeB?.sessionId).toBe('sess_1')
+
+    // 先发意图 A 后成功：不得覆盖 B 更新意图的通知。
+    let sentA = false
+    await act(async () => {
+      deferredA.resolve({ status: 'ok', value: { turnId: 'turn_a' } })
+      sentA = await sendAPromise
+    })
+    expect(sentA).toBe(true)
+    expect(result.current.conversation.followTailNotice).toEqual(noticeB)
+    let consumedB = false
+    act(() => {
+      consumedB = result.current.conversation.consumeFollowTailNotice!(noticeB ?? null)
+    })
+    expect(consumedB).toBe(true)
+    expect(result.current.conversation.followTailNotice).toBeNull()
+  })
+
+  it('F2/R22 用户接管后，在途发送迟到成功不得重新发布跟尾通知', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    const deferredA = deferred<{ status: 'ok'; value: { turnId: string } }>()
+    controllerFixture.send.mockImplementationOnce(() => deferredA.promise)
+
+    let sendAPromise!: Promise<boolean>
+    await act(async () => {
+      sendAPromise = result.current.conversation.send('Question')
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      result.current.conversation.reportUserScrollTakeover!()
+    })
+    let sentA = false
+    await act(async () => {
+      deferredA.resolve({ status: 'ok', value: { turnId: 'turn_a' } })
+      sentA = await sendAPromise
+    })
+    expect(sentA).toBe(true)
+    expect(result.current.conversation.followTailNotice).toBeNull()
+  })
+
+  it('F2/R22 A→B→A 旧 A 的迟到结算不得作用于新 A 代际', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    const deferredA = deferred<{ status: 'ok'; value: { turnId: string } }>()
+    controllerFixture.send.mockImplementationOnce(() => deferredA.promise)
+
+    let sendAPromise!: Promise<boolean>
+    await act(async () => {
+      sendAPromise = result.current.conversation.send('Question')
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      result.current.conversation.openSession(SESSION_REF_2)
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.activeRef?.sessionId).toBe('sess_2'),
+    )
+    act(() => {
+      result.current.conversation.openSession(SESSION_REF)
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.activeRef?.sessionId).toBe('sess_1'),
+    )
+
+    let sentA = false
+    await act(async () => {
+      deferredA.resolve({ status: 'ok', value: { turnId: 'turn_a' } })
+      sentA = await sendAPromise
+    })
+    expect(sentA).toBe(true)
+    expect(result.current.conversation.followTailNotice).toBeNull()
   })
 })
