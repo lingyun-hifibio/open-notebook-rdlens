@@ -983,6 +983,13 @@ export const itIT = {
         tasks: "Tasks",
         tasksActive: "Tasks, {{count}} unfinished",
         outcomes: "Outcomes",
+        back: "Back",
+        conversationHistory: "Conversation history",
+        newConversation: "New conversation",
+        language: "Language",
+        languageZh: "Chinese",
+        languageEn: "English",
+        logout: "Log out",
       },
       sources: {
         loading: "Loading sources…",

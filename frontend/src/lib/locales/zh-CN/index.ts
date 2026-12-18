@@ -983,6 +983,13 @@ export const zhCN = {
         tasks: "任务",
         tasksActive: "任务，{{count}} 个未完成",
         outcomes: "成果",
+        back: "返回",
+        conversationHistory: "对话历史",
+        newConversation: "新对话",
+        language: "语言",
+        languageZh: "中文",
+        languageEn: "英文",
+        logout: "退出登录",
       },
       sources: {
         loading: "正在加载资料…",
