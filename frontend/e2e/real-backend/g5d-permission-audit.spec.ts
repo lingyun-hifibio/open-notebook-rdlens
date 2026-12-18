@@ -2467,6 +2467,25 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
     const isModelRevisionAsync =
       env.b5Mode === "freeze_version" &&
       env.b5FreezeKind === "model_execution_revision";
+    // G5-D B5：source 撤权/冻结 source_version 必须由真实左栏范围控件把同一
+    // source 绑定进 composer base_scope（writing-client 不发送独立 source_scope
+    // 字段；全局写作 scope 由冻结 composer 的 base_scope.source_ids 决定）。
+    const b5NeedsSourceScope =
+      env.b5Mode === "revoke_source" ||
+      (env.b5Mode === "freeze_version" &&
+        env.b5FreezeKind === "source_version");
+    const b5ScopedSourceId = b5NeedsSourceScope
+      ? requireG5dValue(
+          env.b5SourceId ?? env.sourceId,
+          "RD_E2E_G5D_B5_SOURCE_ID（或 RD_E2E_G5D_SOURCE_ID）",
+          "B5 撤权/冻结版本源范围声明",
+        )
+      : null;
+    const b5SourceScopeSelected = b5ScopedSourceId !== null;
+    const b5SourceId = b5ScopedSourceId ?? env.b5SourceId ?? env.sourceId;
+    if (b5ScopedSourceId !== null) {
+      await selectSourceScope(frame, env, recorder, b5ScopedSourceId);
+    }
     await selectModelAndConsent(frame, page, env, recorder, modelId);
 
     // 打开真实 writing 入口并进入 compose 对话框。
@@ -2669,7 +2688,7 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
     const mutationRequestedAtMs = Date.now();
     recorder.mark("b5-mutate-requested", { mutationRequestedAtMs });
     await lifecycle.mutate(env.b5Mode, {
-      sourceId: env.b5SourceId ?? env.sourceId,
+      sourceId: b5SourceId,
       freezeKind: env.b5FreezeKind,
       freezeRevision: env.b5FreezeRevision,
       noteId: env.b5NoteId,
@@ -3029,6 +3048,8 @@ test("B5 撤权/冻结版本/consent 变化后 resume → 拒绝/零发送", asy
       mode: env.b5Mode,
       noteId,
       modelId,
+      b5SourceId,
+      b5SourceScopeSelected,
       baselinePreparation,
       baselineJobId,
       baselineJobStatus,

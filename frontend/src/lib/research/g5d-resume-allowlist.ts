@@ -16,12 +16,7 @@ export type G5dFreezeKind =
 
 export const G5_SOURCE_ACCESS_CODES = [
   "source_access_restricted",
-  "source_unavailable",
   "selection_source_restricted",
-  "scope_selected_source_unavailable",
-  "content_restricted",
-  "scope_denied",
-  "forbidden",
   "note_access_restricted",
   "writing_access_revoked",
 ] as const;
@@ -29,10 +24,8 @@ export const G5_SOURCE_ACCESS_CODES = [
 export const G5_VERSION_CODES = [
   "selection_version_unavailable",
   "scope_selected_version_unavailable",
-  "mind_map_version_unavailable",
-  "source_access_restricted",
-  "source_unavailable",
-  "content_restricted",
+  "session_context_changed",
+  "writing_context_changed",
 ] as const;
 
 export const G5_CONSENT_CODES = [
@@ -41,11 +34,6 @@ export const G5_CONSENT_CODES = [
   "consent_scope_changed",
   "consent_expired",
   "consent_scheme_upgrade_required",
-  "policy_denied",
-  "data_egress_disabled",
-  "egress_category_not_authorized",
-  "task_scope_not_authorized",
-  "model_disabled",
 ] as const;
 
 /** B5 异步（202 新 job 后发送前失败）允许的 worker 稳定失败码。 */

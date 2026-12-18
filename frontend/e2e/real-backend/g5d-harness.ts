@@ -941,12 +941,17 @@ export async function selectSourceScope(
   frame: FrameLocator,
   env: G5dEnv,
   recorder: G5dRecorder,
+  sourceIdOverride?: string,
 ): Promise<string> {
   const sourceId = requireG5dValue(
-    env.sourceId,
-    "RD_E2E_G5D_SOURCE_ID",
-    "B1/B2 范围声明所需真实 source",
+    sourceIdOverride ?? env.sourceId,
+    sourceIdOverride === undefined
+      ? "RD_E2E_G5D_SOURCE_ID"
+      : "RD_E2E_G5D_B5_SOURCE_ID / RD_E2E_G5D_SOURCE_ID",
+    "目标来源范围声明所需真实 source",
   );
+  const searchText =
+    sourceIdOverride === undefined ? (env.sourceSearch ?? sourceId) : sourceId;
   await closeRightPaneIfOpen(frame);
   const pane = frame.getByTestId("rdlens-target-sources-pane");
   await expect(pane).toBeVisible({ timeout: 20_000 });
@@ -963,7 +968,7 @@ export async function selectSourceScope(
   if (!(await checkbox.isVisible().catch(() => false))) {
     const search = pane.getByTestId("rdlens-target-sources-search");
     await expect(search).toBeVisible();
-    await search.fill(env.sourceSearch ?? sourceId);
+    await search.fill(searchText);
     await sleep(1_200);
     await checkbox
       .waitFor({ state: "visible", timeout: 20_000 })

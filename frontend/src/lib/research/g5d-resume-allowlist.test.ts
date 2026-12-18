@@ -51,12 +51,18 @@ describe("g5dWritingResumeSyncAllowlist (I-1 按模式/冻结对象拆分)", () 
     for (const code of [
       "selection_version_unavailable",
       "scope_selected_version_unavailable",
-      "source_access_restricted",
+      "session_context_changed",
+      "writing_context_changed",
     ]) {
       expect(allowed).toContain(code);
     }
     expect(allowed).not.toContain("note_revision_conflict");
     expect(allowed).not.toContain("consent_required");
+    expect(allowed).not.toContain("source_access_restricted");
+    expect(allowed).not.toContain("selection_source_restricted");
+    expect(allowed).not.toContain("selection_source_unavailable");
+    expect(allowed).not.toContain("content_restricted");
+    expect(allowed).not.toContain("source_unavailable");
   });
 
   it("revoke_source 只接受 source access 码；invalidate_consent 只接受 consent 码", () => {
@@ -65,18 +71,47 @@ describe("g5dWritingResumeSyncAllowlist (I-1 按模式/冻结对象拆分)", () 
       "note_version",
     );
     expect(sourceAllowed).toEqual(G5_SOURCE_ACCESS_CODES);
-    expect(sourceAllowed).toContain("writing_access_revoked");
+    for (const code of [
+      "source_access_restricted",
+      "selection_source_restricted",
+      "note_access_restricted",
+      "writing_access_revoked",
+    ]) {
+      expect(sourceAllowed).toContain(code);
+    }
     expect(sourceAllowed).not.toContain("consent_required");
     expect(sourceAllowed).not.toContain("note_revision_conflict");
+    expect(sourceAllowed).not.toContain("scope_denied");
+    expect(sourceAllowed).not.toContain("forbidden");
+    expect(sourceAllowed).not.toContain("source_unavailable");
+    expect(sourceAllowed).not.toContain("scope_selected_source_unavailable");
+    expect(sourceAllowed).not.toContain("content_restricted");
 
     const consentAllowed = g5dWritingResumeSyncAllowlist(
       "invalidate_consent",
       "note_version",
     );
     expect(consentAllowed).toEqual(G5_CONSENT_CODES);
-    expect(consentAllowed).toContain("consent_scheme_upgrade_required");
+    for (const code of [
+      "consent_required",
+      "consent_revoked",
+      "consent_scope_changed",
+      "consent_expired",
+      "consent_scheme_upgrade_required",
+    ]) {
+      expect(consentAllowed).toContain(code);
+    }
     expect(consentAllowed).not.toContain("source_access_restricted");
     expect(consentAllowed).not.toContain("note_revision_conflict");
+    for (const code of [
+      "policy_denied",
+      "data_egress_disabled",
+      "egress_category_not_authorized",
+      "task_scope_not_authorized",
+      "model_disabled",
+    ]) {
+      expect(consentAllowed).not.toContain(code);
+    }
   });
 
   it("model_execution_revision 同步 allowlist 为空（必须走异步 202 分支）", () => {
