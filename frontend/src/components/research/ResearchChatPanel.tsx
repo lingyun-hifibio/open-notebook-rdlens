@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, type FocusEvent } from 'react'
+import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -78,6 +78,7 @@ import type {
   ScopeEdit,
 } from '@/lib/research/types'
 import type { WireChatAnchor } from '@/lib/research/session-contract'
+import type { TargetFollowTailNotice } from './target/use-target-conversation'
 
 /**
  * Research Chat 面板（UI-03，REQ-ENG-04/REQ-API-02；COV-09 §12.3）。
@@ -492,6 +493,13 @@ export function ResearchChatPanel({
   onChatAnchorChange,
   onFlushPosition,
   surfaceActive = true,
+  contentSlot,
+  targetCompact = false,
+  viewGeneration,
+  followTailNotice = null,
+  onRegisterPositionFlush,
+  onConsumeFollowTailNotice,
+  onUserScrollTakeover,
   editorHandle,
   conversation,
   sessionRef,
@@ -651,6 +659,26 @@ export function ResearchChatPanel({
   onFlushPosition?: () => void
   /** 当前 Chat 面板是否可见（keep-alive 隐藏时不保存/不恢复锚点，§8.3/N9）。 */
   surfaceActive?: boolean
+  /**
+   * #1718 R14：渲染在消息滚动区首部的内容槽（目标壳把主题总览/无会话空态
+   * 放进消息流，取消其独立的滚动兄弟容器）。默认不渲染，旧调用不变。
+   */
+  contentSlot?: ReactNode
+  /** #1718 R14：目标壳紧凑密度（消息间距/内边距收紧）；默认 false 保持旧壳。 */
+  targetCompact?: boolean
+  /** #1718 R21/R22：目标壳视图活性代际（切换会话/视图/身份时变化）。 */
+  viewGeneration?: number
+  /**
+   * #1718 R21/R22：统一发送成功的一次性跟尾通知；面板可见时消费（校验身份/
+   * 会话/代际/controller 全匹配才滚底，过期通知丢弃）。隐藏时延迟到可见。
+   */
+  followTailNotice?: TargetFollowTailNotice | null
+  /** 向宿主注册当前位置 flush（切换会话前同步调用）；返回反注册。 */
+  onRegisterPositionFlush?: (flush: () => void) => () => void
+  /** 消费跟尾通知：宿主校验当前视图匹配返回 true（一次消费）。 */
+  onConsumeFollowTailNotice?: (notice: TargetFollowTailNotice | null) => boolean
+  /** 用户接管阅读位置（非恢复/程序化的滚动）→ 宿主观测并失效未消费意图。 */
+  onUserScrollTakeover?: () => void
   /** PR-5b（D1）：会话 editor 句柄（恢复已提交稿/当前草稿）。 */
   editorHandle?: UseResearchEditorResult
   /** PR-5b（D1）：当前会话 conversation controller（新协议发送/查回权威）。 */
@@ -752,6 +780,21 @@ export function ResearchChatPanel({
     editorSnapshotIdentity === currentSessionIdentity &&
     editorSnapshot.phase === 'ready' &&
     !editorSnapshot.loading
+  // #1718 R22：显式提供 sessionRef 时，只有身份与当前会话一致的快照才可读取
+  // 锚点/位置状态；上一会话迟到的快照（渲染顺序造成首帧仍可见）不得污染
+  // 当前会话的位置恢复与 position_unavailable 呈现。
+  const snapshotIdentityMatches =
+    sessionRef === undefined ||
+    (editorSnapshotIdentity !== null &&
+      editorSnapshotIdentity === currentSessionIdentity)
+  const currentEditorSnapshot = snapshotIdentityMatches
+    ? editorSnapshot ?? null
+    : null
+  const onConsumeFollowTailNoticeRef = useRef(onConsumeFollowTailNotice)
+  onConsumeFollowTailNoticeRef.current = onConsumeFollowTailNotice
+  const onUserScrollTakeoverRef = useRef(onUserScrollTakeover)
+  onUserScrollTakeoverRef.current = onUserScrollTakeover
+  const consumedFollowTailSeqRef = useRef<number | null>(null)
 
   // 面板外焦点变化：意图只对“面板内/会话导航入口”有效。用户若从入口移到
   // 其它控件再回来，意图已失效（P1：不因过期意图抢焦）。
@@ -865,6 +908,9 @@ export function ResearchChatPanel({
   const [positionUnavailableDismissed, setPositionUnavailableDismissed] = useState(false)
   // P1-2：发送成功后写 follow_tail；无稳定 message_id 时先置 pending。
   const followTailPendingRef = useRef(false)
+  // #1718 R21/R22：本轮程序化 scrollTop 写入的预期位置（prepend 补偿/跟尾）。
+  // 对应的 scroll 事件不得被误判为用户接管；位置不符时立即清除（仍按用户处理）。
+  const programmaticScrollTopRef = useRef<number | null>(null)
   // P1-1：Coverage 使用独立本地草稿（不读/写会话 editor 草稿，不触发会话保存）。
   const [coverageDraft, setCoverageDraft] = useState<{ text: string; version: number }>({
     text: '',
@@ -980,7 +1026,9 @@ export function ResearchChatPanel({
     if (container === null) return
     const delta = container.scrollHeight - pending.scrollHeight
     if (delta <= 0) return
-    container.scrollTop = pending.scrollTop + delta
+    const nextTop = pending.scrollTop + delta
+    programmaticScrollTopRef.current = nextTop
+    container.scrollTop = nextTop
   }, [turns])
   // PR-5b（Codex P2-#9）：冷启动恢复出的非空持久草稿也必须先查回一次当前
   // draft token（marker 写失败/被清除且 cards 为空时 F10 的兜底路径）。
@@ -1542,7 +1590,10 @@ export function ResearchChatPanel({
       return
     }
     const container = chatScrollRef.current
-    if (container !== null) container.scrollTop = container.scrollHeight
+    if (container !== null) {
+      programmaticScrollTopRef.current = container.scrollHeight
+      container.scrollTop = container.scrollHeight
+    }
     restoringRef.current = false
     restoreExpectedScrollTopRef.current = null
     restoreAttemptRef.current = null
@@ -1550,7 +1601,7 @@ export function ResearchChatPanel({
     setAnchorUnavailable(false)
     // P1-3（02 §4 / types.ts:532）：服务端 position_unavailable 会关闭位置保存，
     // controller 拒绝新锚点——不伪装已恢复、不隐藏提示，只保留 UI 滚底。
-    if (editorSnapshot?.positionUnavailable === true) return
+    if (currentEditorSnapshot?.positionUnavailable === true) return
     const messageId = latestStableMessageId()
     if (messageId === null) {
       // 新消息尚未落稳定 ID：先置内存 pending，等 ID 回填后再落盘（不写临时 id）。
@@ -1564,6 +1615,18 @@ export function ResearchChatPanel({
   // 已回填的稳定 ID 判成 pending，此后 signature 不再变化而永不落盘）。
   const settleFollowTailRef = useRef<() => void>(() => {})
   settleFollowTailRef.current = settleFollowTail
+
+  // #1718 R21/R22：统一发送成功的一次性跟尾通知——仅面板可见时消费；只有
+  // 宿主校验身份/项目/会话/代际/controller 仍匹配（返回 true）才滚底。
+  useEffect(() => {
+    if (!surfaceActive) return
+    if (followTailNotice === null || followTailNotice === undefined) return
+    const consume = onConsumeFollowTailNoticeRef.current
+    if (consume === undefined) return
+    if (consumedFollowTailSeqRef.current === followTailNotice.seq) return
+    consumedFollowTailSeqRef.current = followTailNotice.seq
+    if (consume(followTailNotice)) settleFollowTailRef.current()
+  }, [followTailNotice, surfaceActive, viewGeneration])
 
   // P1-1：Coverage 提交独立于会话 editor——只校验工作区范围与本地草稿上限。
   const submitCoverage = (dispatchText: string): void => {
@@ -1636,8 +1699,13 @@ export function ResearchChatPanel({
     if (sessionWired && onSendSession !== undefined) {
       void onSendSession(rawText, selectionWithScope).then((sent) => {
         // P1-2（§5.7.1）：派发成功后阅读位置固定到最新（follow_tail=true）。
+        // #1718 R21/R22：宿主提供跟尾通知消费时，不得按发送 Promise 直接结算
+        // 滚动（迟到的旧发送成功会抢新会话）；改由宿主校验代际/身份/controller
+        // 后经 followTailNotice 一次消费再滚底。旧调用（无该 prop）保持原行为。
         if (sent) {
-          settleFollowTailRef.current()
+          if (onConsumeFollowTailNoticeRef.current === undefined) {
+            settleFollowTailRef.current()
+          }
           // Issue #1013 §2.11：已受理才清除选段 chip（失败保留可重试）。
           onSelectionConsumed?.()
         }
@@ -1651,7 +1719,10 @@ export function ResearchChatPanel({
         onQueryChange?.('')
       }
       // P1-2（§5.7.1）：派发成功后阅读位置固定到最新（follow_tail=true）。
-      if (sent && wired) settleFollowTailRef.current()
+      // #1718 R21/R22：宿主提供跟尾通知消费时，同样不得直接结算（见上）。
+      if (sent && wired && onConsumeFollowTailNoticeRef.current === undefined) {
+        settleFollowTailRef.current()
+      }
     })
   }
 
@@ -1705,8 +1776,22 @@ export function ResearchChatPanel({
       restoringRef.current = false
       restoreExpectedScrollTopRef.current = null
     }
-    // 非程序化滚动＝用户接管阅读位置；此后的 ID 回填不得再触发恢复。
-    userScrolledRef.current = true
+    // #1718 R21/R22：本轮程序化 scrollTop 写入（跟尾/prepend 补偿）触发的
+    // scroll 事件不是用户接管；位置不符（或已过期）一律按用户滚动处理。
+    const scrollContainer = chatScrollRef.current
+    const expectedProgrammaticTop = programmaticScrollTopRef.current
+    const isProgrammaticScroll =
+      scrollContainer !== null &&
+      expectedProgrammaticTop !== null &&
+      Math.abs(scrollContainer.scrollTop - expectedProgrammaticTop) <= 1
+    programmaticScrollTopRef.current = null
+    if (!isProgrammaticScroll) {
+      // 非程序化滚动＝用户接管阅读位置；此后的 ID 回填不得再触发恢复。
+      // #1718 R21/R22：用户接管同时丢弃未消费的跟尾意图与延迟结算的 pending。
+      followTailPendingRef.current = false
+      onUserScrollTakeoverRef.current?.()
+      userScrolledRef.current = true
+    }
     if (measureFrameRef.current !== null) window.clearTimeout(measureFrameRef.current)
     measureFrameRef.current = window.setTimeout(() => {
       measureFrameRef.current = null
@@ -1768,6 +1853,14 @@ export function ResearchChatPanel({
       flushPositionRef.current()
     }
   }, [])
+  // #1718 R21/R22：向宿主注册位置 flush；会话切换前由宿主同步调用，完成
+  // 当前面板的测量/缓存结算与 controller.flush('position')。
+  useEffect(() => {
+    if (onRegisterPositionFlush === undefined) return
+    return onRegisterPositionFlush(() => {
+      flushPositionRef.current()
+    })
+  }, [onRegisterPositionFlush])
 
   const surfaceActivePrevRef = useRef(surfaceActive)
   useEffect(() => {
@@ -1781,7 +1874,7 @@ export function ResearchChatPanel({
   }, [surfaceActive])
 
   // PR-4：恢复消息锚点（§5.7.1）——只设 scrollTop，不动焦点、不写回锚点。
-  const savedChatAnchor = wired ? editorSnapshot?.chatAnchor ?? null : null
+  const savedChatAnchor = wired ? currentEditorSnapshot?.chatAnchor ?? null : null
   // live 轮解析出稳定 message_id 后要重新尝试恢复（turns.length 不变但 ID 集变了）。
   const stableMessageIdSignature = turns
     .map(turn => turn.serverMessageId ?? '')
@@ -1790,7 +1883,7 @@ export function ResearchChatPanel({
   // 关闭位置保存——不尝试恢复，也不再伪装“已恢复”；能力恢复后重置隐藏标记。
   useEffect(() => {
     if (!wired) return
-    if (editorSnapshot?.positionUnavailable === true) {
+    if (currentEditorSnapshot?.positionUnavailable === true) {
       restoringRef.current = false
       restoreExpectedScrollTopRef.current = null
       restoreAttemptRef.current = null
@@ -1798,10 +1891,10 @@ export function ResearchChatPanel({
       return
     }
     setPositionUnavailableDismissed(false)
-  }, [wired, editorSnapshot?.positionUnavailable])
+  }, [wired, currentEditorSnapshot?.positionUnavailable])
 
   useEffect(() => {
-    if (!wired || !surfaceActive || savedChatAnchor === null || editorSnapshot?.positionUnavailable === true) {
+    if (!wired || !surfaceActive || savedChatAnchor === null || currentEditorSnapshot?.positionUnavailable === true) {
       restoringRef.current = false
       if (!surfaceActive) return
       restoreAttemptRef.current = null
@@ -1879,6 +1972,7 @@ export function ResearchChatPanel({
     savedChatAnchor?.offsetPx,
     savedChatAnchor?.followTail,
     stableMessageIdSignature,
+    viewGeneration,
   ])
 
   // F4：范围条稳定禁用原因（只读/受阻/冲突/不可读）——不能用 null 静默禁用。
@@ -1927,7 +2021,7 @@ export function ResearchChatPanel({
   useEffect(() => {
     if (!wired || !followTailPendingRef.current) return
     settleFollowTailRef.current()
-  }, [wired, surfaceActive, stableMessageIdSignature, editorSnapshot?.positionUnavailable])
+  }, [wired, surfaceActive, stableMessageIdSignature, currentEditorSnapshot?.positionUnavailable])
 
   // #1234（R-14）：提交状态卡唯一节点——按 `submissionStatusPlacement` 决定
   // 渲染在消息区上方（pinned，旧壳默认）或消息滚动内容内（scrolled，目标壳）。
@@ -1963,6 +2057,7 @@ export function ResearchChatPanel({
     <div
       ref={panelRootRef}
       className="flex h-full min-h-0 flex-col"
+      data-target-compact={targetCompact ? 'true' : undefined}
       onFocusCapture={handlePanelFocusCapture}
       onBlurCapture={handlePanelBlurCapture}
     >
@@ -2047,14 +2142,19 @@ export function ResearchChatPanel({
       )}
       <div
         ref={chatScrollRef}
-        className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4"
+        className={
+          targetCompact
+            ? 'min-h-0 flex-1 space-y-3 overflow-y-auto p-3 pb-4'
+            : 'min-h-0 flex-1 space-y-4 overflow-y-auto p-4'
+        }
         onScroll={scheduleChatAnchor}
         data-testid="chat-messages"
       >
+        {contentSlot}
         {wired &&
           (anchorUnavailable ||
             (positionUnavailableDismissed !== true &&
-              editorSnapshot?.positionUnavailable === true)) && (
+              currentEditorSnapshot?.positionUnavailable === true)) && (
           <p
             className="text-xs font-medium text-amber-600"
             role="status"

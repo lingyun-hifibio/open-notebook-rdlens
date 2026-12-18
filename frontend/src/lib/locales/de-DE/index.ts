@@ -1028,14 +1028,9 @@ export const deDE = {
       },
       conversation: {
         loading: "Loading conversation…",
-        kicker: "Research conversation",
-        description: "Answers use the sources in scope; the model and scope are set by the top bar and the sources panel.",
-        titleFallback: "Conversation",
         noActiveSession: "No conversation is open. Create or select one to ask questions.",
-        history: "History",
         newConversation: "New conversation",
         backToConversation: "Back to conversation",
-        sessionUnavailable: "Conversation history is unavailable in this environment (session runtime not connected).",
         newUnavailable: "Creating conversations is unavailable in this environment.",
       },
       secondary: {
@@ -1049,7 +1044,7 @@ export const deDE = {
         search: "Evidence search",
         compare: "Compare sources",
         deepResearch: "Deep research",
-        deepResearchUnavailable: "Deep research execution is not available in W1 (P6). No task is created.",
+        deepResearchUnavailable: "Deep research is not yet implemented. No task is created.",
       },
       composer: {
         shortcutHint: "Ctrl/Cmd+Enter to send · Enter adds a new line",

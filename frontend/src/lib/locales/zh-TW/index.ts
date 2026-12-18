@@ -1026,14 +1026,9 @@ export const zhTW = {
       },
       conversation: {
         loading: "Loading conversation…",
-        kicker: "Research conversation",
-        description: "Answers use the sources in scope; the model and scope are set by the top bar and the sources panel.",
-        titleFallback: "Conversation",
         noActiveSession: "No conversation is open. Create or select one to ask questions.",
-        history: "History",
         newConversation: "New conversation",
         backToConversation: "Back to conversation",
-        sessionUnavailable: "Conversation history is unavailable in this environment (session runtime not connected).",
         newUnavailable: "Creating conversations is unavailable in this environment.",
       },
       secondary: {
@@ -1047,7 +1042,7 @@ export const zhTW = {
         search: "Evidence search",
         compare: "Compare sources",
         deepResearch: "Deep research",
-        deepResearchUnavailable: "Deep research execution is not available in W1 (P6). No task is created.",
+        deepResearchUnavailable: "深入研究尚未完成開發，不會建立任務。",
       },
       composer: {
         shortcutHint: "Ctrl/Cmd+Enter to send · Enter adds a new line",

@@ -12,6 +12,7 @@ vi.mock('@/lib/hooks/use-translation', () => ({
 
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
 import { ResearchScopeProvider, useResearchScope } from '@/lib/research/scope'
+import { createEditorState } from '@/lib/research/editor-machine'
 import { TargetComposer } from './TargetComposer'
 import type { UseResearchEditorResult } from '@/lib/hooks/use-research-editor'
 import type { EditorSnapshot, ResearchWorkPurpose } from '@/lib/research/types'
@@ -51,6 +52,7 @@ function Harness({
   sessionWired = false,
   editorSnapshot = null,
   selectionChip = null,
+  compact = false,
 }: {
   capability?: boolean
   initialPurpose?: ResearchWorkPurpose | null
@@ -63,6 +65,7 @@ function Harness({
     title?: string
     onRemove: () => void
   } | null
+  compact?: boolean
 }) {
   const [purpose, setPurpose] = useState<ResearchWorkPurpose | null>(initialPurpose)
   const [open, setOpen] = useState(initialMenuOpen)
@@ -102,6 +105,7 @@ function Harness({
       purposeInferenceAvailable={capability}
       purposeMenuOpen={open}
       onPurposeMenuOpenChange={setOpen}
+      compact={compact}
     />
     </>
   )
@@ -356,5 +360,68 @@ describe('TargetComposer W2 #1077 阅读器选段 chip', () => {
     expect(readerChip).toBeInTheDocument()
     expect(readerChip).toHaveTextContent('selection chip')
     expect(onRemove).not.toHaveBeenCalled()
+  })
+})
+
+describe('TargetComposer · #1718 R12/R14 紧凑一体输入区', () => {
+  it('compact：根标记 data-compact，用途选项浮层不占文档流；比较/导图/深入研究始终独立渲染', () => {
+    renderComposer({ compact: true, initialMenuOpen: true })
+
+    expect(screen.getByTestId('rdlens-target-composer')).toHaveAttribute(
+      'data-compact',
+      'true',
+    )
+    expect(screen.getByTestId('rdlens-target-secondary-compare')).toBeInTheDocument()
+    const mindMap = screen.getByTestId('rdlens-target-secondary-mind-map')
+    expect(mindMap).toBeInTheDocument()
+    // 未声明 onOpenMindMap/能力时禁用（不隐藏，不造假入口）。
+    expect(mindMap).toBeDisabled()
+    expect(screen.getByTestId('rdlens-target-secondary-compare')).toBeEnabled()
+    expect(screen.getByTestId('rdlens-target-secondary-deep-research')).toBeDisabled()
+    expect(screen.getByTestId('rdlens-target-deep-research-reason')).toBeInTheDocument()
+
+    const options = screen.getByTestId('rdlens-target-purpose-options')
+    expect(options.className).toContain('absolute')
+    expect(options.className).toContain('top-full')
+  })
+
+  it('默认（旧调用）：不加 data-compact，用途选项保持既有文档流布局', () => {
+    renderComposer({ initialMenuOpen: true })
+
+    expect(screen.getByTestId('rdlens-target-composer')).not.toHaveAttribute(
+      'data-compact',
+    )
+    const options = screen.getByTestId('rdlens-target-purpose-options')
+    expect(options.className).not.toContain('absolute')
+  })
+
+  it('R12：sessionWired 时把 editor.restoreDraft 接到恢复候选动作（真实可点，不清库）', () => {
+    const snapshot = {
+      ...createEditorState({
+        ref: {
+          domain: 'research',
+          kind: 'global',
+          projectId: 'proj_1',
+          sessionId: 'sess_1',
+          sourceId: null,
+        },
+        writerId: 'writer-1',
+        transportAvailable: true,
+      }),
+      phase: 'ready' as const,
+      loading: false,
+      restoreCandidates: [
+        {
+          writerId: 'writer-9',
+          localVersion: 3,
+          baseRevision: 2,
+          savedAt: '2026-10-27T00:00:00Z',
+          dirty: true,
+        },
+      ],
+    }
+    renderComposer({ sessionWired: true, editorSnapshot: snapshot })
+    fireEvent.click(screen.getByTestId('research-draft-restore'))
+    expect(editorStub.restoreDraft).toHaveBeenCalledWith('writer-9')
   })
 })

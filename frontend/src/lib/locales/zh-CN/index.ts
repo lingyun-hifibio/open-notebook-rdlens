@@ -1026,14 +1026,9 @@ export const zhCN = {
       },
       conversation: {
         loading: "正在加载对话…",
-        kicker: "研究对话",
-        description: "回答基于当前范围内的资料；模型与范围分别由顶栏和资料栏决定。",
-        titleFallback: "对话",
         noActiveSession: "当前没有打开的对话。请新建或选择对话后提问。",
-        history: "历史",
         newConversation: "新对话",
         backToConversation: "返回对话",
-        sessionUnavailable: "当前环境不支持对话历史（会话运行时未接入）。",
         newUnavailable: "当前环境不支持新建对话。",
       },
       secondary: {
@@ -1047,7 +1042,7 @@ export const zhCN = {
         search: "证据搜索",
         compare: "比较资料",
         deepResearch: "深入研究",
-        deepResearchUnavailable: "W1 尚未提供深入研究的真实执行（P6），不会创建任务。",
+        deepResearchUnavailable: "深入研究未完成开发，不会创建任务。",
       },
       composer: {
         shortcutHint: "Ctrl/Cmd+Enter 发送 · Enter 换行",

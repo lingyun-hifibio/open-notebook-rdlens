@@ -32,8 +32,13 @@ import {
 } from '@/lib/research/scope'
 import { buildSubmissionKey } from '@/lib/research/session-idempotency'
 import type { ConversationController } from '@/lib/research/session-runtime'
+import type { EditorController } from '@/lib/research/editor-machine'
+import {
+  sessionKey,
+  type ResearchSessionRef,
+  type WireChatAnchor,
+} from '@/lib/research/session-contract'
 import type { EditorSnapshot, ResearchPendingSelection, ResearchWorkPurpose, ScopeEdit } from '@/lib/research/types'
-import type { ResearchSessionRef } from '@/lib/research/session-contract'
 import type { ResearchSource } from '@/lib/types/research'
 
 /**
@@ -153,6 +158,29 @@ export function editorScopeMatchesSnapshot(
   )
 }
 
+/**
+ * 目标壳统一发送路径的跟尾通知（#1718 R21/R22）。
+ *
+ * 一次发送成功且本地结算路径调用 settle 时，由 `TargetConversation` 转交
+ * `ResearchChatPanel` 一次消费。通知携带发送开始捕获的项目/身份/会话/视图
+ * 代际/controller/editor controller/takeover 序号，消费方必须逐项校验仍与
+ * 当前视图一致；任何不匹配都是过期意图（A→B→A、晚到旧发送、用户接管），
+ * 不得作用于当前会话的滚动或位置。
+ */
+export interface TargetFollowTailNotice {
+  /** 单调递增序号（一次消费；旧通知不覆盖新通知）。 */
+  readonly seq: number
+  readonly projectId: string | null
+  readonly identityKey: string | null
+  readonly sessionId: string
+  readonly sessionKey: string
+  readonly generation: number
+  readonly controller: ConversationController
+  /** 发送时绑定的 editor controller（旧壳/未挂载 editor 的测试 mock 可为 null）。 */
+  readonly editorController: EditorController | null
+  readonly takeoverSeq: number
+}
+
 export interface TargetConversationState {
   /** 是否已装配会话（runtime 可用且存在活动会话；composer 的 session 分支） */
   sessionWired: boolean
@@ -202,6 +230,27 @@ export interface TargetConversationState {
   /** 后端是否声明严格 `purpose_inference === true`（fail-closed）。 */
   purposeInferenceAvailable: boolean
 
+  // —— #1718 目标壳布局/滚动/位置（R5/R12/R14/R21/R22）——
+  /** 每次不同会话激活（含恢复/身份重置）递增的视图活性代际。 */
+  viewGeneration?: number
+  /** 最近一次成功发送产生的一次性跟尾通知（null = 无待消费意图）。 */
+  followTailNotice?: TargetFollowTailNotice | null
+  /** 消费跟尾通知：仅当通知与当前视图/controller 全匹配时返回 true；无论匹配与否都清除待消费意图。 */
+  consumeFollowTailNotice?: (notice: TargetFollowTailNotice | null) => boolean
+  /** 用户上滚接管：递增 takeover 序号并清掉未消费的跟尾通知。 */
+  reportUserScrollTakeover?: () => void
+  /**
+   * 注册面板当前的位置 flush（供切换会话前同步调用）；返回反注册。
+   * 切换前完成测量 + 旧 controller 写入 + flush('position')，避免旧 controller 悬空。
+   */
+  registerPositionFlush?: (flush: () => void) => () => void
+  /**
+   * 绑定到当前视图代际/editor controller 的锚点写入与位置 flush。
+   * 旧代际或旧 controller 上抛出的调用被拒绝，不写入新会话 editor。
+   */
+  writeChatAnchor?: (anchor: WireChatAnchor | null) => void
+  flushPosition?: () => void
+
   // —— 动作 ——
   send: (text: string) => Promise<boolean>
   /**
@@ -243,6 +292,15 @@ export function useTargetConversation(options: {
   const [activeRef, setActiveRef] = useState<ResearchSessionRef | null>(null)
   const [restored, setRestored] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
+  // —— #1718 R21/R22：视图活性代际与统一发送跟尾通知（一次消费） ——
+  const activeRefRef = useRef<ResearchSessionRef | null>(null)
+  const [viewGeneration, setViewGeneration] = useState(0)
+  const viewGenerationRef = useRef(0)
+  const [followTailNotice, setFollowTailNotice] = useState<TargetFollowTailNotice | null>(null)
+  const followTailNoticeRef = useRef<TargetFollowTailNotice | null>(null)
+  const followTailSeqRef = useRef(0)
+  const takeoverSeqRef = useRef(0)
+  const positionFlushCallbacksRef = useRef(new Set<() => void>())
   /**
    * #1106（W1 PR-B）：本次用途（UI-11）。null = 自动判断（请求省略
    * `work_purpose`，由服务端推断）；显式选择只作用于**下一请求**，发送成功
@@ -252,6 +310,33 @@ export function useTargetConversation(options: {
   const setWorkPurpose = useCallback((purpose: ResearchWorkPurpose | null) => {
     setWorkPurposeState(purpose)
   }, [])
+
+  const invalidateFollowTailNotice = useCallback(() => {
+    if (followTailNoticeRef.current === null) return
+    followTailNoticeRef.current = null
+    setFollowTailNotice(null)
+  }, [])
+
+  const advanceViewGeneration = useCallback(() => {
+    viewGenerationRef.current += 1
+    setViewGeneration(viewGenerationRef.current)
+  }, [])
+
+  const flushRegisteredPosition = useCallback(() => {
+    for (const flush of Array.from(positionFlushCallbacksRef.current)) flush()
+  }, [])
+
+  const registerPositionFlush = useCallback((flush: () => void) => {
+    positionFlushCallbacksRef.current.add(flush)
+    return () => {
+      positionFlushCallbacksRef.current.delete(flush)
+    }
+  }, [])
+
+  const reportUserScrollTakeover = useCallback(() => {
+    takeoverSeqRef.current += 1
+    invalidateFollowTailNotice()
+  }, [invalidateFollowTailNotice])
 
   const sessions = useResearchSessions({
     runtime: sessionRuntime,
@@ -266,18 +351,35 @@ export function useTargetConversation(options: {
   const activate = useCallback(
     (ref: ResearchSessionRef | null): boolean => {
       if (sessionRuntime === null) return false
+      const previous = activeRefRef.current
+      const changed =
+        previous === null
+          ? ref !== null
+          : ref === null || sessionKey(previous) !== sessionKey(ref)
+      // R5：切换前同步 flush 面板位置（测量/缓存/旧 controller 写入+flush('position')）。
+      if (changed) flushRegisteredPosition()
       if (ref === null) {
         sessionRuntime.activate('global', null)
+        if (changed) {
+          invalidateFollowTailNotice()
+          advanceViewGeneration()
+        }
+        activeRefRef.current = null
         setActiveRef(null)
         return true
       }
       const accepted = sessionRuntime.activate('global', ref)
       if (!accepted) return false
       sessionRuntime.setDisplayPointer({ version: 1, surface: 'global', ref })
+      if (changed) {
+        invalidateFollowTailNotice()
+        advanceViewGeneration()
+      }
+      activeRefRef.current = ref
       setActiveRef(ref)
       return true
     },
-    [sessionRuntime],
+    [advanceViewGeneration, flushRegisteredPosition, invalidateFollowTailNotice, sessionRuntime],
   )
 
   // F2：runtime bootstrap 是异步的（初始 masked/未 ready）——依赖必须包含
@@ -290,14 +392,35 @@ export function useTargetConversation(options: {
     const authority = sessionRuntime.cacheAuthority()
     if (!scope || !authority) return
     setRestored(true)
+    const applyRestored = (next: ResearchSessionRef | null): void => {
+      const previous = activeRefRef.current
+      const changed =
+        previous === null
+          ? next !== null
+          : next === null || sessionKey(previous) !== sessionKey(next)
+      if (changed) {
+        flushRegisteredPosition()
+        invalidateFollowTailNotice()
+        advanceViewGeneration()
+      }
+      activeRefRef.current = next
+      setActiveRef(next)
+    }
     const display = readDisplayPointer(scope, authority)
     if (display !== null && display.surface === 'global') {
-      if (display.ref !== null) setActiveRef(display.ref)
+      if (display.ref !== null) applyRestored(display.ref)
       return
     }
     const pointer = readPointer(scope, authority, 'global', null)
-    if (pointer?.ref) setActiveRef(pointer.ref)
-  }, [sessionRuntime, runtimePhase, restored])
+    if (pointer?.ref) applyRestored(pointer.ref)
+  }, [
+    advanceViewGeneration,
+    flushRegisteredPosition,
+    invalidateFollowTailNotice,
+    restored,
+    runtimePhase,
+    sessionRuntime,
+  ])
 
   // 身份代际变化（换人/换项目）→ 丢弃上一身份的 active ref（不沿用）。
   const identityKey = runtimeSnapshot
@@ -306,10 +429,20 @@ export function useTargetConversation(options: {
   const identityRef = useRef<string | null>(identityKey)
   useEffect(() => {
     if (identityRef.current === identityKey) return
+    if (activeRefRef.current !== null) flushRegisteredPosition()
     identityRef.current = identityKey
+    activeRefRef.current = null
+    // 身份变化使旧会话位置/跟尾意图全部失效（R22）。
+    invalidateFollowTailNotice()
+    advanceViewGeneration()
     setActiveRef(null)
     setRestored(false)
-  }, [identityKey])
+  }, [
+    advanceViewGeneration,
+    flushRegisteredPosition,
+    identityKey,
+    invalidateFollowTailNotice,
+  ])
 
   // —— 草稿 editor + 对话控制器（DESIGN §9.6） ——
   const sessionId = activeRef?.sessionId ?? ''
@@ -318,7 +451,65 @@ export function useTargetConversation(options: {
     sessionId,
     enabled: sessionWired,
   })
-  const editorSnapshot = sessionWired ? editor.snapshot : null
+  const rawEditorSnapshot = sessionWired ? editor.snapshot : null
+  // R22：会话切换后的首帧 editor hook 仍持有上一会话快照（effect cleanup 在
+  // 子组件 passive effect 之后才执行）；按会话身份过滤，避免旧快照/旧锚点
+  // 短暂冒充当前会话。
+  const editorSnapshot =
+    rawEditorSnapshot !== null &&
+    activeRef !== null &&
+    sessionKey(rawEditorSnapshot.ref) !== sessionKey(activeRef)
+      ? null
+      : rawEditorSnapshot
+  const chatControllerRef = useRef<ConversationController | null>(null)
+  const editorControllerRef = useRef<EditorController | null>(null)
+  editorControllerRef.current = editor.controller ?? null
+  const projectIdRef = useRef<string | null>(projectId ?? null)
+  projectIdRef.current = projectId ?? null
+  const identityKeyRef = useRef<string | null>(identityKey)
+  identityKeyRef.current = identityKey
+  // 绑定到当前视图代际/editor controller 的位置写入与 flush：旧代际/旧 controller
+  // 抛出的迟到回调被拒绝，不写入新会话 editor（R21/R22）。
+  const boundViewGeneration = viewGeneration
+  const boundEditorController = editor.controller ?? null
+  const writeChatAnchor = useCallback(
+    (anchor: WireChatAnchor | null) => {
+      if (viewGenerationRef.current !== boundViewGeneration) return
+      const controller = editorControllerRef.current
+      if (controller === null || controller !== boundEditorController) return
+      controller.setChatAnchor(anchor)
+    },
+    [boundEditorController, boundViewGeneration],
+  )
+  const flushPosition = useCallback(() => {
+    if (viewGenerationRef.current !== boundViewGeneration) return
+    const controller = editorControllerRef.current
+    if (controller === null || controller !== boundEditorController) return
+    void controller.flush('position')
+  }, [boundEditorController, boundViewGeneration])
+  const consumeFollowTailNotice = useCallback(
+    (notice: TargetFollowTailNotice | null): boolean => {
+      if (notice === null) return false
+      const current = followTailNoticeRef.current
+      if (current === null || current.seq !== notice.seq) return false
+      // 一次消费：无论最终是否仍与当前视图一致，都清除待消费意图。
+      followTailNoticeRef.current = null
+      setFollowTailNotice(null)
+      const active = activeRefRef.current
+      return (
+        current.projectId === projectIdRef.current &&
+        current.identityKey === identityKeyRef.current &&
+        active !== null &&
+        active.sessionId === current.sessionId &&
+        sessionKey(active) === current.sessionKey &&
+        current.generation === viewGenerationRef.current &&
+        current.controller === chatControllerRef.current &&
+        current.editorController === editorControllerRef.current &&
+        current.takeoverSeq === takeoverSeqRef.current
+      )
+    },
+    [],
+  )
   // F12：capability 只有明确就绪（=== true）才放行；undefined/未加载一律 false。
   const submissionReady = sessionWired
     ? runtimeSnapshot.capabilities?.submissionReady.global === true
@@ -358,7 +549,6 @@ export function useTargetConversation(options: {
   }, [sessionWired, providerScopeKey, editorScopeKey, editorScopeReady, editor])
 
   // 清稿 ACK 必须结算给**发起清稿的** controller（切换会话后 ref 已变）。
-  const chatControllerRef = useRef<ConversationController | null>(null)
   const pendingClearControllersRef = useRef(new Map<string, ConversationController>())
   const pendingSubmitTextRef = useRef<string | null>(null)
   /**
@@ -532,6 +722,12 @@ export function useTargetConversation(options: {
         setSendError(t('research.target.composer.noActiveSession'))
         return false
       }
+      // R21/R22：捕获本次发送意图所属视图代际/控制器/takeover 序号；迟到的
+      // 异步成功只能进入这一意图的通知，不能作用于之后的会话/视图。
+      const sendViewGeneration = viewGenerationRef.current
+      const sendTakeoverSeq = takeoverSeqRef.current
+      const sendController = chatConversation
+      const sendEditorController = editorControllerRef.current
       const snapshot = scopeApi.getSnapshot()
       const selection = selectionFromSnapshot(snapshot)
       const base = deriveScopeSnapshot(selection)
@@ -643,6 +839,20 @@ export function useTargetConversation(options: {
           // D7/§9：显式用途只作用于刚派发的这一请求；下一请求回到自动判断
           // （不扩 EditorStateWire，不做会话级记忆）。
           setWorkPurposeState(null)
+          followTailSeqRef.current += 1
+          const notice: TargetFollowTailNotice = {
+            seq: followTailSeqRef.current,
+            projectId: projectId ?? null,
+            identityKey,
+            sessionId: targetSessionId,
+            sessionKey: sessionKey(activeRef),
+            generation: sendViewGeneration,
+            controller: sendController,
+            editorController: sendEditorController,
+            takeoverSeq: sendTakeoverSeq,
+          }
+          followTailNoticeRef.current = notice
+          setFollowTailNotice(notice)
           return true
         },
         { scopeLabel },
@@ -654,7 +864,19 @@ export function useTargetConversation(options: {
       }
       return true
     },
-    [activeRef, chatConversation, editor, projectId, purposeInferenceAvailable, runGuarded, runtimeSnapshot.viewerUserId, scopeApi, selectionFromSnapshot, t],
+    [
+      activeRef,
+      chatConversation,
+      editor,
+      identityKey,
+      projectId,
+      purposeInferenceAvailable,
+      runGuarded,
+      runtimeSnapshot.viewerUserId,
+      scopeApi,
+      selectionFromSnapshot,
+      t,
+    ],
   )
 
   /** legacy 发送：仅 runtime 完全不可用时的诚实回退（非嵌入/孤立渲染）。 */
@@ -794,6 +1016,13 @@ export function useTargetConversation(options: {
     workPurpose,
     setWorkPurpose,
     purposeInferenceAvailable,
+    viewGeneration,
+    followTailNotice,
+    consumeFollowTailNotice,
+    reportUserScrollTakeover,
+    registerPositionFlush,
+    writeChatAnchor,
+    flushPosition,
     send,
     sendWithPurpose,
     clearSendError,
