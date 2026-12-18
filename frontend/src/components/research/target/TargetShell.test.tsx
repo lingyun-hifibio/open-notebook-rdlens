@@ -2759,6 +2759,26 @@ describe('#1718 PR-1 统一顶栏与宿主顶栏协议显示', () => {
     expect(requestTopbarAction).toHaveBeenCalledTimes(3)
   })
 
+  it('用户名可键盘聚焦，完整原值可查看（title/无障碍名不被截断）', () => {
+    const requestTopbarAction = vi.fn(() => true)
+    renderShell('Project Alpha', 'owner', {
+      topbar: { offerId: 7, username: 'Dr. Alice Very Long Username', ready: true },
+      requestTopbarAction,
+    })
+    const username = within(screen.getByTestId('rdlens-target-topbar')).getByTestId(
+      'rdlens-target-topbar-username',
+    )
+    // 视觉省略只是 CSS 截断；键盘用户须能聚焦用户名并拿到完整原值。
+    expect(username).toHaveAttribute('tabindex', '0')
+    username.focus()
+    expect(username).toHaveFocus()
+    expect(username).toHaveTextContent('Dr. Alice Very Long Username')
+    expect(username).toHaveAttribute('title', 'Dr. Alice Very Long Username')
+    expect(username).toHaveAttribute('aria-label', 'Dr. Alice Very Long Username')
+    expect(username).toHaveAccessibleName('Dr. Alice Very Long Username')
+    expect(username.className).toContain('truncate')
+  })
+
   it('语言控件显示宿主下发的 en-US 偏好并请求切回 zh-CN', () => {
     const requestTopbarAction = vi.fn(() => true)
     renderShell('Project Alpha', 'owner', {

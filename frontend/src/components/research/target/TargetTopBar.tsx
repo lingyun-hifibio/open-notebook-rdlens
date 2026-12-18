@@ -303,10 +303,14 @@ export function TargetTopBar({
                   : t('research.target.topbar.languageEn')}
               </span>
             </Button>
+            {/* #1718 §3.1：用户名受控省略；非交互文本也保持键盘可聚焦，使
+                完整原值（title/aria-label）可被键盘与读屏用户访问；焦点环由
+                `.rdlens-target-shell :focus-visible` 统一提供。 */}
             <span
               className="min-w-0 max-w-[10rem] truncate text-sm font-medium"
               title={hostTopbar.username}
               aria-label={hostTopbar.username}
+              tabIndex={0}
               data-testid="rdlens-target-topbar-username"
             >
               {hostTopbar.username}
