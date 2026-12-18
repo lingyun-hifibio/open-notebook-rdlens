@@ -115,9 +115,12 @@ vi.mock('@/lib/hooks/use-research', () => ({
   }),
 }))
 
-// 对话列的重型子节点与用例无关：只保留位置结构（标题区/消息区/composer）。
+// 对话列的重型子节点与用例无关：只保留位置结构（消息流首部内容槽/composer）。
+// #1718：overviewSlot 由 contentSlot 承载到真实面板的消息流首部。
 vi.mock('../ResearchChatPanel', () => ({
-  ResearchChatPanel: () => <div data-testid="chat-panel" />,
+  ResearchChatPanel: ({ contentSlot }: { contentSlot?: ReactNode }) => (
+    <div data-testid="chat-panel">{contentSlot}</div>
+  ),
 }))
 
 vi.mock('./TargetComposer', () => ({
@@ -363,24 +366,30 @@ describe('#1125：目标壳中央对话起始位置的主题概览入口', () =>
     expect(h.enabledCalls.every((options) => options?.enabled === false)).toBe(true)
   })
 
-  it('能力位 true ⇒ 入口位于标题区之下、消息区之上（中央对话起始位置），与正文列对齐', () => {
+  it('能力位 true ⇒ 入口位于中央对话起始位置（消息流首部），与正文列对齐', () => {
     h.capability = true
     renderHarness()
 
     const conversation = screen.getByTestId('rdlens-target-conversation')
-    const header = screen.getByTestId('rdlens-target-conversation-header')
     const slot = screen.getByTestId('rdlens-target-overview-slot')
     const entry = screen.getByTestId('topic-overview-entry')
     const messageArea = screen.getByTestId('rdlens-target-message-area')
+    const chatPanel = screen.getByTestId('chat-panel')
 
     expect(conversation).toContainElement(slot)
     expect(slot).toContainElement(entry)
-    // 位置＝对话起始：标题区 → 入口 → 消息区（不覆盖、不拦截消息面）。
-    expectBefore(header, slot)
-    expectBefore(slot, messageArea)
+    // 位置＝对话起始：入口作为消息流首项挂在面板内（不覆盖、不拦截消息面）；
+    // 旧的会话标题/独立滚动容器已移除，整列只保留面板内的唯一纵向滚动。
+    expect(chatPanel).toContainElement(slot)
+    expect(messageArea).toContainElement(chatPanel)
+    expect(screen.queryByTestId('rdlens-target-conversation-scroll')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-conversation-header')).toBeNull()
     // 与正文列同最大宽度（850）居中，不引入第二套列宽。
-    const aligned = slot.firstElementChild as HTMLElement
-    expect(aligned.style.maxWidth).toBe('850px')
+    expect((messageArea as HTMLElement).style.maxWidth).toBe('850px')
+    const composerWrapper = screen
+      .getByTestId('target-composer')
+      .parentElement as HTMLElement
+    expect(composerWrapper.style.maxWidth).toBe('850px')
     // LOW-2：Entry 的读面调用是首个 hook 调用（Dialog 在 Entry 之后渲染），
     // 能力位 true 且非 Admin ⇒ 读面以 enabled 运行。
     expect(h.enabledCalls[0]).toEqual({ enabled: true })
@@ -456,7 +465,9 @@ describe('#1125：目标壳中央对话起始位置的主题概览入口', () =>
 
     expect(screen.queryByTestId('rdlens-target-overview-slot')).toBeNull()
     expect(screen.queryByTestId('topic-overview-entry')).toBeNull()
-    expect(screen.getByTestId('rdlens-target-conversation-header')).toBeInTheDocument()
     expect(screen.getByTestId('rdlens-target-message-area')).toBeInTheDocument()
+    expect(screen.getByTestId('chat-panel')).toBeInTheDocument()
+    expect(screen.queryByTestId('rdlens-target-conversation-header')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-conversation-scroll')).toBeNull()
   })
 })

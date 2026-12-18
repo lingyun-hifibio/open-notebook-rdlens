@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ComponentProps, ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -98,6 +99,16 @@ const conversationFixture = vi.hoisted(() => ({
     releaseDocument: vi.fn(),
   },
   sessions: null as UseResearchSessionsResult | null,
+  // #1718 R13：当前会话元信息（标题/受限可见性），默认 null 保持既有用例。
+  sessionMeta: null as TargetConversationState['sessionMeta'],
+  // #1718 R21/R22：滚动契约状态替身（供 TargetConversation 透传给消息面断言）。
+  viewGeneration: 3,
+  followTailNotice: null as TargetConversationState['followTailNotice'],
+  consumeFollowTailNotice: vi.fn(() => true),
+  reportUserScrollTakeover: vi.fn(),
+  registerPositionFlush: vi.fn(() => () => {}),
+  writeChatAnchor: vi.fn(),
+  flushPosition: vi.fn(),
 }))
 
 const ingest = vi.hoisted(() => vi.fn())
@@ -526,6 +537,7 @@ vi.mock('@/lib/embedded/shell', () => ({
 
 const chatPanelFixture = vi.hoisted(() => ({
   scrollToMessage: null as Record<string, unknown> | null,
+  props: null as Record<string, unknown> | null,
 }))
 
 vi.mock('@/components/research/ResearchChatPanel', () => ({
@@ -539,8 +551,19 @@ vi.mock('@/components/research/ResearchChatPanel', () => ({
     showCoverageScopeSelector?: boolean
     showSessionHeader?: boolean
     suppressColdStartLookup?: boolean
+    contentSlot?: ReactNode
+    targetCompact?: boolean
+    surfaceActive?: boolean
+    viewGeneration?: number
+    followTailNotice?: unknown
+    onConsumeFollowTailNotice?: (notice: unknown) => boolean
+    onRegisterPositionFlush?: (flush: () => void) => () => void
+    onUserScrollTakeover?: () => void
+    onChatAnchorChange?: (anchor: unknown) => void
+    onFlushPosition?: () => void
   }) => {
     chatPanelFixture.scrollToMessage = props.scrollToMessage ?? null
+    chatPanelFixture.props = props as unknown as Record<string, unknown>
     return (
       <div
         data-testid="chat-panel"
@@ -548,7 +571,14 @@ vi.mock('@/components/research/ResearchChatPanel', () => ({
         data-show-scope-bar={props.showSessionScopeBar === true ? 'true' : undefined}
         data-show-coverage={props.showCoverageScopeSelector === true ? 'true' : undefined}
         data-suppress-cold-start={props.suppressColdStartLookup === true ? 'true' : undefined}
+        data-target-compact={props.targetCompact === true ? 'true' : undefined}
+        data-surface-active={props.surfaceActive === true ? 'true' : undefined}
       >
+        {/* 与真实 ResearchChatPanel 同构：唯一纵向滚动容器 + 消息流首部 contentSlot。 */}
+        <div data-testid="chat-messages" className="min-h-0 flex-1 overflow-y-auto">
+          {props.contentSlot}
+          <div data-testid="chat-messages-list" />
+        </div>
         <button
           type="button"
           data-testid="simulate-citation"
@@ -665,7 +695,7 @@ vi.mock('./use-target-conversation', async () => {
         backgroundNotice: null,
         resolveChatOrigin: async () => null,
         conversation: null,
-        sessionMeta: null,
+        sessionMeta: conversationFixture.sessionMeta,
         sessionCards: [],
         submissionLookup: null,
         markerWriteFailed: false,
@@ -691,6 +721,13 @@ vi.mock('./use-target-conversation', async () => {
         openSession: conversationFixture.openSession,
         newSession: conversationFixture.newSession,
         pinSingleSource: conversationFixture.pinSingleSource,
+        viewGeneration: conversationFixture.viewGeneration,
+        followTailNotice: conversationFixture.followTailNotice,
+        consumeFollowTailNotice: conversationFixture.consumeFollowTailNotice,
+        reportUserScrollTakeover: conversationFixture.reportUserScrollTakeover,
+        registerPositionFlush: conversationFixture.registerPositionFlush,
+        writeChatAnchor: conversationFixture.writeChatAnchor,
+        flushPosition: conversationFixture.flushPosition,
       }
     },
   }
@@ -990,6 +1027,7 @@ function ScopeProbe() {
 function renderShell(
   projectName: string | null = 'Project Alpha',
   role: 'owner' | 'admin_readonly' = 'owner',
+  hostOptions: Partial<ComponentProps<typeof ResearchHostProvider>> = {},
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -998,7 +1036,7 @@ function renderShell(
     <QueryClientProvider client={queryClient}>
       <ResearchWorkspaceProvider projectId="proj_1" role={role} userId="user_1">
         <ResearchScopeProvider userId="user_1" projectId="proj_1">
-          <ResearchHostProvider projectName={projectName}>
+          <ResearchHostProvider projectName={projectName} {...hostOptions}>
             <TargetShell />
             <ScopeProbe />
           </ResearchHostProvider>
@@ -1025,6 +1063,7 @@ beforeEach(() => {
   conversationFixture.flags.activeRef = null
   conversationFixture.flags.turns = []
   conversationFixture.lastOptions = null
+  conversationFixture.sessionMeta = null
   d1eFixture.ready = false
   sourceMediaFixture.calls.length = 0
   sourceMediaFixture.result.detailStatus = 'ready'
@@ -1037,6 +1076,7 @@ beforeEach(() => {
   noteWorkspaceProviderFixture.props = null
   notesWorkspaceFixture.value = makeNotesWorkspaceValue()
   chatPanelFixture.scrollToMessage = null
+  chatPanelFixture.props = null
   conversationFixture.flags.setWorkPurpose.mockClear()
   conversationFixture.send.mockClear()
   conversationFixture.openSession.mockClear()
@@ -1097,16 +1137,31 @@ describe('目标壳布局与地标（§3）', () => {
     renderShell()
     fireEvent.click(screen.getByTestId('rdlens-target-tasks-trigger'))
     await waitFor(() => expect(screen.getByTestId('rdlens-target-right-pane')).toBeInTheDocument())
-    const scroll = screen.getByTestId('rdlens-target-conversation-scroll')
-    expect(scroll).toContainElement(screen.getByTestId('rdlens-target-conversation-header'))
+    // 整列只保留消息面内的唯一纵向滚动（#1718 紧凑布局：旧独立标题区/外层滚动已移除）。
+    const scroll = screen.getByTestId('chat-messages')
     expect(scroll).toContainElement(screen.getByTestId('rdlens-target-overview-slot'))
-    expect(scroll).toContainElement(screen.getByTestId('rdlens-target-message-area-padded'))
+    expect(scroll).toContainElement(screen.getByTestId('chat-messages-list'))
+    expect(screen.getByTestId('rdlens-target-message-area-padded')).toContainElement(
+      screen.getByTestId('rdlens-target-message-area'),
+    )
     // 消息区最小高度（#1234：1024+右栏时不被压成窄条）
     expect(screen.getByTestId('rdlens-target-message-area-padded')).toHaveStyle({
       minHeight: '160px',
     })
     // composer 固定在中央列底部：在滚动容器之外
     expect(scroll.contains(screen.getByTestId('rdlens-target-composer'))).toBe(false)
+    expect(screen.queryByTestId('rdlens-target-conversation-scroll')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-conversation-header')).toBeNull()
+    // #1718 R21/R22：紧凑模式与滚动契约回调经真实面板接口透传。
+    expect(chatPanelFixture.props).toMatchObject({
+      targetCompact: true,
+      hideComposer: true,
+      suppressColdStartLookup: true,
+      viewGeneration: 3,
+    })
+    expect(typeof chatPanelFixture.props?.onRegisterPositionFlush).toBe('function')
+    expect(typeof chatPanelFixture.props?.onConsumeFollowTailNotice).toBe('function')
+    expect(typeof chatPanelFixture.props?.onUserScrollTakeover).toBe('function')
   })
 
   it('≥1280 + 右栏打开：三栏并排，左栏不收起', async () => {
@@ -1326,7 +1381,7 @@ describe('UI-12 右栏焦点与 Esc（§5.6 / A11Y-02）', () => {
 describe('UI-07 对话标题区与历史入口（§5.4 / UI-16）', () => {
   it('历史打开右栏对话历史；点击会话/新对话调用既有 session 能力', async () => {
     renderShell()
-    const history = screen.getByTestId('rdlens-target-history-trigger')
+    const history = screen.getByTestId('rdlens-target-topbar-history-trigger')
     expect(history).not.toBeDisabled()
     fireEvent.click(history)
     await waitFor(() =>
@@ -1339,16 +1394,18 @@ describe('UI-07 对话标题区与历史入口（§5.4 / UI-16）', () => {
     fireEvent.click(items[0])
     expect(conversationFixture.openSession).toHaveBeenCalledTimes(1)
 
-    fireEvent.click(screen.getByTestId('rdlens-target-conversation-new'))
+    fireEvent.click(screen.getByTestId('rdlens-target-topbar-new-conversation'))
     expect(conversationFixture.newSession).toHaveBeenCalledTimes(1)
   })
 
   it('会话能力缺失时历史/新对话为明确不可用（disabled + 原因），不造假控件', () => {
     conversationFixture.sessions = null
     renderShell()
-    expect(screen.getByTestId('rdlens-target-history-trigger')).toBeDisabled()
-    expect(screen.getByTestId('rdlens-target-new-conversation')).toBeDisabled()
-    expect(screen.getByTestId('rdlens-target-history-unavailable')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-target-topbar-history-trigger')).toBeDisabled()
+    expect(screen.getByTestId('rdlens-target-topbar-new-conversation')).toBeDisabled()
+    expect(screen.getByTestId('rdlens-target-topbar-history-reason')).toHaveTextContent(
+      'research.target.rightPane.conversationsUnavailable',
+    )
   })
 })
 
@@ -1409,6 +1466,55 @@ describe('composer（UI-10，§5.5）', () => {
     expect(screen.getByTestId('rdlens-target-deep-research-reason')).toHaveTextContent(
       'research.target.secondary.deepResearchUnavailable',
     )
+  })
+
+  it('#1718 F3：工具栏合并用途/研究按钮/发送，状态行合并快捷键/空输入说明/深入研究原因', () => {
+    renderShell()
+    const toolbar = screen.getByTestId('research-draft-toolbar')
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-purpose'))
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-compare'))
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-mind-map'))
+    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-deep-research'))
+    expect(toolbar).toContainElement(screen.getByTestId('chat-send'))
+
+    const statusRow = screen.getByTestId('research-draft-status-row')
+    expect(statusRow).toContainElement(screen.getByTestId('rdlens-target-composer-shortcut-hint'))
+    expect(statusRow).toContainElement(screen.getByTestId('rdlens-target-empty-disabled'))
+    expect(statusRow).toContainElement(screen.getByTestId('rdlens-target-deep-research-reason'))
+    expect(screen.getByTestId('rdlens-target-empty-disabled')).toHaveTextContent(
+      'research.target.composer.emptyDisabled',
+    )
+    expect(screen.getByTestId('rdlens-target-composer-shortcut-hint')).toHaveTextContent(
+      'research.target.composer.shortcutHint',
+    )
+    // 常态空输入不额外渲染独立 alert 行（空输入说明已并入状态行）。
+    expect(screen.queryByTestId('research-draft-gate-hint')).toBeNull()
+    // 深入研究原因与按钮关联，可见且为同一节点。
+    const deepButton = screen.getByTestId('rdlens-target-secondary-deep-research')
+    expect(deepButton).toHaveAttribute('aria-describedby', 'rdlens-target-deep-research-reason')
+    expect(document.getElementById('rdlens-target-deep-research-reason')).toBe(
+      screen.getByTestId('rdlens-target-deep-research-reason'),
+    )
+    // 思维导图禁用原因内联在按钮旁（同一工具栏行），不额外占一行辅助区。
+    expect(toolbar).toContainElement(
+      screen.getByTestId('rdlens-target-secondary-mind-map-blocked'),
+    )
+    expect(document.getElementById('rdlens-target-mind-map-reason')).toBe(
+      screen.getByTestId('rdlens-target-secondary-mind-map-blocked'),
+    )
+    expect(screen.queryByTestId('research-draft-aux')).toBeNull()
+    // 输入框 aria-describedby 同时关联快捷键与空输入说明。
+    const describedBy = (
+      screen.getByTestId('chat-input').getAttribute('aria-describedby') ?? ''
+    ).split(' ')
+    expect(describedBy).toContain('rdlens-target-composer-shortcut')
+    expect(describedBy).toContain('rdlens-target-composer-empty-hint')
+    // #1718 F3 高度契约：真实 TargetConversation 路径保持目标壳最小 52px（UI 规格 §3.4）
+    // 与 block/outer py-0.5（紧凑减高；实际高度以浏览器测量为准）。
+    const chatInput = screen.getByTestId('chat-input')
+    expect(chatInput.style.minHeight).toBe('52px')
+    expect(chatInput).toHaveClass('block')
+    expect(screen.getByTestId('rdlens-target-composer')).toHaveClass('py-0.5')
   })
 
   it('#1017 capability true + all：target 壳按 C05 声明范围派发（不再被 legacy 空选阻断）', async () => {
@@ -1600,6 +1706,11 @@ describe('审查第 1 轮修复回归（F3/F4/F5/F7/F9/F10/F11/F15/F18/F19/F21�
     conversationFixture.flags.noActiveSession = true
     renderShell()
     expect(screen.getByTestId('rdlens-target-no-session')).toBeInTheDocument()
+    // #1718：无活动会话提示位于消息流首部（chat-messages > contentSlot），
+    // 与消息面同一滚动区域。
+    expect(screen.getByTestId('chat-messages')).toContainElement(
+      screen.getByTestId('rdlens-target-no-session'),
+    )
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'Hello' } })
     expect(screen.getByTestId('chat-send')).toBeDisabled()
     expect(screen.getByTestId('research-draft-gate-hint')).toHaveTextContent(
@@ -1672,7 +1783,7 @@ describe('审查第 1 轮修复回归（F3/F4/F5/F7/F9/F10/F11/F15/F18/F19/F21�
       loadMore,
     }
     renderShell()
-    fireEvent.click(screen.getByTestId('rdlens-target-history-trigger'))
+    fireEvent.click(screen.getByTestId('rdlens-target-topbar-history-trigger'))
     const button = await screen.findByTestId('rdlens-target-conversation-load-more')
     fireEvent.click(button)
     expect(loadMore).toHaveBeenCalledTimes(1)
@@ -1681,16 +1792,16 @@ describe('审查第 1 轮修复回归（F3/F4/F5/F7/F9/F10/F11/F15/F18/F19/F21�
   it('F15：历史加载中显示 loading 原因；新对话不可用原因常显（aria-describedby 不悬空）', () => {
     conversationFixture.sessions = sessionFixture({ loading: true })
     renderShell()
-    const history = screen.getByTestId('rdlens-target-history-trigger')
+    const history = screen.getByTestId('rdlens-target-topbar-history-trigger')
     expect(history).toBeDisabled()
-    expect(screen.getByTestId('rdlens-target-history-unavailable')).toHaveTextContent(
+    expect(screen.getByTestId('rdlens-target-topbar-history-reason')).toHaveTextContent(
       'research.target.conversation.loading',
     )
-    expect(history).toHaveAttribute('aria-describedby', 'rdlens-target-history-reason')
-    const create = screen.getByTestId('rdlens-target-new-conversation')
+    expect(history).toHaveAttribute('aria-describedby', 'rdlens-target-topbar-history-reason')
+    const create = screen.getByTestId('rdlens-target-topbar-new-conversation')
     expect(create).toBeDisabled()
-    expect(create).toHaveAttribute('aria-describedby', 'rdlens-target-new-reason')
-    expect(screen.getByTestId('rdlens-target-new-unavailable')).toBeInTheDocument()
+    expect(create).toHaveAttribute('aria-describedby', 'rdlens-target-topbar-new-reason')
+    expect(screen.getByTestId('rdlens-target-topbar-new-reason')).toBeInTheDocument()
   })
 
   it('F18：资料/笔记 checkbox 有 24×24 点击区包装（A11Y-04）', () => {
@@ -1739,7 +1850,7 @@ describe('审查第 1 轮修复回归（F3/F4/F5/F7/F9/F10/F11/F15/F18/F19/F21�
 describe('审查第 1 轮 LOW 修复（F8/F17/F22）', () => {
   it('F8：对话历史时间按 locale 格式化（zh-CN 下不是 ISO 裸串）', async () => {
     renderShell()
-    fireEvent.click(screen.getByTestId('rdlens-target-history-trigger'))
+    fireEvent.click(screen.getByTestId('rdlens-target-topbar-history-trigger'))
     await waitFor(() =>
       expect(screen.getAllByTestId('rdlens-target-conversation-item').length).toBeGreaterThan(0),
     )
@@ -1783,11 +1894,22 @@ describe('审查 B 附条件修复（I18N/数量/说明/搜索档位/内边距�
     expect(count).toHaveTextContent('research.target.sources.countFiltered')
   })
 
-  it('UI-07：标题区有一句说明（muted，i18n）', () => {
+  it('UI-07：会话上下文由统一顶栏承担，旧标题区/说明已移除', () => {
+    conversationFixture.sessionMeta = { title: '会话标题', recordVisibility: 'visible' }
     renderShell()
-    expect(screen.getByTestId('rdlens-target-conversation-description')).toHaveTextContent(
-      'research.target.conversation.description',
+    const topbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(topbar).getByTestId('rdlens-target-topbar-conversation-title')).toHaveTextContent(
+      '会话标题',
     )
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-trigger')).toHaveTextContent(
+      'research.target.topbar.conversationHistory',
+    )
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-conversation')).toHaveTextContent(
+      'research.target.topbar.newConversation',
+    )
+    // 旧对话标题区/说明不再渲染（与目标壳单一滚动/紧凑结构一致）。
+    expect(screen.queryByTestId('rdlens-target-conversation-header')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-conversation-description')).toBeNull()
   })
 
   it('笔记区入口（选用笔记继续讨论）常显标题/提示 + 空态', () => {
@@ -1831,10 +1953,11 @@ describe('第 2 轮重审修复（N3 notes-only / N4 正文对齐）', () => {
     expect(padded.getAttribute('style') ?? '').toContain('clamp(28px, 5vw, 84px)')
     const inner = screen.getByTestId('rdlens-target-message-area')
     expect(inner.getAttribute('style') ?? '').toContain('850px')
-    // header 的内宽容器同样是 850（左缘与正文一致）
-    const header = screen.getByTestId('rdlens-target-conversation-header')
-    const innerHeader = header.firstElementChild as HTMLElement | null
-    expect(innerHeader?.getAttribute('style') ?? '').toContain('850px')
+    // composer 内宽容器同样是 850（左缘与正文一致，旧独立 header 已移除）
+    const composer = screen.getByTestId('rdlens-target-composer')
+    const innerComposer = composer.parentElement as HTMLElement | null
+    expect(innerComposer?.getAttribute('style') ?? '').toContain('850px')
+    expect(screen.queryByTestId('rdlens-target-conversation-header')).toBeNull()
   })
 })
 
@@ -1943,12 +2066,19 @@ describe('#1125：主题概览入口接入默认目标壳（中央对话起始�
     const slot = screen.getByTestId('rdlens-target-overview-slot')
     const entry = screen.getByTestId('topic-overview-entry')
     const messageArea = screen.getByTestId('rdlens-target-message-area')
-    // 起始位置：标题区之下、消息区之上（不覆盖/不拦截消息面）。
+    const chatMessages = screen.getByTestId('chat-messages')
+    // 起始位置：概览入口作为消息流首项挂在 chat-messages 内（不覆盖/不拦截消息面）。
     expect(conversation).toContainElement(slot)
     expect(slot).toContainElement(entry)
+    expect(messageArea).toContainElement(chatMessages)
+    expect(chatMessages.firstElementChild).toBe(slot)
     expect(
-      entry.compareDocumentPosition(messageArea) & Node.DOCUMENT_POSITION_FOLLOWING,
+      slot.compareDocumentPosition(screen.getByTestId('chat-messages-list')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
+    // 旧外层滚动/标题区已移除（单一滚动容器 + 统一顶栏）。
+    expect(screen.queryByTestId('rdlens-target-conversation-scroll')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-conversation-header')).toBeNull()
 
     // 已有概览 ⇒ 入口按钮为「查看」；点击打开既有 Dialog（四段正文）。
     fireEvent.click(screen.getByTestId('topic-overview-entry-open'))
@@ -2008,6 +2138,7 @@ describe('#1125：主题概览入口接入默认目标壳（中央对话起始�
     await waitFor(() =>
       expect(screen.getByTestId('compare-entire-project')).toBeInTheDocument(),
     )
+    await waitFor(() => expect(chatPanelFixture.props?.surfaceActive).toBe(false))
     // 次级视图：对话列 hidden 且概览入口**未挂载**（不残留 hidden 入口）。
     expect(screen.queryByTestId('rdlens-target-overview-slot')).toBeNull()
     expect(screen.queryByTestId('topic-overview-entry')).toBeNull()
@@ -2015,6 +2146,7 @@ describe('#1125：主题概览入口接入默认目标壳（中央对话起始�
     fireEvent.click(screen.getByTestId('rdlens-target-secondary-back'))
     await waitFor(() => expect(screen.queryByTestId('rdlens-target-secondary-panel')).toBeNull())
     expect(await screen.findByTestId('topic-overview-entry')).toBeInTheDocument()
+    await waitFor(() => expect(chatPanelFixture.props?.surfaceActive).toBe(true))
   })
 
   it('能力位 false（默认）：目标壳零变化，无概览入口/Dialog', () => {
@@ -2332,6 +2464,7 @@ describe('W2 #1077 overlay 保活 / inert / 焦点', () => {
     openOriginal.focus()
     fireEvent.click(openOriginal)
     await screen.findByTestId('rdlens-target-reader')
+    await waitFor(() => expect(chatPanelFixture.props?.surfaceActive).toBe(false))
 
     const content = screen.getByTestId('rdlens-target-shell-content')
     expect(content).toHaveAttribute('inert')
@@ -2343,6 +2476,7 @@ describe('W2 #1077 overlay 保活 / inert / 焦点', () => {
 
     fireEvent.click(screen.getByTestId('fake-reader-close'))
     await waitFor(() => expect(screen.queryByTestId('rdlens-target-reader')).toBeNull())
+    await waitFor(() => expect(chatPanelFixture.props?.surfaceActive).toBe(true))
     expect(content).not.toHaveAttribute('inert')
     expect(content).not.toHaveAttribute('aria-hidden')
     expect(screen.getByTestId('chat-input')).toHaveValue('Draft stays')
@@ -2508,5 +2642,222 @@ describe('#1482 思维导图入口电接线', () => {
     expect(screen.getByTestId('rdlens-mind-map-panel')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('rdlens-target-secondary-back'))
     expect(screen.getByTestId('rdlens-target-conversation')).toBeInTheDocument()
+  })
+})
+
+describe('#1718 PR-1 统一顶栏与宿主顶栏协议显示', () => {
+  it('真实会话标题与历史/新对话门禁、可访问名称迁移到统一顶栏', async () => {
+    conversationFixture.sessionMeta = { title: 'Conversation One', recordVisibility: 'visible' }
+    renderShell()
+    const topbar = screen.getByTestId('rdlens-target-topbar')
+    const title = within(topbar).getByTestId('rdlens-target-topbar-conversation-title')
+    expect(title).toHaveTextContent('Conversation One')
+    expect(title).toHaveAttribute('title', 'Conversation One')
+    expect(title).toHaveAttribute('aria-label', 'Conversation One')
+
+    const history = within(topbar).getByTestId('rdlens-target-topbar-history-trigger')
+    expect(history).not.toBeDisabled()
+    expect(history).toHaveAttribute('aria-label', 'research.target.topbar.conversationHistory')
+    fireEvent.click(history)
+    await waitFor(() =>
+      expect(screen.getByTestId('rdlens-target-right-pane')).toHaveAttribute(
+        'data-pane-kind',
+        'conversations',
+      ),
+    )
+    expect(history).toHaveAttribute('aria-expanded', 'true')
+
+    const create = within(topbar).getByTestId('rdlens-target-topbar-new-conversation')
+    expect(create).toHaveAttribute('aria-label', 'research.target.topbar.newConversation')
+    fireEvent.click(create)
+    expect(conversationFixture.newSession).toHaveBeenCalledTimes(1)
+
+    // 对话历史与资料搜索历史的可访问名称必须区分；搜索历史严格能力门禁。
+    expect(within(topbar).queryByTestId('rdlens-target-search-history')).toBeNull()
+    cleanup()
+    searchHistoryFixture.capability = true
+    renderShell()
+    const freshTopbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(freshTopbar).getByTestId('rdlens-target-topbar-history-trigger')).toHaveAttribute(
+      'aria-label',
+      'research.target.topbar.conversationHistory',
+    )
+    expect(within(freshTopbar).getByTestId('rdlens-target-search-history')).toHaveAttribute(
+      'aria-label',
+      'research.searchHistory.title',
+    )
+  })
+
+  it('loading / 会话不可用 / 不可创建 / creating 时迁移原门禁与可见原因', () => {
+    conversationFixture.sessions = sessionFixture({ loading: true })
+    renderShell()
+    let topbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-trigger')).toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-conversation')).toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-reason')).toHaveTextContent(
+      'research.target.conversation.loading',
+    )
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-reason')).toHaveTextContent(
+      'research.target.conversation.loading',
+    )
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-trigger')).toHaveAttribute(
+      'aria-describedby',
+      'rdlens-target-topbar-history-reason',
+    )
+
+    cleanup()
+    conversationFixture.sessions = { ...sessionFixture(), canCreate: false }
+    renderShell()
+    topbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-trigger')).not.toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-conversation')).toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-reason')).toHaveTextContent(
+      'research.target.conversation.newUnavailable',
+    )
+
+    cleanup()
+    conversationFixture.sessions = { ...sessionFixture(), creating: true }
+    renderShell()
+    topbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-conversation')).toBeDisabled()
+
+    cleanup()
+    conversationFixture.sessions = null
+    renderShell()
+    topbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-trigger')).toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-conversation')).toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-reason')).toHaveTextContent(
+      'research.target.rightPane.conversationsUnavailable',
+    )
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-reason')).toHaveTextContent(
+      'research.target.conversation.newUnavailable',
+    )
+  })
+
+  it('R13 受限会话：顶栏标题恒为占位，可见文案/title/aria-label 不泄露真实标题', () => {
+    conversationFixture.sessionMeta = { title: 'Top Secret Title', recordVisibility: 'restricted' }
+    renderShell()
+    const topbar = screen.getByTestId('rdlens-target-topbar')
+    const title = within(topbar).getByTestId('rdlens-target-topbar-conversation-title')
+    expect(title).toHaveTextContent('Restricted conversation')
+    expect(title).toHaveAttribute('title', 'Restricted conversation')
+    expect(title).toHaveAttribute('aria-label', 'Restricted conversation')
+    expect(topbar.textContent).not.toContain('Top Secret Title')
+    expect(topbar.innerHTML).not.toContain('Top Secret Title')
+  })
+
+  it('次级视图不呈现历史/新对话入口，返回对话视图后恢复', () => {
+    mindMapFixture.read = true
+    mindMapFixture.create = true
+    renderShell()
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-mind-map'))
+    expect(screen.getByTestId('rdlens-target-secondary-mindmap')).toBeInTheDocument()
+    expect(screen.queryByTestId('rdlens-target-topbar-history-trigger')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-topbar-new-conversation')).toBeNull()
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-back'))
+    expect(screen.getByTestId('rdlens-target-topbar-history-trigger')).toBeInTheDocument()
+  })
+
+  it('从统一顶栏打开对话历史，Esc 关闭后焦点回到顶栏触发控件', async () => {
+    renderShell()
+    const trigger = screen.getByTestId('rdlens-target-topbar-history-trigger')
+    trigger.focus()
+    fireEvent.click(trigger)
+    const close = await screen.findByTestId('rdlens-target-right-pane-close')
+    await waitFor(() => expect(document.activeElement).toBe(close))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+  })
+
+  it('旧宿主未协商 host_topbar 时不呈现伪宿主控制', () => {
+    const requestTopbarAction = vi.fn(() => false)
+    renderShell('Project Alpha', 'owner', { requestTopbarAction })
+    expect(screen.queryByTestId('rdlens-target-topbar-back')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-topbar-language')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-topbar-username')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-topbar-logout')).toBeNull()
+    expect(requestTopbarAction).not.toHaveBeenCalled()
+  })
+
+  it('已协商 host_topbar：呈现返回/语言/用户名/退出，仅请求宿主有限动作', () => {
+    const requestTopbarAction = vi.fn(() => true)
+    renderShell('Project Alpha', 'owner', {
+      topbar: { offerId: 7, username: 'Dr. Alice Very Long Username', ready: true },
+      language: 'zh-CN',
+      requestTopbarAction,
+    })
+    const topbar = screen.getByTestId('rdlens-target-topbar')
+    const username = within(topbar).getByTestId('rdlens-target-topbar-username')
+    expect(username).toHaveTextContent('Dr. Alice Very Long Username')
+    expect(username).toHaveAttribute('title', 'Dr. Alice Very Long Username')
+    expect(username).toHaveAttribute('aria-label', 'Dr. Alice Very Long Username')
+    expect(username.className).toContain('truncate')
+
+    const language = within(topbar).getByTestId('rdlens-target-topbar-language')
+    expect(language).toHaveTextContent('research.target.topbar.languageZh')
+    expect(language).toHaveAttribute('aria-label', 'research.target.topbar.language')
+    fireEvent.click(language)
+    expect(requestTopbarAction).toHaveBeenLastCalledWith({ action: 'set_language', language: 'en-US' })
+
+    fireEvent.click(within(topbar).getByTestId('rdlens-target-topbar-back'))
+    expect(requestTopbarAction).toHaveBeenLastCalledWith({ action: 'back' })
+    fireEvent.click(within(topbar).getByTestId('rdlens-target-topbar-logout'))
+    expect(requestTopbarAction).toHaveBeenLastCalledWith({ action: 'logout' })
+    expect(requestTopbarAction).toHaveBeenCalledTimes(3)
+  })
+
+  it('用户名可键盘聚焦，完整原值可查看（title/无障碍名不被截断）', () => {
+    const requestTopbarAction = vi.fn(() => true)
+    renderShell('Project Alpha', 'owner', {
+      topbar: { offerId: 7, username: 'Dr. Alice Very Long Username', ready: true },
+      requestTopbarAction,
+    })
+    const username = within(screen.getByTestId('rdlens-target-topbar')).getByTestId(
+      'rdlens-target-topbar-username',
+    )
+    // 视觉省略只是 CSS 截断；键盘用户须能聚焦用户名并拿到完整原值。
+    expect(username).toHaveAttribute('tabindex', '0')
+    username.focus()
+    expect(username).toHaveFocus()
+    expect(username).toHaveTextContent('Dr. Alice Very Long Username')
+    expect(username).toHaveAttribute('title', 'Dr. Alice Very Long Username')
+    expect(username).toHaveAttribute('aria-label', 'Dr. Alice Very Long Username')
+    expect(username).toHaveAccessibleName('Dr. Alice Very Long Username')
+    expect(username.className).toContain('truncate')
+  })
+
+  it('语言控件显示宿主下发的 en-US 偏好并请求切回 zh-CN', () => {
+    const requestTopbarAction = vi.fn(() => true)
+    renderShell('Project Alpha', 'owner', {
+      topbar: { offerId: 2, username: 'alice', ready: true },
+      language: 'en-US',
+      requestTopbarAction,
+    })
+    const language = screen.getByTestId('rdlens-target-topbar-language')
+    expect(language).toHaveTextContent('research.target.topbar.languageEn')
+    fireEvent.click(language)
+    expect(requestTopbarAction).toHaveBeenLastCalledWith({ action: 'set_language', language: 'zh-CN' })
+  })
+
+  it('宽屏阅读器遮蔽顶栏时撤销就绪，关闭后恢复，卸载撤销', async () => {
+    d1eFixture.ready = true
+    const setTopbarAvailable = vi.fn()
+    const ui = renderShell('Project Alpha', 'owner', {
+      topbar: { offerId: 1, username: 'alice', ready: true },
+      setTopbarAvailable,
+    })
+    await waitFor(() => expect(setTopbarAvailable).toHaveBeenLastCalledWith(true))
+    fireEvent.click(screen.getByTestId('simulate-citation'))
+    await screen.findByTestId('rdlens-target-right-pane')
+    fireEvent.click(screen.getByTestId('rdlens-target-open-original'))
+    await screen.findByTestId('rdlens-target-reader')
+    await waitFor(() => expect(setTopbarAvailable).toHaveBeenLastCalledWith(false))
+    fireEvent.click(screen.getByTestId('fake-reader-close'))
+    await waitFor(() => expect(screen.queryByTestId('rdlens-target-reader')).toBeNull())
+    await waitFor(() => expect(setTopbarAvailable).toHaveBeenLastCalledWith(true))
+    ui.unmount()
+    expect(setTopbarAvailable).toHaveBeenLastCalledWith(false)
   })
 })

@@ -72,6 +72,7 @@ export function TargetComposer({
   purposeInferenceAvailable,
   purposeMenuOpen,
   onPurposeMenuOpenChange,
+  compact = false,
 }: {
   sessionWired: boolean
   editor: UseResearchEditorResult
@@ -117,6 +118,8 @@ export function TargetComposer({
   /** 展开态由父层拥有（回答脚注「改用途」入口也能打开） */
   purposeMenuOpen: boolean
   onPurposeMenuOpenChange: (open: boolean) => void
+  /** #1718 §3.3：目标壳一体式输入区的紧凑布局（加性；默认 false 保持旧行为）。 */
+  compact?: boolean
 }) {
   const { t } = useTranslation()
   const { isAdminReadonly } = useResearchWorkspace()
@@ -239,21 +242,34 @@ export function TargetComposer({
 
   const purposeControl = !purposeInferenceAvailable ? (
     <div
-      className="flex min-w-0 px-1 pb-1.5"
+      className={
+        compact
+          ? 'flex min-w-[12rem] flex-1 items-center max-lg:flex-none max-lg:basis-full'
+          : 'flex min-w-0 px-1 pb-1.5'
+      }
       data-testid="rdlens-target-purpose"
       data-purpose="default"
       data-purpose-inference="false"
     >
       {/* 后端未声明推断能力（flag off/旧后端）：诚实显示缺省资料问答，
           不渲染三选/自动判断假控件（BEH-14/ST-09）。 */}
-      <p className="text-xs" style={{ color: 'var(--rdlens-ink-muted)' }} data-testid="rdlens-target-purpose-default">
+      <p
+        className={compact ? 'min-w-0 truncate text-xs' : 'text-xs'}
+        title={compact ? t('research.target.composer.purpose.defaultSummary') : undefined}
+        style={{ color: 'var(--rdlens-ink-muted)' }}
+        data-testid="rdlens-target-purpose-default"
+      >
         {t('research.target.composer.purpose.defaultSummary')}
       </p>
     </div>
   ) : (
     <div
       ref={purposeRootRef}
-      className="flex min-w-0 flex-col gap-1 px-1 pb-1.5"
+      className={
+        compact
+          ? 'relative flex min-w-[12rem] flex-1 items-center self-stretch max-lg:flex-none max-lg:basis-full'
+          : 'relative flex min-w-0 flex-col gap-1 px-1 pb-1.5'
+      }
       data-testid="rdlens-target-purpose"
       data-purpose={workPurpose ?? 'auto'}
       data-purpose-inference="true"
@@ -264,15 +280,30 @@ export function TargetComposer({
         }
       }}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <div
+        className={
+          compact
+            ? 'flex min-w-0 flex-1 items-center gap-x-2'
+            : 'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'
+        }
+      >
         <button
           ref={purposeToggleRef}
           type="button"
-          className="inline-flex max-w-full items-center gap-1 rounded-[3px] px-1 py-0.5 text-xs"
+          className={
+            compact
+              ? 'inline-flex min-w-0 max-w-full items-center gap-1 rounded-[3px] px-1 py-0.5 text-xs'
+              : 'inline-flex max-w-full items-center gap-1 rounded-[3px] px-1 py-0.5 text-xs'
+          }
           style={{ color: 'var(--rdlens-ink)' }}
           aria-expanded={purposeMenuOpen}
           aria-controls={purposeMenuOpen ? 'rdlens-target-purpose-options' : undefined}
           aria-label={t('research.target.composer.purpose.aria', { value: purposeSummary })}
+          title={
+            compact
+              ? t('research.target.composer.purpose.summary', { value: purposeSummary })
+              : undefined
+          }
           onClick={() => onPurposeMenuOpenChange(!purposeMenuOpen)}
           data-testid="rdlens-target-purpose-toggle"
         >
@@ -281,19 +312,34 @@ export function TargetComposer({
           </span>
           <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0" />
         </button>
-        <span className="text-[11px]" style={{ color: 'var(--rdlens-ink-muted)' }}>
-          {t('research.target.composer.purpose.autoHint')}
-        </span>
+        {!compact && (
+          <span className="text-[11px]" style={{ color: 'var(--rdlens-ink-muted)' }}>
+            {t('research.target.composer.purpose.autoHint')}
+          </span>
+        )}
       </div>
       {purposeMenuOpen && (
         <div
           id="rdlens-target-purpose-options"
           role="group"
           aria-label={t('research.target.composer.purpose.optionsAria')}
-          className="flex min-w-0 flex-col gap-0.5 rounded-[4px] border p-1"
+          className={
+            compact
+              ? 'absolute left-0 top-full z-20 mt-1 flex w-full min-w-[180px] max-w-[320px] flex-col gap-0.5 rounded-[4px] border p-1 shadow-md'
+              : 'flex min-w-0 flex-col gap-0.5 rounded-[4px] border p-1'
+          }
           style={{ borderColor: 'var(--rdlens-line)', backgroundColor: 'var(--rdlens-paper)' }}
           data-testid="rdlens-target-purpose-options"
         >
+          {compact && (
+            <p
+              className="px-1.5 pb-0.5 text-[11px]"
+              style={{ color: 'var(--rdlens-ink-muted)' }}
+              data-testid="rdlens-target-purpose-autohint"
+            >
+              {t('research.target.composer.purpose.autoHint')}
+            </p>
+          )}
           {purposeOptions.map((option) => {
             const selected = workPurpose === option.value
             const writingHintId = 'rdlens-target-purpose-writing-hint'
@@ -344,53 +390,78 @@ export function TargetComposer({
     </div>
   )
 
+  const secondaryLabel = (
+    <span className="sr-only">{t('research.target.secondary.label')}</span>
+  )
+  const compareButton = (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      className={compact ? 'h-7 gap-1 px-1.5 text-xs' : 'h-8 gap-1 px-2 text-xs'}
+      disabled={!compareAvailable}
+      onClick={onOpenCompare}
+      data-testid="rdlens-target-secondary-compare"
+    >
+      <GitCompareArrows aria-hidden="true" className="h-3.5 w-3.5" />
+      {t('research.target.secondary.compare')}
+    </Button>
+  )
+  const mindMapButton = (
+    /* #1718 §3.3：比较资料/思维导图/深入研究始终作为三个独立控件呈现；
+       能力未声明时控件禁用（不隐藏、不造第二套入口）。 */
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      className={compact ? 'h-7 gap-1 px-1.5 text-xs' : 'h-8 gap-1 px-2 text-xs'}
+      disabled={!mindMapAvailable || onOpenMindMap === undefined}
+      title={mindMapBlockedReason ?? undefined}
+      aria-describedby={
+        mindMapBlockedReason !== null ? 'rdlens-target-mind-map-reason' : undefined
+      }
+      onClick={() => onOpenMindMap?.()}
+      data-testid="rdlens-target-secondary-mind-map"
+    >
+      <Workflow aria-hidden="true" className="h-3.5 w-3.5" />
+      {t('research.target.secondary.mindMap')}
+    </Button>
+  )
+  const deepResearchButton = (
+    /* P6 前深入研究没有真实执行：只显示不可用原因，不建假任务、不弹确认。 */
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      className={compact ? 'h-7 gap-1 px-1.5 text-xs' : 'h-8 gap-1 px-2 text-xs'}
+      disabled
+      aria-describedby="rdlens-target-deep-research-reason"
+      data-testid="rdlens-target-secondary-deep-research"
+    >
+      <Telescope aria-hidden="true" className="h-3.5 w-3.5" />
+      {t('research.target.secondary.deepResearch')}
+    </Button>
+  )
+
+  const secondaryButtons = (
+    <>
+      {secondaryLabel}
+      {compareButton}
+      {mindMapButton}
+      {deepResearchButton}
+    </>
+  )
+
   const secondary = (
     <div className="flex min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="sr-only">{t('research.target.secondary.label')}</span>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="h-8 gap-1 px-2 text-xs"
-          disabled={!compareAvailable}
-          onClick={onOpenCompare}
-          data-testid="rdlens-target-secondary-compare"
-        >
-          <GitCompareArrows aria-hidden="true" className="h-3.5 w-3.5" />
-          {t('research.target.secondary.compare')}
-        </Button>
-        {onOpenMindMap !== undefined ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="h-8 gap-1 px-2 text-xs"
-            disabled={!mindMapAvailable}
-            title={mindMapBlockedReason ?? undefined}
-            aria-describedby={
-              mindMapBlockedReason !== null ? 'rdlens-target-mind-map-reason' : undefined
-            }
-            onClick={onOpenMindMap}
-            data-testid="rdlens-target-secondary-mind-map"
-          >
-            <Workflow aria-hidden="true" className="h-3.5 w-3.5" />
-            {t('research.target.secondary.mindMap')}
-          </Button>
-        ) : null}
-        {/* P6 前深入研究没有真实执行：只显示不可用原因，不建假任务、不弹确认。 */}
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="h-8 gap-1 px-2 text-xs"
-          disabled
-          aria-describedby="rdlens-target-deep-research-reason"
-          data-testid="rdlens-target-secondary-deep-research"
-        >
-          <Telescope aria-hidden="true" className="h-3.5 w-3.5" />
-          {t('research.target.secondary.deepResearch')}
-        </Button>
+      <div
+        className={
+          compact
+            ? 'flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5'
+            : 'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'
+        }
+      >
+        {secondaryButtons}
       </div>
       {mindMapBlockedReason !== null ? (
         <p
@@ -424,17 +495,113 @@ export function TargetComposer({
     </div>
   )
 
+  // #1718 F3：compact 的思维导图禁用原因内联在对应按钮旁（同一工具栏行，常态不增行）；
+  // 只有空 selected 的范围阻断属于可增长异常区；深入研究原因在状态行内（唯一 id）。
+  const compactMindMapReason =
+    mindMapBlockedReason !== null ? (
+      <p
+        id="rdlens-target-mind-map-reason"
+        className="min-w-0 text-[11px] leading-4"
+        data-testid="rdlens-target-secondary-mind-map-blocked"
+        style={{ color: 'var(--rdlens-ink-muted)' }}
+      >
+        {mindMapBlockedReason}
+      </p>
+    ) : null
+
+  const compactAux = (
+    <>
+      {secondaryBlockedReason !== null && (
+        <p
+          className="text-xs"
+          role="status"
+          style={{ color: 'var(--rdlens-warning)' }}
+          data-testid="rdlens-target-secondary-blocked"
+        >
+          {secondaryBlockedReason}
+        </p>
+      )}
+    </>
+  )
+  const hasCompactAux = secondaryBlockedReason !== null
+
+  // #1718 F3：常态空输入不是异常门禁——空输入禁用说明并入唯一状态行，不再占用
+  // 独立 alert 行；任何真实阻断（无活动会话/范围/模型/保存等）仍走可增长 alert 区。
+  const compactEmptyOnly =
+    compact &&
+    draftText.trim().length === 0 &&
+    blockingReason === null &&
+    !isAdminReadonly &&
+    !isStreaming &&
+    (!sessionWired || gate.reason === 'empty_draft')
+
+  const compactToolbarSlot = (
+    <>
+      {purposeControl}
+      {secondaryLabel}
+      {compareButton}
+      {mindMapButton}
+      {compactMindMapReason}
+      {deepResearchButton}
+    </>
+  )
+
+  const compactStatusSlot = (
+    <>
+      {compactEmptyOnly && (
+        <span
+          id="rdlens-target-composer-empty-hint"
+          className="whitespace-nowrap"
+          style={{ color: 'var(--rdlens-ink-muted)' }}
+          data-testid="rdlens-target-empty-disabled"
+        >
+          {t('research.target.composer.emptyDisabled')}
+        </span>
+      )}
+      <span
+        id="rdlens-target-composer-shortcut"
+        className="whitespace-nowrap"
+        style={{ color: 'var(--rdlens-ink-muted)' }}
+        data-testid="rdlens-target-composer-shortcut-hint"
+      >
+        {t('research.target.composer.shortcutHint')}
+      </span>
+      <span
+        id="rdlens-target-deep-research-reason"
+        className="whitespace-nowrap"
+        style={{ color: 'var(--rdlens-ink-muted)' }}
+        data-testid="rdlens-target-deep-research-reason"
+      >
+        {t('research.target.secondary.deepResearchUnavailable')}
+      </span>
+    </>
+  )
+
+  const compactDescribedBy = compactEmptyOnly
+    ? 'rdlens-target-composer-shortcut rdlens-target-composer-empty-hint'
+    : 'rdlens-target-composer-shortcut'
+
   return (
     <div
       id="rdlens-target-composer"
-      className="shrink-0"
+      className={
+        compact
+          ? 'shrink-0 space-y-1 rounded-[6px] border px-2 py-0.5'
+          : 'shrink-0'
+      }
+      style={
+        compact
+          ? { borderColor: 'var(--rdlens-line)', backgroundColor: 'var(--rdlens-paper)' }
+          : undefined
+      }
+      data-compact={compact ? 'true' : undefined}
       // A11Y-01：跳过链接指向输入区；tabIndex=-1 让片段导航真正把焦点落到
       // composer 容器（随后 Tab 进 textarea），而不只是滚动。
       tabIndex={-1}
       data-testid="rdlens-target-composer"
     >
       {compactScopeChip !== null && (
-        <div className="px-1 pb-1">
+        <div className={compact ? 'min-w-0' : 'px-1 pb-1'}>
           {/* §3.3：compact + 右栏打开 → composer 显示范围紧凑标签，点击关闭右栏
               并聚焦左栏范围控件（不在此提供第二套范围控件）。 */}
           <button
@@ -454,7 +621,7 @@ export function TargetComposer({
         </div>
       )}
       {selectionChip !== null && (
-        <div className="px-1 pb-1">
+        <div className={compact ? 'min-w-0' : 'px-1 pb-1'}>
           {/* W2 #1077/BEH-11：阅读器选段 → composer chip（独立于单篇 pin）。
               移除即清除 pending selection，后续请求不再携带 selection_context。 */}
           <div
@@ -482,12 +649,12 @@ export function TargetComposer({
           </div>
         </div>
       )}
-      {purposeControl}
+      {!compact && purposeControl}
       <ResearchDraftComposer
         editorSnapshot={sessionWired ? editorSnapshot : null}
         conversationSnapshot={conversationSnapshot}
         gate={gate}
-        gateReasonText={gateReasonText}
+        gateReasonText={compactEmptyOnly ? null : gateReasonText}
         onDraftChange={(text) => {
           if (sessionWired) {
             editor.setDraftText(text)
@@ -499,32 +666,48 @@ export function TargetComposer({
         onRetrySave={() => {
           if (sessionWired) void editor.retrySave()
         }}
+        // #1718 R12：恢复草稿能力保持可达（旧壳/目标壳共用）。
+        onRestoreDraft={editor.restoreDraft}
         selectionChip={singleChip}
         localDraftMode={!sessionWired}
         submitShortcut="mod-enter"
+        // #1718 F3：目标壳（含 compact）输入最小高度按 UI 规格 §3.4 保持 52px；
+        // 紧凑减高由 ResearchDraftComposer 的 block + outer py-0.5 提供；上限仍 170px。
         minHeightPx={52}
         maxHeightPx={170}
-        describedById="rdlens-target-composer-shortcut"
-        footerSlot={secondary}
+        describedById={compactDescribedBy}
+        footerSlot={compact ? undefined : secondary}
+        toolbarSlot={compact ? compactToolbarSlot : undefined}
+        statusSlot={compact ? compactStatusSlot : undefined}
+        auxSlot={compact && hasCompactAux ? compactAux : undefined}
+        compact={compact}
       />
       {/* F1：发送被阻断/失败的可视原因（不再静默吞掉 false）。 */}
       {sendError !== null && (
+        <div className={compact ? 'max-h-20 overflow-y-auto' : undefined}>
+          <p
+            className={
+              compact
+                ? 'text-xs font-medium'
+                : 'px-4 pt-1 text-xs font-medium'
+            }
+            role="alert"
+            style={{ color: 'var(--rdlens-warning)' }}
+            data-testid="rdlens-target-send-error"
+          >
+            {sendError}
+          </p>
+        </div>
+      )}
+      {!compact && (
         <p
-          className="px-4 pt-1 text-xs font-medium"
-          role="alert"
-          style={{ color: 'var(--rdlens-warning)' }}
-          data-testid="rdlens-target-send-error"
+          id="rdlens-target-composer-shortcut"
+          className="px-4 pb-2 text-[11px]"
+          style={{ color: 'var(--rdlens-ink-muted)' }}
         >
-          {sendError}
+          {t('research.target.composer.shortcutHint')}
         </p>
       )}
-      <p
-        id="rdlens-target-composer-shortcut"
-        className="px-4 pb-2 text-[11px]"
-        style={{ color: 'var(--rdlens-ink-muted)' }}
-      >
-        {t('research.target.composer.shortcutHint')}
-      </p>
     </div>
   )
 }

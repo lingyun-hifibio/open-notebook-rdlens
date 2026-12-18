@@ -247,3 +247,89 @@ describe('W1 契约 v1：token/refresh 可选 project 字段（D-UI-01）', () =
     expectRejected(message({ project: { name: '   ' } }), ctx())
   })
 })
+
+// ── #1718 host_topbar_v1：顶栏扩展的宿主 → 子端 offer（严格字段集合） ──
+
+describe('host_topbar_v1：host_topbar offer（#1718）', () => {
+  function topbarMessage(overrides: Record<string, unknown> = {}) {
+    return {
+      schema: PM_SCHEMA,
+      channel: CHANNEL,
+      type: 'host_topbar',
+      nonce: NONCE,
+      offer_id: 1,
+      username: 'researcher',
+      ...overrides,
+    }
+  }
+
+  it('接受合法的 host_topbar offer 并映射为 offerId/username', () => {
+    expect(validateIncomingMessage(topbarMessage(), ctx())).toEqual({
+      type: 'host_topbar',
+      offerId: 1,
+      username: 'researcher',
+    } satisfies ValidatedInboundMessage)
+  })
+
+  it('offer_id 只接受正安全整数', () => {
+    expect(
+      validateIncomingMessage(topbarMessage({ offer_id: Number.MAX_SAFE_INTEGER }), ctx()),
+    ).not.toBeNull()
+    for (const offerId of [0, -1, 1.5, '1', Number.NaN, Number.POSITIVE_INFINITY]) {
+      expectRejected(topbarMessage({ offer_id: offerId }), ctx())
+    }
+    expectRejected(topbarMessage({ offer_id: Number.MAX_SAFE_INTEGER + 1 }), ctx())
+    expectRejected(omit(topbarMessage(), 'offer_id'), ctx())
+  })
+
+  it('username 按 Unicode 码点计数 1..64，缺失/非字符串/越界一律拒绝', () => {
+    expect(validateIncomingMessage(topbarMessage({ username: 'a' }), ctx())).toEqual({
+      type: 'host_topbar',
+      offerId: 1,
+      username: 'a',
+    })
+    const sixtyFour = 'a'.repeat(64)
+    expect(validateIncomingMessage(topbarMessage({ username: sixtyFour }), ctx())).not.toBeNull()
+    // 32 个代理对 = 64 个码点（UTF-16 长度 64），合法；65 码点（长度 130）非法
+    const emoji64 = '😀'.repeat(64)
+    expect(validateIncomingMessage(topbarMessage({ username: emoji64 }), ctx())).toEqual({
+      type: 'host_topbar',
+      offerId: 1,
+      username: emoji64,
+    })
+    expectRejected(topbarMessage({ username: '😀'.repeat(65) }), ctx())
+    expectRejected(topbarMessage({ username: '' }), ctx())
+    expectRejected(topbarMessage({ username: 'a'.repeat(65) }), ctx())
+    expectRejected(topbarMessage({ username: 'a'.repeat(10000) }), ctx())
+    for (const username of [1, null, undefined, {}, ['a']]) {
+      expectRejected(topbarMessage({ username }), ctx())
+    }
+    expectRejected(omit(topbarMessage(), 'username'), ctx())
+  })
+
+  it('严格字段集合：缺失绑定字段或携带任何额外字段都整条拒绝', () => {
+    for (const key of ['schema', 'channel', 'nonce', 'type']) {
+      expectRejected(omit(topbarMessage(), key), ctx())
+    }
+    for (const extra of [
+      { token: 'research.jwt.payload' },
+      { expires_at: 1754460300 },
+      { project: { name: 'Project A' } },
+      { reason: 'temporarily_unavailable' },
+      { language: 'zh-CN' },
+      { role: 'owner' },
+      { url: 'https://example.com' },
+      { extra: true },
+    ]) {
+      expectRejected(topbarMessage(extra), ctx())
+    }
+  })
+
+  it('host_topbar offer 同样必须满足五要素绑定', () => {
+    expectRejected(topbarMessage(), ctx({ origin: 'https://evil.example.com' }))
+    expectRejected(topbarMessage(), ctx({ sourceMatches: false }))
+    expectRejected(topbarMessage(), ctx({ nonce: 'n_forged' }))
+    expectRejected(topbarMessage(), ctx({ channel: 'ch_forged' }))
+    expectRejected(topbarMessage({ schema: 'research-v9' }), ctx())
+  })
+})
