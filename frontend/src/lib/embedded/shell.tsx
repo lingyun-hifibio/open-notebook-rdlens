@@ -1,9 +1,14 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
-import { createEmbeddedSession, type EmbeddedSession, type SessionState } from './session'
+import {
+  createEmbeddedSession,
+  type EmbeddedSession,
+  type HostTopbarActionRequest,
+  type SessionState,
+} from './session'
 import type { SessionRuntime, SessionRuntimeTransport } from '@/lib/research/session-runtime'
 import { createSessionRuntimeTransport } from '@/lib/research/session-runtime-transport'
 import { createContext, useContext } from 'react'
@@ -65,6 +70,15 @@ export function ResearchWorkspaceShell({
   const runtimeHandleRef = useRef<SessionRuntime | null>(null)
   const setEmbeddedTheme = useThemeStore((s) => s.setEmbeddedTheme)
 
+  // #1718 host_topbar_v1：稳定的宿主动作/就绪上报入口（通过 sessionRef 委托给
+  // 当前会话；无会话/未认证/无有效 offer 时由 session 静默拒绝，不伪造结果）。
+  const requestTopbarAction = useCallback((request: HostTopbarActionRequest): boolean => {
+    return sessionRef.current?.requestTopbarAction(request) ?? false
+  }, [])
+  const setTopbarAvailable = useCallback((available: boolean): void => {
+    sessionRef.current?.setTopbarAvailable(available)
+  }, [])
+
   // RWV2-50（RDLens #363）：父页主题仅在 authenticated 会话存续期间应用；
   // 离开 authenticated（logout/error/destroyed/卸载）一律还原独立 fallback。
   // 派生值不变时 store 侧 early-return，无冗余通知。
@@ -103,6 +117,18 @@ export function ResearchWorkspaceShell({
       parentOrigin: allowedOrigins[0],
     })
     sessionRef.current = session
+    // #1718 host_topbar_v1：页面可见性变化只影响周期确认（后台不确认，
+    // 恢复可见重新确认）；pagehide 永久作废当前 offer 并尽力回报
+    // offer_invalidated（不阻止卸载）。
+    const handleVisibilityChange = (): void => {
+      session.setPageVisible(document.visibilityState !== 'hidden')
+    }
+    const handlePageHide = (): void => {
+      session.invalidateTopbar()
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('pagehide', handlePageHide)
+    handleVisibilityChange()
     const initialState = session.getState()
     setState(initialState)
     const previousStateRef = { current: initialState as SessionState }
@@ -135,6 +161,8 @@ export function ResearchWorkspaceShell({
       setState(next)
     })
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('pagehide', handlePageHide)
       unsubscribe()
       session.destroy()
     }
@@ -222,6 +250,10 @@ export function ResearchWorkspaceShell({
               <ResearchHostProvider
                 language={embeddedLanguage}
                 projectName={state.embeddedProjectName ?? null}
+                topbar={state.status === 'authenticated' ? (state.hostTopbar ?? null) : null}
+                authenticated={state.status === 'authenticated'}
+                requestTopbarAction={requestTopbarAction}
+                setTopbarAvailable={setTopbarAvailable}
               >
                 {errorPanel ?? children}
               </ResearchHostProvider>

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ComponentProps } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -98,6 +99,8 @@ const conversationFixture = vi.hoisted(() => ({
     releaseDocument: vi.fn(),
   },
   sessions: null as UseResearchSessionsResult | null,
+  // #1718 R13：当前会话元信息（标题/受限可见性），默认 null 保持既有用例。
+  sessionMeta: null as TargetConversationState['sessionMeta'],
 }))
 
 const ingest = vi.hoisted(() => vi.fn())
@@ -665,7 +668,7 @@ vi.mock('./use-target-conversation', async () => {
         backgroundNotice: null,
         resolveChatOrigin: async () => null,
         conversation: null,
-        sessionMeta: null,
+        sessionMeta: conversationFixture.sessionMeta,
         sessionCards: [],
         submissionLookup: null,
         markerWriteFailed: false,
@@ -990,6 +993,7 @@ function ScopeProbe() {
 function renderShell(
   projectName: string | null = 'Project Alpha',
   role: 'owner' | 'admin_readonly' = 'owner',
+  hostOptions: Partial<ComponentProps<typeof ResearchHostProvider>> = {},
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -998,7 +1002,7 @@ function renderShell(
     <QueryClientProvider client={queryClient}>
       <ResearchWorkspaceProvider projectId="proj_1" role={role} userId="user_1">
         <ResearchScopeProvider userId="user_1" projectId="proj_1">
-          <ResearchHostProvider projectName={projectName}>
+          <ResearchHostProvider projectName={projectName} {...hostOptions}>
             <TargetShell />
             <ScopeProbe />
           </ResearchHostProvider>
@@ -1025,6 +1029,7 @@ beforeEach(() => {
   conversationFixture.flags.activeRef = null
   conversationFixture.flags.turns = []
   conversationFixture.lastOptions = null
+  conversationFixture.sessionMeta = null
   d1eFixture.ready = false
   sourceMediaFixture.calls.length = 0
   sourceMediaFixture.result.detailStatus = 'ready'
@@ -2508,5 +2513,202 @@ describe('#1482 思维导图入口电接线', () => {
     expect(screen.getByTestId('rdlens-mind-map-panel')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('rdlens-target-secondary-back'))
     expect(screen.getByTestId('rdlens-target-conversation')).toBeInTheDocument()
+  })
+})
+
+describe('#1718 PR-1 统一顶栏与宿主顶栏协议显示', () => {
+  it('真实会话标题与历史/新对话门禁、可访问名称迁移到统一顶栏', async () => {
+    conversationFixture.sessionMeta = { title: 'Conversation One', recordVisibility: 'visible' }
+    renderShell()
+    const topbar = screen.getByTestId('rdlens-target-topbar')
+    const title = within(topbar).getByTestId('rdlens-target-topbar-conversation-title')
+    expect(title).toHaveTextContent('Conversation One')
+    expect(title).toHaveAttribute('title', 'Conversation One')
+    expect(title).toHaveAttribute('aria-label', 'Conversation One')
+
+    const history = within(topbar).getByTestId('rdlens-target-topbar-history-trigger')
+    expect(history).not.toBeDisabled()
+    expect(history).toHaveAttribute('aria-label', 'research.target.topbar.conversationHistory')
+    fireEvent.click(history)
+    await waitFor(() =>
+      expect(screen.getByTestId('rdlens-target-right-pane')).toHaveAttribute(
+        'data-pane-kind',
+        'conversations',
+      ),
+    )
+    expect(history).toHaveAttribute('aria-expanded', 'true')
+
+    const create = within(topbar).getByTestId('rdlens-target-topbar-new-conversation')
+    expect(create).toHaveAttribute('aria-label', 'research.target.topbar.newConversation')
+    fireEvent.click(create)
+    expect(conversationFixture.newSession).toHaveBeenCalledTimes(1)
+
+    // 对话历史与资料搜索历史的可访问名称必须区分；搜索历史严格能力门禁。
+    expect(within(topbar).queryByTestId('rdlens-target-search-history')).toBeNull()
+    cleanup()
+    searchHistoryFixture.capability = true
+    renderShell()
+    const freshTopbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(freshTopbar).getByTestId('rdlens-target-topbar-history-trigger')).toHaveAttribute(
+      'aria-label',
+      'research.target.topbar.conversationHistory',
+    )
+    expect(within(freshTopbar).getByTestId('rdlens-target-search-history')).toHaveAttribute(
+      'aria-label',
+      'research.searchHistory.title',
+    )
+  })
+
+  it('loading / 会话不可用 / 不可创建 / creating 时迁移原门禁与可见原因', () => {
+    conversationFixture.sessions = sessionFixture({ loading: true })
+    renderShell()
+    let topbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-trigger')).toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-conversation')).toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-reason')).toHaveTextContent(
+      'research.target.conversation.loading',
+    )
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-reason')).toHaveTextContent(
+      'research.target.conversation.loading',
+    )
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-trigger')).toHaveAttribute(
+      'aria-describedby',
+      'rdlens-target-topbar-history-reason',
+    )
+
+    cleanup()
+    conversationFixture.sessions = { ...sessionFixture(), canCreate: false }
+    renderShell()
+    topbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-trigger')).not.toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-conversation')).toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-reason')).toHaveTextContent(
+      'research.target.conversation.newUnavailable',
+    )
+
+    cleanup()
+    conversationFixture.sessions = { ...sessionFixture(), creating: true }
+    renderShell()
+    topbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-conversation')).toBeDisabled()
+
+    cleanup()
+    conversationFixture.sessions = null
+    renderShell()
+    topbar = screen.getByTestId('rdlens-target-topbar')
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-trigger')).toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-conversation')).toBeDisabled()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-history-reason')).toHaveTextContent(
+      'research.target.conversation.sessionUnavailable',
+    )
+    expect(within(topbar).getByTestId('rdlens-target-topbar-new-reason')).toHaveTextContent(
+      'research.target.conversation.newUnavailable',
+    )
+  })
+
+  it('R13 受限会话：顶栏标题恒为占位，可见文案/title/aria-label 不泄露真实标题', () => {
+    conversationFixture.sessionMeta = { title: 'Top Secret Title', recordVisibility: 'restricted' }
+    renderShell()
+    const topbar = screen.getByTestId('rdlens-target-topbar')
+    const title = within(topbar).getByTestId('rdlens-target-topbar-conversation-title')
+    expect(title).toHaveTextContent('Restricted conversation')
+    expect(title).toHaveAttribute('title', 'Restricted conversation')
+    expect(title).toHaveAttribute('aria-label', 'Restricted conversation')
+    expect(topbar.textContent).not.toContain('Top Secret Title')
+    expect(topbar.innerHTML).not.toContain('Top Secret Title')
+  })
+
+  it('次级视图不呈现历史/新对话入口，返回对话视图后恢复', () => {
+    mindMapFixture.read = true
+    mindMapFixture.create = true
+    renderShell()
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-mind-map'))
+    expect(screen.getByTestId('rdlens-target-secondary-mindmap')).toBeInTheDocument()
+    expect(screen.queryByTestId('rdlens-target-topbar-history-trigger')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-topbar-new-conversation')).toBeNull()
+    fireEvent.click(screen.getByTestId('rdlens-target-secondary-back'))
+    expect(screen.getByTestId('rdlens-target-topbar-history-trigger')).toBeInTheDocument()
+  })
+
+  it('从统一顶栏打开对话历史，Esc 关闭后焦点回到顶栏触发控件', async () => {
+    renderShell()
+    const trigger = screen.getByTestId('rdlens-target-topbar-history-trigger')
+    trigger.focus()
+    fireEvent.click(trigger)
+    const close = await screen.findByTestId('rdlens-target-right-pane-close')
+    await waitFor(() => expect(document.activeElement).toBe(close))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+  })
+
+  it('旧宿主未协商 host_topbar 时不呈现伪宿主控制', () => {
+    const requestTopbarAction = vi.fn(() => false)
+    renderShell('Project Alpha', 'owner', { requestTopbarAction })
+    expect(screen.queryByTestId('rdlens-target-topbar-back')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-topbar-language')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-topbar-username')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-topbar-logout')).toBeNull()
+    expect(requestTopbarAction).not.toHaveBeenCalled()
+  })
+
+  it('已协商 host_topbar：呈现返回/语言/用户名/退出，仅请求宿主有限动作', () => {
+    const requestTopbarAction = vi.fn(() => true)
+    renderShell('Project Alpha', 'owner', {
+      topbar: { offerId: 7, username: 'Dr. Alice Very Long Username', ready: true },
+      language: 'zh-CN',
+      requestTopbarAction,
+    })
+    const topbar = screen.getByTestId('rdlens-target-topbar')
+    const username = within(topbar).getByTestId('rdlens-target-topbar-username')
+    expect(username).toHaveTextContent('Dr. Alice Very Long Username')
+    expect(username).toHaveAttribute('title', 'Dr. Alice Very Long Username')
+    expect(username).toHaveAttribute('aria-label', 'Dr. Alice Very Long Username')
+    expect(username.className).toContain('truncate')
+
+    const language = within(topbar).getByTestId('rdlens-target-topbar-language')
+    expect(language).toHaveTextContent('research.target.topbar.languageZh')
+    expect(language).toHaveAttribute('aria-label', 'research.target.topbar.language')
+    fireEvent.click(language)
+    expect(requestTopbarAction).toHaveBeenLastCalledWith({ action: 'set_language', language: 'en-US' })
+
+    fireEvent.click(within(topbar).getByTestId('rdlens-target-topbar-back'))
+    expect(requestTopbarAction).toHaveBeenLastCalledWith({ action: 'back' })
+    fireEvent.click(within(topbar).getByTestId('rdlens-target-topbar-logout'))
+    expect(requestTopbarAction).toHaveBeenLastCalledWith({ action: 'logout' })
+    expect(requestTopbarAction).toHaveBeenCalledTimes(3)
+  })
+
+  it('语言控件显示宿主下发的 en-US 偏好并请求切回 zh-CN', () => {
+    const requestTopbarAction = vi.fn(() => true)
+    renderShell('Project Alpha', 'owner', {
+      topbar: { offerId: 2, username: 'alice', ready: true },
+      language: 'en-US',
+      requestTopbarAction,
+    })
+    const language = screen.getByTestId('rdlens-target-topbar-language')
+    expect(language).toHaveTextContent('research.target.topbar.languageEn')
+    fireEvent.click(language)
+    expect(requestTopbarAction).toHaveBeenLastCalledWith({ action: 'set_language', language: 'zh-CN' })
+  })
+
+  it('宽屏阅读器遮蔽顶栏时撤销就绪，关闭后恢复，卸载撤销', async () => {
+    d1eFixture.ready = true
+    const setTopbarAvailable = vi.fn()
+    const ui = renderShell('Project Alpha', 'owner', {
+      topbar: { offerId: 1, username: 'alice', ready: true },
+      setTopbarAvailable,
+    })
+    await waitFor(() => expect(setTopbarAvailable).toHaveBeenLastCalledWith(true))
+    fireEvent.click(screen.getByTestId('simulate-citation'))
+    await screen.findByTestId('rdlens-target-right-pane')
+    fireEvent.click(screen.getByTestId('rdlens-target-open-original'))
+    await screen.findByTestId('rdlens-target-reader')
+    await waitFor(() => expect(setTopbarAvailable).toHaveBeenLastCalledWith(false))
+    fireEvent.click(screen.getByTestId('fake-reader-close'))
+    await waitFor(() => expect(screen.queryByTestId('rdlens-target-reader')).toBeNull())
+    await waitFor(() => expect(setTopbarAvailable).toHaveBeenLastCalledWith(true))
+    ui.unmount()
+    expect(setTopbarAvailable).toHaveBeenLastCalledWith(false)
   })
 })
