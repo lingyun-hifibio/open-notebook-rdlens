@@ -116,6 +116,7 @@ afterEach(() => {
   clearResearchToken()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
+  document.documentElement.removeAttribute('lang')
 })
 
 describe('ResearchWorkspaceShell · 宿主语言（D-UI-02）', () => {
@@ -189,6 +190,80 @@ describe('ResearchWorkspaceShell · 宿主语言（D-UI-02）', () => {
     expect(translateMock.setLanguage).not.toHaveBeenCalled()
     // 未认证时仍渲染加载态（子树的宿主上下文尚未挂载）。
     expect(screen.queryByTestId('host-language')).toBeNull()
+  })
+
+  it('#1718 a11y：宿主 zh-CN 冷启动（首帧 html lang="en"）→ language 消息后 fork documentElement.lang 同步为 zh-CN', () => {
+    // Next root layout 的首帧 HTML 固定 lang="en"；宿主语言只在 token 之后的
+    // language 消息里到达。收到并应用 zh-CN 后，fork 文档的 <html lang> 必须
+    // 跟随当前活动语言，而不是停在首帧的 en。
+    document.documentElement.lang = 'en'
+    const captures = stubParentWindow()
+    render(
+      <ResearchWorkspaceShell transport={null}>
+        <HostProbe />
+      </ResearchWorkspaceShell>,
+    )
+    const ready = captures.posted[0].data
+    dispatchMessage(tokenMessage(ready))
+    // token 之后、language 之前不得凭空改变方向；仍为嵌入式默认 en。
+    expect(document.documentElement.lang).toBe('en')
+
+    dispatchMessage({
+      schema: 'research-v0',
+      channel: ready.channel,
+      type: 'language',
+      nonce: ready.nonce,
+      language: 'zh-CN',
+    })
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(screen.getByTestId('host-language')).toHaveTextContent('zh-CN')
+  })
+
+  it('#1718 a11y：运行中切换宿主语言 en-US ↔ zh-CN → fork documentElement.lang 跟随当前活动语言', () => {
+    document.documentElement.lang = 'en'
+    const captures = stubParentWindow()
+    render(
+      <ResearchWorkspaceShell transport={null}>
+        <HostProbe />
+      </ResearchWorkspaceShell>,
+    )
+    const ready = captures.posted[0].data
+    dispatchMessage(tokenMessage(ready))
+    const applyLanguage = (language: string) => {
+      dispatchMessage({
+        schema: 'research-v0',
+        channel: ready.channel,
+        type: 'language',
+        nonce: ready.nonce,
+        language,
+      })
+    }
+
+    applyLanguage('zh-CN')
+    expect(document.documentElement.lang).toBe('zh-CN')
+    applyLanguage('en-US')
+    expect(document.documentElement.lang).toBe('en-US')
+    applyLanguage('zh-CN')
+    expect(document.documentElement.lang).toBe('zh-CN')
+  })
+
+  it('#1718 a11y：未认证的 language 消息不改写 documentElement.lang（fail-closed）', () => {
+    document.documentElement.lang = 'en'
+    const captures = stubParentWindow()
+    render(
+      <ResearchWorkspaceShell transport={null}>
+        <HostProbe />
+      </ResearchWorkspaceShell>,
+    )
+    const ready = captures.posted[0].data
+    dispatchMessage({
+      schema: 'research-v0',
+      channel: ready.channel,
+      type: 'language',
+      nonce: ready.nonce,
+      language: 'zh-CN',
+    })
+    expect(document.documentElement.lang).toBe('en')
   })
 })
 

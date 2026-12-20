@@ -96,6 +96,9 @@ export function ResearchWorkspaceShell({
     state?.status === 'authenticated' ? (state.embeddedLanguage ?? null) : null
   useEffect(() => {
     if (embeddedLanguage === null) return
+    // #1718 a11y：宿主语言变化时同步 fork 文档的 <html lang>，使屏幕阅读器
+    // 等按当前活动语言朗读；仅在 authenticated 后赋值，未认证保持首帧 en。
+    document.documentElement.lang = embeddedLanguage
     void setLanguage(embeddedLanguage)
   }, [embeddedLanguage, setLanguage])
 
