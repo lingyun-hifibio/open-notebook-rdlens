@@ -15,7 +15,7 @@ import type {
   ResearchConversationSnapshot,
 } from '@/lib/research/types'
 import type { ResearchSessionRef } from '@/lib/research/session-contract'
-import { Profiler, useState } from 'react'
+import { Profiler, useState, type ReactNode } from 'react'
 import { userErrorMessageKey, RESEARCH_GENERIC_ERROR_KEY } from '@/lib/research/errors'
 import type { ResearchBackgroundNotice, ResearchChatSelection, ResearchChatTurn } from '@/lib/hooks/use-research-chat'
 import type {
@@ -24,6 +24,7 @@ import type {
   ResearchJob,
 } from '@/lib/research/types'
 import type { WireSelectionProjection } from '@/lib/research/session-contract'
+import type { TargetFollowTailNotice } from './target/use-target-conversation'
 
 // 复审 F03：测试环境的通用 t() 只返回 key，无法发现模板占位符未填充。
 // 本文件对 `research.selection.chip` 使用与 en-US 同形的模板并真实插值；
@@ -1567,6 +1568,13 @@ describe('ResearchChatPanel · PR-4 修复轮（P1-1/P1-2/F3/F4）', () => {
     sendDisabled = false,
     blockedHint,
     nullSnapshot = false,
+    contentSlot,
+    targetCompact,
+    viewGeneration,
+    followTailNotice,
+    onRegisterPositionFlush,
+    onConsumeFollowTailNotice,
+    onUserScrollTakeover,
   }: {
     onSend?: (query: string) => Promise<boolean>
     onSendCoverage?: (query: string, snapshot: ResearchScopeSnapshot) => Promise<CoverageSubmitOutcome>
@@ -1580,6 +1588,13 @@ describe('ResearchChatPanel · PR-4 修复轮（P1-1/P1-2/F3/F4）', () => {
     sendDisabled?: boolean
     blockedHint?: string
     nullSnapshot?: boolean
+    contentSlot?: ReactNode
+    targetCompact?: boolean
+    viewGeneration?: number
+    followTailNotice?: TargetFollowTailNotice | null
+    onRegisterPositionFlush?: (flush: () => void) => () => void
+    onConsumeFollowTailNotice?: (notice: TargetFollowTailNotice | null) => boolean
+    onUserScrollTakeover?: () => void
   }) {
     const [snapshot, setSnapshot] = useState<EditorSnapshot>(() => ({
       ...createEditorState({ ref: REF2, writerId: 'writer-2', transportAvailable: true }),
@@ -1621,6 +1636,13 @@ describe('ResearchChatPanel · PR-4 修复轮（P1-1/P1-2/F3/F4）', () => {
               onChatAnchorChange={onChatAnchorChange}
               onFlushPosition={onFlushPosition}
               surfaceActive={surfaceActive}
+              contentSlot={contentSlot}
+              targetCompact={targetCompact}
+              viewGeneration={viewGeneration}
+              followTailNotice={followTailNotice}
+              onRegisterPositionFlush={onRegisterPositionFlush}
+              onConsumeFollowTailNotice={onConsumeFollowTailNotice}
+              onUserScrollTakeover={onUserScrollTakeover}
             />
           </ResearchScopeProvider>
         </ResearchWorkspaceProvider>
@@ -2044,6 +2066,211 @@ describe('ResearchChatPanel · PR-4 修复轮（P1-1/P1-2/F3/F4）', () => {
     )
     expect(screen.getByTestId('scope-mode-all')).toBeDisabled()
   })
+
+  it('#1718 R21/R22 contentSlot 渲染进 chat-messages 首部；compact 只收紧消息流', () => {
+    render(
+      <Harness
+        targetCompact
+        contentSlot={<div data-testid="target-slot-content">slot</div>}
+      />,
+    )
+    const scroll = screen.getByTestId('chat-messages')
+    expect(scroll.firstElementChild).toBe(screen.getByTestId('target-slot-content'))
+    expect(scroll.className).toContain('overflow-y-auto')
+    expect(scroll.className).toContain('space-y-3')
+    expect(scroll.className).toContain('p-3')
+    expect(scroll.closest('[data-target-compact="true"]')).not.toBeNull()
+  })
+
+  it('#1718 R21 默认调用不标记 compact、消息流保持旧间距', () => {
+    render(<Harness />)
+    const scroll = screen.getByTestId('chat-messages')
+    expect(scroll.className).toContain('space-y-4')
+    expect(scroll.className).toContain('p-4')
+    expect(scroll.closest('[data-target-compact="true"]')).toBeNull()
+  })
+
+  it('#1718 R21 注册 position flush：宿主调用即触发当前面板 onFlushPosition，卸载反注册', () => {
+    const onFlushPosition = vi.fn()
+    const unregister = vi.fn()
+    let registered: (() => void) | null = null
+    const onRegisterPositionFlush = vi.fn((flush: () => void) => {
+      registered = flush
+      return unregister
+    })
+    const view = render(
+      <Harness
+        onFlushPosition={onFlushPosition}
+        onRegisterPositionFlush={onRegisterPositionFlush}
+      />,
+    )
+    expect(onRegisterPositionFlush).toHaveBeenCalledTimes(1)
+    expect(registered).not.toBeNull()
+    act(() => {
+      registered?.()
+    })
+    expect(onFlushPosition).toHaveBeenCalledTimes(1)
+    view.unmount()
+    expect(unregister).toHaveBeenCalled()
+  })
+
+  it('#1718 R22 跟尾通知仅面板可见时消费一次；消费成功才滚到底', async () => {
+    const onConsumeFollowTailNotice = vi.fn(() => true)
+    const notice = {
+      seq: 7,
+      projectId: PROJECT_ID,
+      identityKey: 'u1:proj',
+      sessionId: 'sess-2',
+      sessionKey: 'global|proj',
+      generation: 3,
+      controller: {} as never,
+      editorController: null,
+      takeoverSeq: 0,
+    } as unknown as TargetFollowTailNotice
+    const baseProps = {
+      onConsumeFollowTailNotice,
+      followTailNotice: notice,
+      viewGeneration: 3,
+      turns: [turn({ id: 't1', role: 'assistant', content: '回答', serverMessageId: 'm1' })],
+      anchor: null,
+    }
+    const view = render(<Harness {...baseProps} surfaceActive={false} />)
+    expect(onConsumeFollowTailNotice).not.toHaveBeenCalled()
+    const chatScroll = screen.getByTestId('chat-messages')
+    Object.defineProperty(chatScroll, 'scrollHeight', { value: 900, configurable: true })
+    view.rerender(<Harness {...baseProps} surfaceActive />)
+    await waitFor(() => expect(onConsumeFollowTailNotice).toHaveBeenCalledTimes(1))
+    expect(onConsumeFollowTailNotice).toHaveBeenCalledWith(notice)
+    expect(chatScroll.scrollTop).toBe(900)
+    // 同一 seq 重新渲染不重复消费。
+    view.rerender(
+      <Harness {...baseProps} surfaceActive followTailNotice={{ ...notice }} />,
+    )
+    expect(onConsumeFollowTailNotice).toHaveBeenCalledTimes(1)
+  })
+
+  it('#1718 R22 用户滚动接管上报（不依赖跟尾通知）', () => {
+    const onUserScrollTakeover = vi.fn()
+    render(
+      <Harness
+        onChatAnchorChange={vi.fn()}
+        onUserScrollTakeover={onUserScrollTakeover}
+      />,
+    )
+    fireEvent.scroll(screen.getByTestId('chat-messages'))
+    expect(onUserScrollTakeover).toHaveBeenCalledTimes(1)
+  })
+
+  it('#1718 F1 跟尾滚底按浏览器夹取后的实际 scrollTop 识别为程序化滚动，不误判为用户接管', async () => {
+    const onUserScrollTakeover = vi.fn()
+    const onChatAnchorChange = vi.fn()
+    const onConsumeFollowTailNotice = vi.fn(() => true)
+    const notice = {
+      seq: 8,
+      projectId: PROJECT_ID,
+      identityKey: 'u1:proj',
+      sessionId: 'sess-2',
+      sessionKey: 'global|proj',
+      generation: 3,
+      controller: {} as never,
+      editorController: null,
+      takeoverSeq: 0,
+    } as unknown as TargetFollowTailNotice
+    const baseProps = {
+      onConsumeFollowTailNotice,
+      followTailNotice: notice,
+      viewGeneration: 3,
+      onUserScrollTakeover,
+      onChatAnchorChange,
+      turns: [turn({ id: 't-live', role: 'user', content: '新问题' })],
+      anchor: null,
+    }
+    const view = render(<Harness {...baseProps} surfaceActive={false} />)
+    const chatScroll = screen.getByTestId('chat-messages')
+    Object.defineProperty(chatScroll, 'scrollHeight', { value: 900, configurable: true })
+    Object.defineProperty(chatScroll, 'clientHeight', { value: 300, configurable: true })
+    let scrollTopValue = 0
+    Object.defineProperty(chatScroll, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopValue,
+      set: (value: number) => {
+        // 模拟真实浏览器：scrollTop 被夹取到 scrollHeight - clientHeight。
+        scrollTopValue = Math.max(0, Math.min(value, 900 - 300))
+      },
+    })
+    view.rerender(<Harness {...baseProps} surfaceActive />)
+    await waitFor(() => expect(onConsumeFollowTailNotice).toHaveBeenCalledTimes(1))
+    expect(scrollTopValue).toBe(600)
+
+    // 异步 scroll 事件按程序化滚动处理，不触发用户接管、不清 pending。
+    fireEvent.scroll(chatScroll)
+    expect(onUserScrollTakeover).not.toHaveBeenCalled()
+
+    // pending 仍在：稳定 serverMessageId 回填后仍能结算 follow_tail。
+    view.rerender(
+      <Harness
+        {...baseProps}
+        surfaceActive
+        turns={[
+          turn({ id: 't1', role: 'assistant', content: '回答', serverMessageId: 'm1' }),
+        ]}
+      />,
+    )
+    await waitFor(() =>
+      expect(onChatAnchorChange).toHaveBeenCalledWith({
+        messageId: 'm1',
+        offsetPx: 0,
+        followTail: true,
+      }),
+    )
+    expect(onUserScrollTakeover).not.toHaveBeenCalled()
+  })
+
+  it('#1718 F1 跟尾滚底后用户真实上滚仍触发接管', async () => {
+    const onUserScrollTakeover = vi.fn()
+    const onConsumeFollowTailNotice = vi.fn(() => true)
+    const notice = {
+      seq: 9,
+      projectId: PROJECT_ID,
+      identityKey: 'u1:proj',
+      sessionId: 'sess-2',
+      sessionKey: 'global|proj',
+      generation: 3,
+      controller: {} as never,
+      editorController: null,
+      takeoverSeq: 0,
+    } as unknown as TargetFollowTailNotice
+    const baseProps = {
+      onConsumeFollowTailNotice,
+      followTailNotice: notice,
+      viewGeneration: 3,
+      onUserScrollTakeover,
+      turns: [turn({ id: 't1', role: 'assistant', content: '回答', serverMessageId: 'm1' })],
+      anchor: null,
+    }
+    const view = render(<Harness {...baseProps} surfaceActive={false} />)
+    const chatScroll = screen.getByTestId('chat-messages')
+    Object.defineProperty(chatScroll, 'scrollHeight', { value: 900, configurable: true })
+    Object.defineProperty(chatScroll, 'clientHeight', { value: 300, configurable: true })
+    let scrollTopValue = 0
+    Object.defineProperty(chatScroll, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopValue,
+      set: (value: number) => {
+        scrollTopValue = Math.max(0, Math.min(value, 900 - 300))
+      },
+    })
+    view.rerender(<Harness {...baseProps} surfaceActive />)
+    await waitFor(() => expect(onConsumeFollowTailNotice).toHaveBeenCalledTimes(1))
+    expect(scrollTopValue).toBe(600)
+    fireEvent.scroll(chatScroll)
+    expect(onUserScrollTakeover).not.toHaveBeenCalled()
+
+    // 真实用户上滚：scrollTop 离开程序化期望位置 → 触发接管。
+    scrollTopValue = 180
+    fireEvent.scroll(chatScroll)
+    expect(onUserScrollTakeover).toHaveBeenCalledTimes(1)
+  })
 })
 
 // ── PR-5b（§4.2-4/§6.7/§6.9/§7.3/§9.6）：会话头部、解释 UI 与 Coverage 隔离 ──
@@ -2096,6 +2323,9 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
     onRetryWithPurpose,
     submissionStatusPlacement,
     wrapPanel,
+    draftText = '',
+    onSendSession = vi.fn(async () => true),
+    onConsumeFollowTailNotice,
   }: {
     sessionMeta?: ResearchChatSessionMeta | null
     submissionLookup?: ResearchSubmissionLookupSnapshot | null
@@ -2104,6 +2334,9 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
     onSendCoverage?: (q: string, snapshot: ResearchScopeSnapshot) => Promise<CoverageSubmitOutcome>
     conversation?: ConversationController
     onRetryWithPurpose?: (query: string) => Promise<boolean>
+    draftText?: string
+    onSendSession?: (query: string, selection: ResearchChatSelection) => Promise<boolean>
+    onConsumeFollowTailNotice?: (notice: TargetFollowTailNotice | null) => boolean
     /** #1234（R-14）：提交状态卡位置（目标壳传 scrolled）。 */
     submissionStatusPlacement?: 'pinned' | 'scrolled'
     /** 可选的 React 包装（如 Profiler），用于断言每次 commit 的 DOM 状态。 */
@@ -2125,6 +2358,8 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
                 ...createEditorState({ ref: REF, writerId: 'w-1', transportAvailable: true }),
                 phase: 'ready',
                 loading: false,
+                draftText,
+                dirty: draftText.length > 0,
                 baseScope: { mode: 'selected' as const, sourceIds: ['src_1'], singleSourceId: null },
               }}
               conversation={conversation}
@@ -2133,7 +2368,8 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
               submissionLookup={submissionLookup}
               markerWriteFailed={markerWriteFailed}
               onRetryWithPurpose={onRetryWithPurpose}
-              onSendSession={vi.fn(async () => true)}
+              onSendSession={onSendSession}
+              onConsumeFollowTailNotice={onConsumeFollowTailNotice}
               scopeSources={[{ sourceId: 'src_1', title: 'Paper One' }]}
               scopeNotes={[]}
               onChangeScope={vi.fn()}
@@ -2156,6 +2392,33 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
   afterEach(() => {
     cleanup()
     localStorage.clear()
+  })
+
+  it('#1718 R21/R22 宿主跟尾消费接线：发送成功 Promise 不直接滚底；旧调用无消费回调时保留原行为', async () => {
+    let resolveSend: ((value: boolean) => void) | null = null
+    const onSendSession = vi.fn(
+      () => new Promise<boolean>((resolve) => { resolveSend = resolve }),
+    )
+    const onConsumeFollowTailNotice = vi.fn(() => true)
+    renderSessionPanel({ draftText: '问题', onSendSession, onConsumeFollowTailNotice })
+    const scroll = screen.getByTestId('chat-messages')
+    Object.defineProperty(scroll, 'scrollHeight', { value: 900, configurable: true })
+    fireEvent.click(screen.getByTestId('chat-send'))
+    await waitFor(() => expect(onSendSession).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      resolveSend?.(true)
+      await Promise.resolve()
+    })
+    // 宿主接线：只等校验后的 followTailNotice 消费，不按 Promise 直接滚底。
+    expect(scroll.scrollTop).toBe(0)
+    expect(onConsumeFollowTailNotice).not.toHaveBeenCalled()
+    cleanup()
+    // 旧调用（无 onConsumeFollowTailNotice）保持既有 Promise 后滚底行为。
+    renderSessionPanel({ draftText: '旧调用', onSendSession: vi.fn(async () => true) })
+    const legacyScroll = screen.getByTestId('chat-messages')
+    Object.defineProperty(legacyScroll, 'scrollHeight', { value: 900, configurable: true })
+    fireEvent.click(screen.getByTestId('chat-send'))
+    await waitFor(() => expect(legacyScroll.scrollTop).toBe(900))
   })
 
   it('§4.2-4：detail 同响应到达即渲染真实标题，整段渲染 never 出现占位/加载态', async () => {

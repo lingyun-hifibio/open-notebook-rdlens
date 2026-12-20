@@ -36,6 +36,32 @@ export const HOST_LANGUAGES = ['zh-CN', 'en-US'] as const
 
 export type HostLanguage = (typeof HOST_LANGUAGES)[number]
 
+/** #1718 host_topbar_v1：宿主可请求的有限顶栏动作。 */
+export const HOST_TOPBAR_ACTIONS = ['back', 'logout', 'set_language'] as const
+
+export type HostTopbarActionName = (typeof HOST_TOPBAR_ACTIONS)[number]
+
+/** #1718 host_topbar_v1：子端 false 的两种原因（语义不同，必须明确区分）。 */
+export const HOST_TOPBAR_FALSE_REASONS = [
+  'temporarily_unavailable',
+  'offer_invalidated',
+] as const
+
+export type HostTopbarFalseReason = (typeof HOST_TOPBAR_FALSE_REASONS)[number]
+
+/** #1718：username 边界（按 Unicode 码点计数 1..64）。 */
+export const HOST_TOPBAR_USERNAME_MIN_LENGTH = 1
+export const HOST_TOPBAR_USERNAME_MAX_LENGTH = 64
+
+const HOST_TOPBAR_OFFER_KEYS = [
+  'schema',
+  'channel',
+  'nonce',
+  'type',
+  'offer_id',
+  'username',
+] as const
+
 /** 宿主项目可读名（D-UI-01）：1..200 字符，不做 further 语义推断。 */
 export interface HostProject {
   name: string
@@ -64,6 +90,8 @@ export type ValidatedInboundMessage =
   | { type: 'theme'; theme: 'light' | 'dark' }
   /** W1 契约 v1（D-UI-02）：宿主级语言偏好（additive） */
   | { type: 'language'; language: HostLanguage }
+  /** #1718 host_topbar_v1：宿主顶栏接管 offer（additive，严格字段集合） */
+  | { type: 'host_topbar'; offerId: number; username: string }
 
 /** 项目名边界（1..200 chars）；超界视为非法载荷。 */
 export const HOST_PROJECT_NAME_MIN_LENGTH = 1
@@ -71,6 +99,21 @@ export const HOST_PROJECT_NAME_MAX_LENGTH = 200
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+/** 按 Unicode 码点计数（代理对算 1 个字符）。 */
+function codePointLength(value: string): number {
+  return Array.from(value).length
+}
+
+function hasExactKeys(data: Record<string, unknown>, expected: readonly string[]): boolean {
+  const keys = Object.keys(data)
+  if (keys.length !== expected.length) return false
+  return keys.every((key) => expected.includes(key))
 }
 
 /**
@@ -170,6 +213,30 @@ export function validateIncomingMessage(
         return null
       }
       return { type: 'language', language: data.language as HostLanguage }
+    case 'host_topbar': {
+      // #1718 host_topbar_v1：严格字段集合 + 有界类型（非法 → 整条静默拒绝）。
+      if (!hasExactKeys(data, HOST_TOPBAR_OFFER_KEYS)) {
+        return null
+      }
+      if (!isPositiveSafeInteger(data.offer_id)) {
+        return null
+      }
+      if (typeof data.username !== 'string') {
+        return null
+      }
+      const length = codePointLength(data.username)
+      if (
+        length < HOST_TOPBAR_USERNAME_MIN_LENGTH ||
+        length > HOST_TOPBAR_USERNAME_MAX_LENGTH
+      ) {
+        return null
+      }
+      return {
+        type: 'host_topbar',
+        offerId: data.offer_id,
+        username: data.username,
+      }
+    }
     default:
       return null
   }

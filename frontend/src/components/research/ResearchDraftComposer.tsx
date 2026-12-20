@@ -15,7 +15,7 @@
  * save-local-over-server / submission 恢复回调仅暴露，不渲染（PR-5b）。
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
@@ -84,6 +84,27 @@ export interface ResearchDraftComposerProps {
   readonly footerSlot?: React.ReactNode
   /** W1 #1104：textarea 的额外 `aria-describedby`（如快捷键说明）。 */
   readonly describedById?: string
+  /**
+   * #1718 R14：紧凑密度（目标壳输入区收紧内边距/间距）。默认 false 保持
+   * 旧壳视觉与既有测试不变。
+   */
+  readonly compact?: boolean
+  /**
+   * #1718 F3：仅 compact 使用的加性插槽——渲染在输入框下方底部工具栏内、
+   * 发送按钮之前（目标壳把用途与次级研究操作收敛到同一控制行）。
+   * 默认（非 compact）调用方传入时被忽略，旧布局不变。
+   */
+  readonly toolbarSlot?: React.ReactNode
+  /**
+   * #1718 F3：仅 compact 使用——并入唯一紧凑状态行（保存状态/重试/恢复同侧），
+   * 承载快捷键提示、空输入禁用说明等常态信息，避免多行堆叠。
+   */
+  readonly statusSlot?: React.ReactNode
+  /**
+   * #1718 F3：仅 compact 使用——异常原因附加区（渲染在工具栏之后、状态行之前，
+   * 限高 `max-h-20` 并局部滚动；输入框与工具栏不被挤压）。
+   */
+  readonly auxSlot?: React.ReactNode
 }
 
 /** 门禁原因 → 既有 i18n 键（不使用 `defaultValue` 兜底）。 */
@@ -258,6 +279,10 @@ export function ResearchDraftComposer({
   maxHeightPx = TEXTAREA_MAX_HEIGHT_PX,
   footerSlot,
   describedById,
+  compact = false,
+  toolbarSlot,
+  statusSlot,
+  auxSlot,
 }: ResearchDraftComposerProps) {
   const { t } = useTranslation()
   const [localDraft, setLocalDraft] = useState('')
@@ -269,14 +294,42 @@ export function ResearchDraftComposer({
   const connectionBusy = conversationSnapshot.isStreaming || conversationSnapshot.isBusy
 
   // 自动增高：先重置为 auto 再按 scrollHeight 截断；不改变文本内容。
-  useEffect(() => {
+  const measureTextareaHeight = useCallback(() => {
     const textarea = textareaRef.current
     if (textarea === null) return
     textarea.style.height = 'auto'
     const next = Math.min(textarea.scrollHeight, maxHeightPx)
     textarea.style.height = `${next}px`
     textarea.style.overflowY = textarea.scrollHeight > maxHeightPx ? 'auto' : 'hidden'
-  }, [value, maxHeightPx])
+  }, [maxHeightPx])
+
+  useEffect(() => {
+    measureTextareaHeight()
+  }, [value, measureTextareaHeight])
+
+  // #1718 R14：容器宽度变化（窗口缩放/栏宽变化）会改变折行行数，即使草稿
+  // 文本未变也必须重测 scrollHeight；只响应宽度变化，避免高度写入触发循环。
+  // 不依赖 ResizeObserver 的环境（旧浏览器/测试）跳过即可，行为保持原样。
+  useEffect(() => {
+    const textarea = textareaRef.current
+    if (textarea === null || typeof ResizeObserver === 'undefined') return
+    let lastWidth: number | null = null
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      const rect = entry?.contentRect
+      const width =
+        rect !== undefined && rect.width > 0
+          ? rect.width
+          : textarea.getBoundingClientRect().width
+      if (width === lastWidth) return
+      lastWidth = width
+      measureTextareaHeight()
+    })
+    const initialRect = textarea.getBoundingClientRect()
+    lastWidth = initialRect.width > 0 ? initialRect.width : null
+    observer.observe(textarea)
+    return () => observer.disconnect()
+  }, [measureTextareaHeight])
 
   // §8.2：切换会话后把焦点还给输入框（仅父层明确请求时；不抢锚点恢复/其它焦点）。
   const lastFocusRequestRef = useRef<number | undefined>(undefined)
@@ -344,11 +397,165 @@ export function ResearchDraftComposer({
   const showRestore =
     !localDraftMode && restoreCandidate !== null && onRestoreDraft !== undefined
 
+  // #1718 F3：紧凑态底座 = 多行 textarea + 单一底部工具栏（发送按钮）+ 单一状态行。
+  // 目标壳通过加性插槽把本次用途、次级操作与常态状态并入；默认（非 compact）
+  // 调用方继续走原布局，行为与 DOM 结构保持不变。
+  if (compact) {
+    return (
+      <div
+        className="shrink-0 space-y-0.5"
+        data-testid="research-draft-composer"
+        data-local-draft={localDraftMode ? 'true' : undefined}
+        data-compact="true"
+      >
+        <div className="min-w-0 space-y-1">
+          {selectionChip !== null && (
+            <div
+              className="flex min-w-0 items-center gap-2 rounded-md border border-primary/40 bg-primary/5 px-2 py-1"
+              data-testid="selection-chip"
+              data-selection-disabled={selectionChip.disabled === true ? 'true' : undefined}
+            >
+              <span className="truncate text-xs" title={selectionChip.title}>
+                {selectionChip.label}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-5 shrink-0 px-1 text-xs"
+                data-testid="selection-chip-remove"
+                aria-label={t('research.selection.remove')}
+                onClick={selectionChip.onRemove}
+              >
+                ×
+              </Button>
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            value={value}
+            rows={1}
+            style={{ minHeight: `${minHeightPx}px` }}
+            // #1718 F3：紧凑态用 block 消除 textarea 下方约 5px 的行盒/基线间隙。
+            className="block w-full min-w-0 resize-none rounded-md border bg-background px-3 py-2 text-sm"
+            placeholder={t('research.chatPlaceholder')}
+            aria-label={t('research.editor.composerLabel')}
+            aria-describedby={
+              [
+                ...(describedById === undefined ? [] : [describedById]),
+                ...(gateReasonText !== null ? ['research-draft-gate-hint'] : []),
+              ].join(' ') || undefined
+            }
+            onChange={event => handleChange(event.target.value)}
+            onKeyDown={handleKeyDown}
+            onCompositionStart={() => {
+              composingRef.current = true
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false
+            }}
+            data-testid="chat-input"
+          />
+        </div>
+
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-1"
+          data-testid="research-draft-toolbar"
+        >
+          {toolbarSlot}
+          <Button
+            type="button"
+            size="sm"
+            className="ml-auto h-7 shrink-0 px-2 text-xs max-lg:ml-0"
+            disabled={!gate.allowed}
+            onClick={() => {
+              if (gate.allowed) onSend()
+            }}
+            aria-label={t('research.chatSend')}
+            data-testid="chat-send"
+          >
+            {connectionBusy ? t('research.chatStreaming') : t('research.chatSend')}
+          </Button>
+        </div>
+
+        {footerSlot}
+
+        {auxSlot !== undefined && auxSlot !== null && (
+          <div
+            className="max-h-20 space-y-0.5 overflow-y-auto"
+            data-testid="research-draft-aux"
+          >
+            {auxSlot}
+          </div>
+        )}
+
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-4 text-muted-foreground"
+          data-testid="research-draft-status-row"
+        >
+          {!localDraftMode && (
+            <p
+              className="min-w-0 text-[11px] leading-4"
+              role="status"
+              aria-live="polite"
+              data-testid="research-draft-save-state"
+            >
+              {saveStateText}
+            </p>
+          )}
+          {showRetry && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-6 shrink-0 px-1.5 text-xs"
+              onClick={onRetrySave}
+              data-testid="research-draft-save-retry"
+            >
+              {t('research.retry')}
+            </Button>
+          )}
+          {showRestore && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-6 shrink-0 px-1.5 text-xs"
+              onClick={() => onRestoreDraft(restoreCandidate.writerId)}
+              data-testid="research-draft-restore"
+            >
+              {t('research.editor.restoreDraft')}
+            </Button>
+          )}
+          {statusSlot}
+        </div>
+
+        {gateReasonText !== null && (
+          <div className="max-h-20 overflow-y-auto">
+            <p
+              id="research-draft-gate-hint"
+              className="text-xs text-amber-700"
+              role="alert"
+              data-testid="research-draft-gate-hint"
+            >
+              {gateReasonText}
+            </p>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div
-      className="shrink-0 space-y-1.5 border-t px-4 py-2"
+      className={
+        compact
+          ? 'shrink-0 space-y-1'
+          : 'shrink-0 space-y-1.5 border-t px-4 py-2'
+      }
       data-testid="research-draft-composer"
       data-local-draft={localDraftMode ? 'true' : undefined}
+      data-compact={compact ? 'true' : undefined}
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         {!localDraftMode && (
@@ -456,14 +663,16 @@ export function ResearchDraftComposer({
       {footerSlot}
 
       {gateReasonText !== null && (
-        <p
-          id="research-draft-gate-hint"
-          className="text-xs text-amber-700"
-          role="alert"
-          data-testid="research-draft-gate-hint"
-        >
-          {gateReasonText}
-        </p>
+        <div className={compact ? 'max-h-20 overflow-y-auto' : undefined}>
+          <p
+            id="research-draft-gate-hint"
+            className="text-xs text-amber-700"
+            role="alert"
+            data-testid="research-draft-gate-hint"
+          >
+            {gateReasonText}
+          </p>
+        </div>
       )}
     </div>
   )

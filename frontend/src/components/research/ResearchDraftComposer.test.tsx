@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createEvent, fireEvent, render, screen } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen } from '@testing-library/react'
 
 import type { ResearchSessionRef } from '@/lib/research/session-contract'
 import { createEditorState } from '@/lib/research/editor-machine'
@@ -63,6 +63,7 @@ function renderComposer(overrides: {
     readonly onRemove: () => void
     readonly disabled?: boolean
   } | null
+  compact?: boolean
 } = {}) {
   const onDraftChange = overrides.onDraftChange ?? vi.fn()
   const onSend = overrides.onSend ?? vi.fn()
@@ -80,6 +81,7 @@ function renderComposer(overrides: {
       onRetrySave={onRetrySave}
       onRestoreDraft={overrides.onRestoreDraft}
       selectionChip={overrides.selectionChip ?? null}
+      compact={overrides.compact}
     />,
   )
   return { onDraftChange, onSend, onRetrySave }
@@ -499,5 +501,192 @@ describe('ResearchDraftComposer · Issue #1013 F06 选段 chip', () => {
         conversationSnapshot: IDLE_CONVERSATION,
       }),
     ).toEqual({ allowed: true, reason: null })
+  })
+})
+
+describe('ResearchDraftComposer · #1718 R14 宽度变化重测 / R21 紧凑模式', () => {
+  it('输入区宽度变化时即使草稿文本不变也重新测量高度；同宽不重复写入', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'scrollHeight',
+    )
+    let scrollHeight = 60
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    })
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ width: 320 } as DOMRect)
+    const callbacks: ResizeObserverCallback[] = []
+    class FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        callbacks.push(callback)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    try {
+      renderComposer({ snapshot: makeSnapshot({ draftText: 'hello world' }) })
+      const textarea = screen.getByTestId('chat-input') as HTMLTextAreaElement
+      expect(textarea.style.height).toBe('60px')
+      expect(callbacks.length).toBeGreaterThan(0)
+
+      // 文本不变、宽度变化：触发重新测量。
+      scrollHeight = 120
+      act(() => {
+        callbacks[0]?.(
+          [{ contentRect: { width: 200 } }] as unknown as ResizeObserverEntry[],
+          {} as ResizeObserver,
+        )
+      })
+      expect(textarea.style.height).toBe('120px')
+
+      // 高度回写后若宽度未变：不重复测量（避免 ResizeObserver 循环）。
+      scrollHeight = 150
+      act(() => {
+        callbacks[0]?.(
+          [{ contentRect: { width: 200 } }] as unknown as ResizeObserverEntry[],
+          {} as ResizeObserver,
+        )
+      })
+      expect(textarea.style.height).toBe('120px')
+    } finally {
+      rectSpy.mockRestore()
+      vi.unstubAllGlobals()
+      if (originalDescriptor === undefined) {
+        delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight
+      } else {
+        Object.defineProperty(
+          HTMLTextAreaElement.prototype,
+          'scrollHeight',
+          originalDescriptor,
+        )
+      }
+    }
+  })
+
+  it('compact：根标记 data-compact 并移除独立外框；阻止发送原因区限高可滚动', () => {
+    renderComposer({
+      compact: true,
+      snapshot: makeSnapshot({ draftText: '' }),
+      gate: { allowed: false, reason: 'empty_draft' },
+      gateReasonText: '请先输入内容',
+    })
+    const root = screen.getByTestId('research-draft-composer')
+    expect(root).toHaveAttribute('data-compact', 'true')
+    expect(root.className).not.toContain('border-t')
+    const reason = screen.getByText('请先输入内容')
+    expect(reason.parentElement?.className).toContain('max-h-20')
+    expect(reason.parentElement?.className).toContain('overflow-y-auto')
+  })
+})
+
+// #1718 F3（第 1 轮审查 Medium）：紧凑模式以「输入框 + 单一底部工具栏 + 单一状态行」
+// 为底座；插槽为加性 props，默认（旧壳）调用方布局不变。
+describe('ResearchDraftComposer · #1718 F3 紧凑加性插槽', () => {
+  const baseProps = {
+    editorSnapshot: makeSnapshot({ draftText: '' }),
+    conversationSnapshot: IDLE_CONVERSATION,
+    gate: { allowed: false, reason: 'empty_draft' } as ResearchDraftGate,
+    gateReasonText: null,
+    onDraftChange: vi.fn(),
+    onSend: vi.fn(),
+    onRetrySave: vi.fn(),
+  }
+
+  it('compact：toolbarSlot 进入底部工具栏，statusSlot 进入唯一状态行，auxSlot 限高可滚动', () => {
+    render(
+      <ResearchDraftComposer
+        {...baseProps}
+        compact
+        toolbarSlot={<span data-testid="slot-toolbar">purpose</span>}
+        statusSlot={<span data-testid="slot-status">hint</span>}
+        auxSlot={<p data-testid="slot-aux">reason</p>}
+      />,
+    )
+    const root = screen.getByTestId('research-draft-composer')
+    expect(root.className).not.toContain('border-t')
+    const toolbar = screen.getByTestId('research-draft-toolbar')
+    expect(toolbar).toContainElement(screen.getByTestId('slot-toolbar'))
+    expect(toolbar).toContainElement(screen.getByTestId('chat-send'))
+    expect(toolbar).not.toContainElement(screen.getByTestId('chat-input'))
+    const statusRow = screen.getByTestId('research-draft-status-row')
+    expect(statusRow).toContainElement(screen.getByTestId('slot-status'))
+    expect(statusRow).toContainElement(screen.getByTestId('research-draft-save-state'))
+    expect(statusRow).not.toContainElement(screen.getByTestId('chat-send'))
+    const aux = screen.getByTestId('research-draft-aux')
+    expect(aux).toContainElement(screen.getByTestId('slot-aux'))
+    expect(aux.className).toContain('max-h-20')
+    expect(aux.className).toContain('overflow-y-auto')
+    // 输入框保持在工具栏之前、同容器内；不受辅助区限高影响。
+    expect(root).toContainElement(screen.getByTestId('chat-input'))
+    expect(
+      screen.getByTestId('chat-input').compareDocumentPosition(toolbar)
+      & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
+  it('compact：保存失败重试入口位于状态行且可点', () => {
+    const onRetrySave = vi.fn()
+    render(
+      <ResearchDraftComposer
+        {...baseProps}
+        editorSnapshot={makeSnapshot({
+          draftText: 'x',
+          saveFailure: { code: 'editor_write_failed', retryable: true },
+        })}
+        gate={{ allowed: false, reason: 'save_failed' }}
+        onRetrySave={onRetrySave}
+        compact
+        statusSlot={<span data-testid="slot-status">hint</span>}
+      />,
+    )
+    const row = screen.getByTestId('research-draft-status-row')
+    const retry = screen.getByTestId('research-draft-save-retry')
+    expect(row).toContainElement(retry)
+    fireEvent.click(retry)
+    expect(onRetrySave).toHaveBeenCalledTimes(1)
+  })
+
+  it('默认非 compact：不渲染紧凑工具栏/状态行/辅助区，插槽不改变旧调用方布局', () => {
+    render(
+      <ResearchDraftComposer
+        {...baseProps}
+        toolbarSlot={<span data-testid="slot-toolbar">purpose</span>}
+        statusSlot={<span data-testid="slot-status">hint</span>}
+        auxSlot={<p data-testid="slot-aux">reason</p>}
+      />,
+    )
+    expect(screen.queryByTestId('research-draft-toolbar')).toBeNull()
+    expect(screen.queryByTestId('research-draft-status-row')).toBeNull()
+    expect(screen.queryByTestId('research-draft-aux')).toBeNull()
+    expect(screen.queryByTestId('slot-toolbar')).toBeNull()
+    expect(screen.queryByTestId('slot-status')).toBeNull()
+    expect(screen.queryByTestId('slot-aux')).toBeNull()
+    // 旧布局：顶部保存状态行、textarea + 发送按钮同一行保持。
+    expect(screen.getByTestId('research-draft-save-state')).toHaveTextContent(
+      'research.editor.saved',
+    )
+    expect(screen.getByTestId('chat-send')).toBeInTheDocument()
+    expect(
+      screen.getByTestId('chat-input').parentElement?.contains(screen.getByTestId('chat-send')),
+    ).toBe(false)
+  })
+
+  it('compact：textarea 使用 block 盒模型消除行盒间隙，默认最小高度 36px，根间距保持 space-y-0.5；非 compact 默认路径不变', () => {
+    const first = render(<ResearchDraftComposer {...baseProps} compact />)
+    const compactInput = screen.getByTestId('chat-input')
+    expect(compactInput).toHaveClass('block')
+    expect(compactInput.style.minHeight).toBe('36px')
+    expect(screen.getByTestId('research-draft-composer')).toHaveClass('space-y-0.5')
+    first.unmount()
+
+    render(<ResearchDraftComposer {...baseProps} />)
+    const defaultInput = screen.getByTestId('chat-input')
+    expect(defaultInput).not.toHaveClass('block')
+    expect(defaultInput.style.minHeight).toBe('36px')
   })
 })

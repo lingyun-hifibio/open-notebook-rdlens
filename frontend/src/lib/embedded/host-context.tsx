@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from 'react'
 import type { HostLanguage } from './messages'
+import type { HostTopbarActionRequest, HostTopbarState } from './session'
 
 /**
  * W1 宿主契约 v1：父页面经嵌入会话协议下发的宿主级上下文。
@@ -21,6 +22,17 @@ export interface ResearchHostValue {
   language: HostLanguage | null
   /** 宿主项目可读名；null = 缺失/未认证（不伪造项目身份） */
   projectName: string | null
+  /**
+   * #1718 host_topbar_v1：已协商的宿主顶栏接管；null = 旧宿主/未认证/无有效
+   * offer（fail-closed：不呈现宿主控制，不伪造账号/语言/退出）。
+   */
+  topbar: HostTopbarState | null
+  /** 当前会话是否处于已认证态（未认证/旧宿主一律不呈现宿主控制） */
+  authenticated: boolean
+  /** 向宿主请求有限顶栏动作；无会话/未协商时实现返回 false（或为 null） */
+  requestTopbarAction: ((request: HostTopbarActionRequest) => boolean) | null
+  /** 顶栏 DOM 提交/可操作性与遮蔽上报；无会话时为 null */
+  setTopbarAvailable: ((available: boolean) => void) | null
 }
 
 const ResearchHostContext = createContext<ResearchHostValue | null>(null)
@@ -28,15 +40,27 @@ const ResearchHostContext = createContext<ResearchHostValue | null>(null)
 export function ResearchHostProvider({
   language,
   projectName,
+  topbar = null,
+  authenticated = true,
+  requestTopbarAction = null,
+  setTopbarAvailable = null,
   children,
 }: {
   language?: HostLanguage | null
   projectName?: string | null
+  topbar?: HostTopbarState | null
+  authenticated?: boolean
+  requestTopbarAction?: ((request: HostTopbarActionRequest) => boolean) | null
+  setTopbarAvailable?: ((available: boolean) => void) | null
   children: React.ReactNode
 }): React.ReactNode {
   const value: ResearchHostValue = {
     language: language ?? null,
     projectName: projectName ?? null,
+    topbar: topbar ?? null,
+    authenticated,
+    requestTopbarAction: requestTopbarAction ?? null,
+    setTopbarAvailable: setTopbarAvailable ?? null,
   }
   return (
     <ResearchHostContext.Provider value={value}>{children}</ResearchHostContext.Provider>

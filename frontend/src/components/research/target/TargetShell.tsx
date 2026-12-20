@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useTranslation } from '@/lib/hooks/use-translation'
+import { translateOrFallback } from '@/lib/locales/translate-or-fallback'
 import { useMediaQuery } from '@/lib/hooks/use-media-query'
 import { useResearchC05, useResearchD1e } from '@/lib/hooks/use-research-c05'
 import { useSourceMedia } from '@/lib/hooks/use-source-media'
@@ -367,6 +368,20 @@ function TargetShellBody({
       node.removeAttribute('aria-hidden')
     }
   }, [workspaceOverlayOpen])
+
+  // —— #1718 §3.1：宽屏阅读/编辑 overlay 令原顶栏 inert 时向宿主撤销顶栏
+  // 就绪（`host_topbar_state.ready=false` + `temporarily_unavailable`），
+  // 关闭 overlay 后恢复；壳卸载时同样撤销，避免宿主页头长期隐藏。仅
+  // 呈现层上报，不改变本地认证/会话状态。 ——
+  const setTopbarAvailable = host?.setTopbarAvailable ?? null
+  useEffect(() => {
+    setTopbarAvailable?.(!workspaceOverlayOpen)
+  }, [setTopbarAvailable, workspaceOverlayOpen])
+  useEffect(() => {
+    return () => {
+      setTopbarAvailable?.(false)
+    }
+  }, [setTopbarAvailable])
 
   // —— W3 #1191 / X17：identity/项目切换由 provider 强制关闭 overlay；shell 只
   // 负责把焦点还给触发控件（已移除时回工作台输入区，同 reader 语义）。 ——
@@ -733,6 +748,11 @@ function TargetShellBody({
 
   const sourcesReady = sourcesQuery.isSuccess && (sourcesQuery.data?.items.length ?? 0) > 0
   const secondaryAvailable = sourcesReady && !scopeBlocked
+  // T5（L175）：0 资料时比较按钮禁用，但必须给出可访问原因（有范围阻断时
+  // 由 secondaryBlockedReason 优先覆盖，见 TargetComposer）。
+  const compareBlockedReason = sourcesReady
+    ? null
+    : t('research.target.secondary.compareUnavailable')
   const composerScopeLabel = useMemo(
     () =>
       layout.composerShowsCompactScope
@@ -798,6 +818,40 @@ function TargetShellBody({
 
   const paneTitle = rightPane === null ? null : t(TARGET_RIGHT_PANE_TITLE_KEYS[rightPane])
 
+  // —— #1718 §3.1 / R13：统一顶栏的会话标题与门禁口径与 TargetConversation
+  // 保持一致；受限会话一律显示受控占位（不得在可见文案/title/aria-label 泄露
+  // 真实标题）。 ——
+  const sessionMeta = conversation.sessionMeta ?? null
+  const conversationTitle =
+    sessionMeta?.recordVisibility === 'restricted'
+      ? translateOrFallback(
+          t,
+          'research.session.restrictedConversation',
+          'Restricted conversation',
+        )
+      : sessionMeta?.title ?? null
+  const sessions = conversation.sessions
+  const sessionsLoading = sessions !== null && sessions.loading
+  const sessionsError = sessions !== null && sessions.error !== null
+  const historyUnavailableReason =
+    sessions === null
+      ? t('research.target.rightPane.conversationsUnavailable')
+      : sessionsLoading
+        ? t('research.target.conversation.loading')
+        : sessionsError
+          ? t('research.loadFailed')
+          : null
+  const createUnavailableReason =
+    sessions === null
+      ? t('research.target.conversation.newUnavailable')
+      : sessionsLoading
+        ? t('research.target.conversation.loading')
+        : !sessions.canCreate
+          ? t('research.target.conversation.newUnavailable')
+          : null
+  const historyAvailable = historyUnavailableReason === null
+  const createAvailable = createUnavailableReason === null && !sessions?.creating
+
   return (
     <MindMapNodeChatHostProvider
       projectId={projectId}
@@ -829,10 +883,16 @@ function TargetShellBody({
       {/* A11Y-01：跳到输入区（首个可聚焦元素，键盘用户可直接进入 composer） */}
       <a
         href="#rdlens-target-composer"
-        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded focus:px-3 focus:py-2 focus:text-sm"
+        className="skip-to-content sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded focus:px-3 focus:py-2 focus:text-sm"
         style={{
           backgroundColor: 'var(--rdlens-evidence)',
           color: 'var(--rdlens-on-evidence)',
+        }}
+        onClick={(event) => {
+          // 规格 L381 / A11Y-01：跳到输入区。显式移动焦点，避免仅依赖
+          // fragment 导航在部分浏览器不聚焦非链接目标。
+          event.preventDefault()
+          document.getElementById('rdlens-target-composer')?.focus()
         }}
         data-testid="rdlens-target-skip-link"
       >
@@ -847,6 +907,14 @@ function TargetShellBody({
         searchHistoryEnabled={searchHistoryEnabled}
         searchHistoryOpen={searchHistoryOpen}
         onOpenSearchHistory={() => setSearchHistoryOpen(true)}
+        conversationTitle={conversationTitle}
+        conversationView={centerView === 'conversation'}
+        historyAvailable={historyAvailable}
+        historyUnavailableReason={historyUnavailableReason}
+        onOpenHistory={handleOpenHistory}
+        createAvailable={createAvailable}
+        createUnavailableReason={createUnavailableReason}
+        onNewConversation={() => void conversation.newSession()}
       />
 
       <div className="flex min-h-0 flex-1">
@@ -892,6 +960,7 @@ function TargetShellBody({
               onOpenRightPane={openPane}
               onOpenCompare={() => setCenterView('compare')}
               compareAvailable={secondaryAvailable}
+              compareBlockedReason={compareBlockedReason}
               onOpenMindMap={() => openMindMap(null)}
               mindMapAvailable={mindMapRead}
               mindMapBlockedReason={mindMapBlockedReason}
