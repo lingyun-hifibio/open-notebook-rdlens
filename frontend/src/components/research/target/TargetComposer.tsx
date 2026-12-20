@@ -60,6 +60,7 @@ export function TargetComposer({
   onSend,
   onOpenCompare,
   compareAvailable,
+  compareBlockedReason = null,
   onOpenMindMap,
   mindMapAvailable = false,
   mindMapBlockedReason = null,
@@ -90,6 +91,8 @@ export function TargetComposer({
   onSend: (text: string) => Promise<boolean>
   onOpenCompare: () => void
   compareAvailable: boolean
+  /** #1718 T5：比较不可用原因（如项目无资料）；缺省时回退通用说明。 */
+  compareBlockedReason?: string | null
   /** #1482：思维导图入口（`capabilities.mind_map_read === true` 时渲染）。 */
   onOpenMindMap?: () => void
   mindMapAvailable?: boolean
@@ -151,6 +154,22 @@ export function TargetComposer({
     onPurposeMenuOpenChange(false)
     purposeToggleRef.current?.focus()
   }
+  // A11Y-02 / T4：浮层打开时在 document 捕获阶段独占 Esc——关闭浮层并把焦点
+  // 还给 purpose trigger；同时阻断同一按键冒泡触发的右栏关闭，避免焦点被
+  // 右栏触发控件抢回（真实浏览器以 document 为 React 根时 stopPropagation
+  // 不能阻止同一节点上的右栏 Esc 监听）。
+  useEffect(() => {
+    if (!purposeMenuOpen) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onPurposeMenuOpenChange(false)
+      purposeToggleRef.current?.focus()
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [purposeMenuOpen, onPurposeMenuOpenChange])
 
   const draftText = sessionWired ? editorSnapshot?.draftText ?? '' : localDraft
   const conversationSnapshot = {
@@ -273,12 +292,6 @@ export function TargetComposer({
       data-testid="rdlens-target-purpose"
       data-purpose={workPurpose ?? 'auto'}
       data-purpose-inference="true"
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && purposeMenuOpen) {
-          event.stopPropagation()
-          closePurposeMenu()
-        }
-      }}
     >
       <div
         className={
@@ -390,6 +403,23 @@ export function TargetComposer({
     </div>
   )
 
+  // #1718 T5：比较/思维导图禁用必须给出可访问原因（保持 disabled 语义，
+  // 不启用未完成功能）；空 selected 的范围阻断复用既有可见 secondary-blocked。
+  const compareDisabled = !compareAvailable
+  const compareReason = compareDisabled
+    ? secondaryBlockedReason ?? compareBlockedReason ?? t('research.target.secondary.compareUnavailable')
+    : null
+  const compareReasonId =
+    compareReason === null
+      ? undefined
+      : secondaryBlockedReason !== null
+        ? 'rdlens-target-secondary-blocked'
+        : 'rdlens-target-compare-reason'
+  const mindMapDisabled = !mindMapAvailable || onOpenMindMap === undefined
+  const mindMapReason = mindMapDisabled
+    ? mindMapBlockedReason ?? t('research.target.secondary.mindMapUnavailable')
+    : null
+
   const secondaryLabel = (
     <span className="sr-only">{t('research.target.secondary.label')}</span>
   )
@@ -400,6 +430,8 @@ export function TargetComposer({
       variant="ghost"
       className={compact ? 'h-7 gap-1 px-1.5 text-xs' : 'h-8 gap-1 px-2 text-xs'}
       disabled={!compareAvailable}
+      title={compareReason ?? undefined}
+      aria-describedby={compareReasonId}
       onClick={onOpenCompare}
       data-testid="rdlens-target-secondary-compare"
     >
@@ -415,10 +447,10 @@ export function TargetComposer({
       size="sm"
       variant="ghost"
       className={compact ? 'h-7 gap-1 px-1.5 text-xs' : 'h-8 gap-1 px-2 text-xs'}
-      disabled={!mindMapAvailable || onOpenMindMap === undefined}
-      title={mindMapBlockedReason ?? undefined}
+      disabled={mindMapDisabled}
+      title={mindMapReason ?? undefined}
       aria-describedby={
-        mindMapBlockedReason !== null ? 'rdlens-target-mind-map-reason' : undefined
+        mindMapReason !== null ? 'rdlens-target-mind-map-reason' : undefined
       }
       onClick={() => onOpenMindMap?.()}
       data-testid="rdlens-target-secondary-mind-map"
@@ -463,19 +495,29 @@ export function TargetComposer({
       >
         {secondaryButtons}
       </div>
-      {mindMapBlockedReason !== null ? (
+      {compareReason !== null && compareReasonId === 'rdlens-target-compare-reason' && (
+        <p
+          id="rdlens-target-compare-reason"
+          className="sr-only"
+          data-testid="rdlens-target-secondary-compare-blocked"
+        >
+          {compareReason}
+        </p>
+      )}
+      {mindMapReason !== null ? (
         <p
           id="rdlens-target-mind-map-reason"
-          className="text-xs"
+          className={mindMapBlockedReason !== null ? 'text-xs' : 'sr-only'}
           data-testid="rdlens-target-secondary-mind-map-blocked"
           style={{ color: 'var(--rdlens-ink-muted)' }}
         >
-          {mindMapBlockedReason}
+          {mindMapReason}
         </p>
       ) : null}
       {/* 空 selected 时与 composer 同源阻断：说明原因与下一步（F4/BEH-03）。 */}
       {secondaryBlockedReason !== null && (
         <p
+          id="rdlens-target-secondary-blocked"
           className="text-xs"
           role="status"
           style={{ color: 'var(--rdlens-warning)' }}
@@ -498,14 +540,26 @@ export function TargetComposer({
   // #1718 F3：compact 的思维导图禁用原因内联在对应按钮旁（同一工具栏行，常态不增行）；
   // 只有空 selected 的范围阻断属于可增长异常区；深入研究原因在状态行内（唯一 id）。
   const compactMindMapReason =
-    mindMapBlockedReason !== null ? (
+    mindMapReason !== null ? (
       <p
         id="rdlens-target-mind-map-reason"
-        className="min-w-0 text-[11px] leading-4"
+        className={
+          mindMapBlockedReason !== null ? 'min-w-0 text-[11px] leading-4' : 'sr-only'
+        }
         data-testid="rdlens-target-secondary-mind-map-blocked"
         style={{ color: 'var(--rdlens-ink-muted)' }}
       >
-        {mindMapBlockedReason}
+        {mindMapReason}
+      </p>
+    ) : null
+  const compactCompareReason =
+    compareReason !== null && compareReasonId === 'rdlens-target-compare-reason' ? (
+      <p
+        id="rdlens-target-compare-reason"
+        className="sr-only"
+        data-testid="rdlens-target-secondary-compare-blocked"
+      >
+        {compareReason}
       </p>
     ) : null
 
@@ -513,6 +567,7 @@ export function TargetComposer({
     <>
       {secondaryBlockedReason !== null && (
         <p
+          id="rdlens-target-secondary-blocked"
           className="text-xs"
           role="status"
           style={{ color: 'var(--rdlens-warning)' }}
@@ -540,6 +595,7 @@ export function TargetComposer({
       {purposeControl}
       {secondaryLabel}
       {compareButton}
+      {compactCompareReason}
       {mindMapButton}
       {compactMindMapReason}
       {deepResearchButton}

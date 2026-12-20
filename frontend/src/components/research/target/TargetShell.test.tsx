@@ -1110,6 +1110,34 @@ describe('目标壳布局与地标（§3）', () => {
     expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull()
   })
 
+  it('R14：skip link 可被键盘定位并激活后把焦点交给 composer', () => {
+    renderShell()
+    const skip = screen.getByTestId('rdlens-target-skip-link')
+    expect(skip).toHaveClass('skip-to-content')
+    skip.focus()
+    expect(document.activeElement).toBe(skip)
+    fireEvent.click(skip)
+    expect(document.activeElement).toBe(screen.getByTestId('rdlens-target-composer'))
+  })
+
+  it('A11Y-02：purpose 浮层 Escape 只关闭浮层并把焦点还给 purpose trigger', async () => {
+    conversationFixture.flags.purposeInferenceAvailable = true
+    renderShell()
+    fireEvent.click(screen.getByTestId('rdlens-target-topbar-history-trigger'))
+    await waitFor(() => expect(screen.getByTestId('rdlens-target-right-pane')).toBeInTheDocument())
+    const toggle = screen.getByTestId('rdlens-target-purpose-toggle')
+    toggle.focus()
+    fireEvent.click(toggle)
+    expect(screen.getByTestId('rdlens-target-purpose-options')).toBeInTheDocument()
+    // 真实浏览器以 document 为 React 根，同一节点上的右栏 Esc 监听会在
+    // stopPropagation 后仍被触发；把事件派发到 document，覆盖该路径。
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(screen.queryByTestId('rdlens-target-purpose-options')).toBeNull()
+    expect(document.activeElement).toBe(toggle)
+    // Escape 归浮层：底层右栏不被顺带关闭，焦点也不被抢回 history trigger。
+    expect(screen.getByTestId('rdlens-target-right-pane')).toBeInTheDocument()
+  })
+
   it('1024–1279 + 右栏打开：左栏临时收起但不卸载；关闭后恢复且状态保留', async () => {
     media.wide = false
     renderShell()
@@ -1515,6 +1543,22 @@ describe('composer（UI-10，§5.5）', () => {
     expect(chatInput.style.minHeight).toBe('52px')
     expect(chatInput).toHaveClass('block')
     expect(screen.getByTestId('rdlens-target-composer')).toHaveClass('py-0.5')
+  })
+
+  it('T5：无任何资料时比较按钮禁用，并通过可访问描述说明原因', () => {
+    const originalSources = fixtureRows.sources.splice(0)
+    try {
+      renderShell()
+      const compare = screen.getByTestId('rdlens-target-secondary-compare')
+      expect(compare).toBeDisabled()
+      expect(compare).toHaveAttribute('title', 'research.target.secondary.compareUnavailable')
+      expect(compare).toHaveAttribute('aria-describedby', 'rdlens-target-compare-reason')
+      expect(document.getElementById('rdlens-target-compare-reason')).toHaveTextContent(
+        'research.target.secondary.compareUnavailable',
+      )
+    } finally {
+      fixtureRows.sources.push(...originalSources)
+    }
   })
 
   it('#1017 capability true + all：target 壳按 C05 声明范围派发（不再被 legacy 空选阻断）', async () => {
@@ -2685,6 +2729,38 @@ describe('#1718 PR-1 统一顶栏与宿主顶栏协议显示', () => {
     expect(within(freshTopbar).getByTestId('rdlens-target-search-history')).toHaveAttribute(
       'aria-label',
       'research.searchHistory.title',
+    )
+  })
+
+  it('R14：1366/1440 顶栏文字标签折叠为图标按钮（≥1600 恢复），全部控件与可访问名保留', () => {
+    const requestTopbarAction = vi.fn(() => true)
+    renderShell('Project Alpha', 'owner', {
+      topbar: { offerId: 7, username: 'Dr. Alice Very Long Username', ready: true },
+      language: 'zh-CN',
+      requestTopbarAction,
+    })
+    const topbar = screen.getByTestId('rdlens-target-topbar')
+    const cases: Array<[string, string]> = [
+      ['rdlens-target-topbar-history-trigger', 'research.target.topbar.conversationHistory'],
+      ['rdlens-target-topbar-new-conversation', 'research.target.topbar.newConversation'],
+      ['rdlens-target-tasks-trigger', 'research.target.topbar.tasksActive'],
+      ['rdlens-target-outcomes-trigger', 'research.target.topbar.outcomes'],
+      ['rdlens-target-topbar-language', 'research.target.topbar.language'],
+      ['rdlens-target-topbar-logout', 'research.target.topbar.logout'],
+    ]
+    for (const [testId, accessibleName] of cases) {
+      const button = within(topbar).getByTestId(testId)
+      expect(button).toHaveAccessibleName(accessibleName)
+      const label = button.querySelector('span')
+      expect(label?.className).toContain('hidden')
+      expect(label?.className).toContain('min-[1600px]:inline')
+      expect(button).toHaveAttribute('title')
+    }
+    // 关键控件不因折叠标签而减少：返回/模型/用户名仍在。
+    expect(within(topbar).getByTestId('rdlens-target-topbar-back')).toBeInTheDocument()
+    expect(within(topbar).getByTestId('model-bar')).toBeInTheDocument()
+    expect(within(topbar).getByTestId('rdlens-target-topbar-username')).toHaveTextContent(
+      'Dr. Alice Very Long Username',
     )
   })
 

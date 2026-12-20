@@ -1043,6 +1043,8 @@ export const zhCN = {
         compare: "比较资料",
         deepResearch: "深入研究",
         deepResearchUnavailable: "深入研究未完成开发，不会创建任务。",
+        compareUnavailable: "至少添加一份资料后才能比较资料。",
+        mindMapUnavailable: "思维导图暂不可用。",
       },
       composer: {
         shortcutHint: "Ctrl/Cmd+Enter 发送 · Enter 换行",

@@ -54,6 +54,11 @@ function Harness({
   selectionChip = null,
   compact = false,
   noActiveSession = false,
+  compareAvailable = true,
+  compareBlockedReason = null,
+  secondaryBlockedReason = null,
+  mindMapAvailable = false,
+  mindMapBlockedReason = null,
 }: {
   capability?: boolean
   initialPurpose?: ResearchWorkPurpose | null
@@ -68,6 +73,11 @@ function Harness({
   } | null
   compact?: boolean
   noActiveSession?: boolean
+  compareAvailable?: boolean
+  compareBlockedReason?: string | null
+  secondaryBlockedReason?: string | null
+  mindMapAvailable?: boolean
+  mindMapBlockedReason?: string | null
 }) {
   const [purpose, setPurpose] = useState<ResearchWorkPurpose | null>(initialPurpose)
   const [open, setOpen] = useState(initialMenuOpen)
@@ -94,8 +104,12 @@ function Harness({
       onClearSendError={() => {}}
       onSend={async () => true}
       onOpenCompare={() => {}}
-      compareAvailable
-      secondaryBlockedReason={null}
+      compareAvailable={compareAvailable}
+      compareBlockedReason={compareBlockedReason}
+      secondaryBlockedReason={secondaryBlockedReason}
+      onOpenMindMap={mindMapAvailable ? () => {} : undefined}
+      mindMapAvailable={mindMapAvailable}
+      mindMapBlockedReason={mindMapBlockedReason}
       compactScopeChip={null}
       onCompactScopeChipActivate={() => {}}
       selectionChip={selectionChip}
@@ -624,5 +638,92 @@ describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
         )
       }
     }
+  })
+})
+
+
+describe('TargetComposer · T5 次级操作可访问原因', () => {
+  it('compact：compare 因资料未就绪禁用时给出可访问原因，且保持 disabled', () => {
+    renderComposer({
+      compact: true,
+      compareAvailable: false,
+      compareBlockedReason: 'reason:no-sources',
+    })
+    const compare = screen.getByTestId('rdlens-target-secondary-compare')
+    expect(compare).toBeDisabled()
+    expect(compare).toHaveAttribute('title', 'reason:no-sources')
+    expect(compare).toHaveAttribute('aria-describedby', 'rdlens-target-compare-reason')
+    expect(document.getElementById('rdlens-target-compare-reason')).toHaveTextContent(
+      'reason:no-sources',
+    )
+  })
+
+  it('compact：compare 无具体原因时回退到通用不可用说明', () => {
+    renderComposer({ compact: true, compareAvailable: false })
+    const compare = screen.getByTestId('rdlens-target-secondary-compare')
+    expect(compare).toBeDisabled()
+    expect(compare).toHaveAttribute('title', 'research.target.secondary.compareUnavailable')
+    expect(compare).toHaveAttribute('aria-describedby', 'rdlens-target-compare-reason')
+    expect(document.getElementById('rdlens-target-compare-reason')).toHaveTextContent(
+      'research.target.secondary.compareUnavailable',
+    )
+  })
+
+  it('compact：范围阻断时 compare 复用可见的 secondary-blocked 作为描述，不重复渲染原因', () => {
+    renderComposer({
+      compact: true,
+      compareAvailable: false,
+      secondaryBlockedReason: 'research.target.composer.scopeBlocked',
+    })
+    const compare = screen.getByTestId('rdlens-target-secondary-compare')
+    expect(compare).toBeDisabled()
+    expect(compare).toHaveAttribute('title', 'research.target.composer.scopeBlocked')
+    expect(compare).toHaveAttribute('aria-describedby', 'rdlens-target-secondary-blocked')
+    expect(document.getElementById('rdlens-target-secondary-blocked')).toHaveTextContent(
+      'research.target.composer.scopeBlocked',
+    )
+    expect(document.getElementById('rdlens-target-compare-reason')).toBeNull()
+  })
+
+  it('compact：mindmap 禁用但未传具体原因时仍给出可访问回退说明', () => {
+    renderComposer({ compact: true })
+    const mindMap = screen.getByTestId('rdlens-target-secondary-mind-map')
+    expect(mindMap).toBeDisabled()
+    expect(mindMap).toHaveAttribute('title', 'research.target.secondary.mindMapUnavailable')
+    expect(mindMap).toHaveAttribute('aria-describedby', 'rdlens-target-mind-map-reason')
+    expect(document.getElementById('rdlens-target-mind-map-reason')).toHaveTextContent(
+      'research.target.secondary.mindMapUnavailable',
+    )
+  })
+
+  it('compact：mindmap 具体原因优先于回退说明', () => {
+    renderComposer({
+      compact: true,
+      mindMapAvailable: false,
+      mindMapBlockedReason: 'reason:mind-map',
+    })
+    const mindMap = screen.getByTestId('rdlens-target-secondary-mind-map')
+    expect(mindMap).toBeDisabled()
+    expect(mindMap).toHaveAttribute('title', 'reason:mind-map')
+    expect(mindMap).toHaveAttribute('aria-describedby', 'rdlens-target-mind-map-reason')
+    expect(document.getElementById('rdlens-target-mind-map-reason')).toHaveTextContent(
+      'reason:mind-map',
+    )
+  })
+
+  it('compact：功能启用后不输出禁用原因关联', () => {
+    renderComposer({
+      compact: true,
+      compareAvailable: true,
+      mindMapAvailable: true,
+    })
+    const compare = screen.getByTestId('rdlens-target-secondary-compare')
+    const mindMap = screen.getByTestId('rdlens-target-secondary-mind-map')
+    expect(compare).toBeEnabled()
+    expect(compare).not.toHaveAttribute('aria-describedby')
+    expect(compare).not.toHaveAttribute('title')
+    expect(mindMap).toBeEnabled()
+    expect(mindMap).not.toHaveAttribute('aria-describedby')
+    expect(mindMap).not.toHaveAttribute('title')
   })
 })

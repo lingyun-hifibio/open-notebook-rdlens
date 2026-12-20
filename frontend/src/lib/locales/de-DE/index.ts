@@ -1045,6 +1045,8 @@ export const deDE = {
         compare: "Compare sources",
         deepResearch: "Deep research",
         deepResearchUnavailable: "Deep research is not yet implemented. No task is created.",
+        compareUnavailable: "Add at least one source to compare sources.",
+        mindMapUnavailable: "Mind map is not available yet.",
       },
       composer: {
         shortcutHint: "Ctrl/Cmd+Enter to send · Enter adds a new line",

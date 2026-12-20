@@ -58,6 +58,7 @@ export function TargetConversation({
   onOpenRightPane,
   onOpenCompare,
   compareAvailable,
+  compareBlockedReason = null,
   onOpenMindMap,
   mindMapAvailable = false,
   mindMapBlockedReason = null,
@@ -95,6 +96,8 @@ export function TargetConversation({
   /** @deprecated #1429：同上，组件内不再使用。 */
   searchAvailable?: boolean
   compareAvailable: boolean
+  /** #1718 T5：比较不可用的可访问原因（如项目尚无资料）。 */
+  compareBlockedReason?: string | null
   /** #1482：打开思维导图中央视图（`mind_map_read` 严格 true 时渲染入口）。 */
   onOpenMindMap?: () => void
   mindMapAvailable?: boolean
@@ -383,6 +386,7 @@ export function TargetConversation({
             onSend={conversation.send}
             onOpenCompare={onOpenCompare}
             compareAvailable={compareAvailable}
+            compareBlockedReason={compareBlockedReason}
             onOpenMindMap={onOpenMindMap}
             mindMapAvailable={mindMapAvailable}
             mindMapBlockedReason={mindMapBlockedReason}

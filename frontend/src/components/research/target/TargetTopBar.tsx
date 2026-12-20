@@ -26,7 +26,8 @@ import type { TargetRightPaneKind } from './target-types'
  *   才呈现返回/语言/用户名/退出等宿主控制（fail-closed：旧宿主/未认证/
  *   offer 无效/作废一律不渲染，不伪造宿主控制或账号）；子端只请求有限
  *   动作（`onRequestTopbarAction`），语言控件显示宿主下发偏好；
- * - 1024–1279 隐藏非关键标签文字（`max-xl:hidden`）但保留可访问名。
+ * - 1600 以下隐藏非关键标签文字（`hidden min-[1600px]:inline`）以避免 1366/1440
+ *   顶栏换行超出约 48px 常态高度；保留图标按钮、可访问名与 title 提示。
  */
 export interface TargetTopBarProps {
   /** 宿主项目可读名；null = 宿主未提供 → 通用「Research」 */
@@ -155,7 +156,11 @@ export function TargetTopBar({
               variant="outline"
               className="h-9 gap-1.5"
               disabled={!historyAvailable}
-              title={historyAvailable ? undefined : historyUnavailableReason ?? undefined}
+              title={
+                historyAvailable
+                  ? t('research.target.topbar.conversationHistory')
+                  : historyUnavailableReason ?? undefined
+              }
               aria-label={t('research.target.topbar.conversationHistory')}
               aria-describedby={
                 historyAvailable ? undefined : 'rdlens-target-topbar-history-reason'
@@ -167,7 +172,7 @@ export function TargetTopBar({
               data-testid="rdlens-target-topbar-history-trigger"
             >
               <History aria-hidden="true" className="h-4 w-4" />
-              <span className="max-xl:hidden">
+              <span className="hidden min-[1600px]:inline">
                 {t('research.target.topbar.conversationHistory')}
               </span>
             </Button>
@@ -179,14 +184,14 @@ export function TargetTopBar({
               variant="outline"
               className="h-9 gap-1.5"
               disabled={!createAvailable}
-              title={createAvailable ? undefined : createReason}
+              title={createAvailable ? t('research.target.topbar.newConversation') : createReason}
               aria-label={t('research.target.topbar.newConversation')}
               aria-describedby={createAvailable ? undefined : 'rdlens-target-topbar-new-reason'}
               onClick={onNewConversation}
               data-testid="rdlens-target-topbar-new-conversation"
             >
               <Plus aria-hidden="true" className="h-4 w-4" />
-              <span className="max-xl:hidden">{t('research.target.topbar.newConversation')}</span>
+              <span className="hidden min-[1600px]:inline">{t('research.target.topbar.newConversation')}</span>
             </Button>
           )}
         </div>
@@ -240,6 +245,7 @@ export function TargetTopBar({
           size="sm"
           className="h-9 gap-1.5"
           data-testid="rdlens-target-tasks-trigger"
+          title={t('research.target.topbar.tasks')}
           aria-label={
             activeJobCount > 0
               ? t('research.target.topbar.tasksActive', { count: activeJobCount })
@@ -251,7 +257,7 @@ export function TargetTopBar({
           onClick={(event) => onOpenPane('tasks', event.currentTarget)}
         >
           <ListChecks aria-hidden="true" className="h-4 w-4" />
-          <span className="max-xl:hidden">{t('research.target.topbar.tasks')}</span>
+          <span className="hidden min-[1600px]:inline">{t('research.target.topbar.tasks')}</span>
           {activeJobCount > 0 && (
             <span
               aria-hidden="true"
@@ -273,13 +279,14 @@ export function TargetTopBar({
           size="sm"
           className="h-9 gap-1.5"
           data-testid="rdlens-target-outcomes-trigger"
+          title={t('research.target.topbar.outcomes')}
           aria-label={t('research.target.topbar.outcomes')}
           aria-expanded={rightPane === 'outcomes'}
           aria-controls={rightPane !== null ? 'rdlens-target-right-pane' : undefined}
           onClick={(event) => onOpenPane('outcomes', event.currentTarget)}
         >
           <FolderOpen aria-hidden="true" className="h-4 w-4" />
-          <span className="max-xl:hidden">{t('research.target.topbar.outcomes')}</span>
+          <span className="hidden min-[1600px]:inline">{t('research.target.topbar.outcomes')}</span>
         </Button>
 
         {hostActionAvailable && (
@@ -297,7 +304,7 @@ export function TargetTopBar({
               }
             >
               <Languages aria-hidden="true" className="h-4 w-4" />
-              <span className="max-xl:hidden">
+              <span className="hidden min-[1600px]:inline">
                 {hostLanguage === 'zh-CN'
                   ? t('research.target.topbar.languageZh')
                   : t('research.target.topbar.languageEn')}
@@ -326,7 +333,7 @@ export function TargetTopBar({
               onClick={() => host?.requestTopbarAction?.({ action: 'logout' })}
             >
               <LogOut aria-hidden="true" className="h-4 w-4" />
-              <span className="max-xl:hidden">{t('research.target.topbar.logout')}</span>
+              <span className="hidden min-[1600px]:inline">{t('research.target.topbar.logout')}</span>
             </Button>
           </div>
         )}

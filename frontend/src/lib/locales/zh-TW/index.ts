@@ -1043,6 +1043,8 @@ export const zhTW = {
         compare: "Compare sources",
         deepResearch: "Deep research",
         deepResearchUnavailable: "深入研究尚未完成開發，不會建立任務。",
+        compareUnavailable: "至少新增一份資料後才能比較資料。",
+        mindMapUnavailable: "思維導圖尚未開放。",
       },
       composer: {
         shortcutHint: "Ctrl/Cmd+Enter to send · Enter adds a new line",

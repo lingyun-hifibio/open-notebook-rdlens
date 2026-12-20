@@ -748,6 +748,11 @@ function TargetShellBody({
 
   const sourcesReady = sourcesQuery.isSuccess && (sourcesQuery.data?.items.length ?? 0) > 0
   const secondaryAvailable = sourcesReady && !scopeBlocked
+  // T5（L175）：0 资料时比较按钮禁用，但必须给出可访问原因（有范围阻断时
+  // 由 secondaryBlockedReason 优先覆盖，见 TargetComposer）。
+  const compareBlockedReason = sourcesReady
+    ? null
+    : t('research.target.secondary.compareUnavailable')
   const composerScopeLabel = useMemo(
     () =>
       layout.composerShowsCompactScope
@@ -878,10 +883,16 @@ function TargetShellBody({
       {/* A11Y-01：跳到输入区（首个可聚焦元素，键盘用户可直接进入 composer） */}
       <a
         href="#rdlens-target-composer"
-        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded focus:px-3 focus:py-2 focus:text-sm"
+        className="skip-to-content sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded focus:px-3 focus:py-2 focus:text-sm"
         style={{
           backgroundColor: 'var(--rdlens-evidence)',
           color: 'var(--rdlens-on-evidence)',
+        }}
+        onClick={(event) => {
+          // 规格 L381 / A11Y-01：跳到输入区。显式移动焦点，避免仅依赖
+          // fragment 导航在部分浏览器不聚焦非链接目标。
+          event.preventDefault()
+          document.getElementById('rdlens-target-composer')?.focus()
         }}
         data-testid="rdlens-target-skip-link"
       >
@@ -949,6 +960,7 @@ function TargetShellBody({
               onOpenRightPane={openPane}
               onOpenCompare={() => setCenterView('compare')}
               compareAvailable={secondaryAvailable}
+              compareBlockedReason={compareBlockedReason}
               onOpenMindMap={() => openMindMap(null)}
               mindMapAvailable={mindMapRead}
               mindMapBlockedReason={mindMapBlockedReason}
