@@ -31,6 +31,9 @@ function report(
     reasonCodes: ['history_trimmed', 'evidence_budget'],
     requiredContextMissing: false,
     measurementScope: 'final_reasoning_call',
+    budget: null,
+    usage: null,
+    verifiedRoute: null,
     ...overrides,
   }
 }

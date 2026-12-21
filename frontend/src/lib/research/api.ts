@@ -1657,8 +1657,11 @@ export interface ResearchChatSessionStreamOptions extends ResearchChatStreamCall
   editorRevision: number
   draftToken: string
   editorIntentHash: string
-  /** 新协议固定 `focused`（DESIGN §6.2）；缺省即 focused */
-  contextLevel?: 'focused'
+  /**
+   * #1731 R12：Chat 上下文档位（focused/document/workspace）；缺省即 focused
+   * （旧客户端语义）。服务端按能力协商决定是否接受非 focused。
+   */
+  contextLevel?: 'focused' | 'document' | 'workspace'
   /**
    * #1482 PR4：绑定思维导图节点的会话提交。附加 `X-Research-Mind-Map: v1`，
    * body 可携带 `first_turn_idempotency_key`（首轮）。

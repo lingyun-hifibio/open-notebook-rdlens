@@ -68,6 +68,7 @@ import {
 import type { ResearchAcceptedReceipt } from './sse'
 import type { ResearchWorkPurpose } from './types'
 import type { ResearchSseEvent } from './types'
+import type { ResearchContextLevel } from './types'
 import {
   purgeResearchAuthScope,
   type ResearchQueryIdentity,
@@ -1158,6 +1159,11 @@ export interface ConversationStreamInput {
    * （wire 省略 `work_purpose` 字段，**绝不发送 null**）。
    */
   readonly workPurpose?: ResearchWorkPurpose | null
+  /**
+   * #1731 R12：本提交冻结的 Chat 上下文档位（focused/document/workspace）。
+   * 缺省/畸形归一为 focused（旧客户端语义）。
+   */
+  readonly contextLevel?: ResearchContextLevel
   readonly onEvent: (event: ResearchSseEvent) => void
   readonly onEnd: () => void
   readonly onHttpError: (status: number, body: unknown) => void
@@ -1238,6 +1244,11 @@ export interface ConversationSendInput {
    */
   readonly workPurpose?: ResearchWorkPurpose | null
   /**
+   * #1731 R12：Chat 上下文档位（缺省 = focused）。改档位重发是**新意图**
+   * （需新 draft token/幂等键）；重试/查回沿用冻结 meta 的档位。
+   */
+  readonly contextLevel?: ResearchContextLevel
+  /**
    * not_observed 后改稿/改范围/改模型再发送的显式重复执行确认（§6.3/§6.7）。
    * 未确认返回 blocked，不派发；确认为 true 时必须携带新的 draft_token 与
    * idempotency_key（同一意图重放不需要该字段）。
@@ -1258,6 +1269,8 @@ export interface ConversationRetryInput {
   readonly scope?: ConversationScopeSnapshot | null
   /** #1106（W1 PR-B）：重试沿用同一显式 purpose（省略 = 自动判断）。 */
   readonly workPurpose?: ResearchWorkPurpose | null
+  /** #1731 R12：省略时沿用该 turn 已冻结的档位，不得悄悄回退 focused。 */
+  readonly contextLevel?: ResearchContextLevel
 }
 
 export interface ConversationSnapshot {
@@ -1319,6 +1332,13 @@ interface ConversationRequestMeta {
   readonly scope: ConversationScopeSnapshot | null
   /** #1106（W1 PR-B）：本提交冻结的显式 purpose（null = 自动判断/省略字段）。 */
   readonly workPurpose: ResearchWorkPurpose | null
+  /** #1731 R12：本提交冻结的 Chat 上下文档位。 */
+  readonly contextLevel: ResearchContextLevel
+}
+
+/** #1731 R12：档位归一（缺省/非法 = focused）。 */
+function normalizeContextLevel(value: unknown): ResearchContextLevel {
+  return value === 'document' || value === 'workspace' ? value : 'focused'
 }
 
 function isTerminalTurn(turn: ConversationTurn | null): boolean {
@@ -1351,6 +1371,7 @@ function sameSubmissionIntent(
     && sameStringArray(meta.noteIds, input.noteIds ?? [])
     && sameScope(meta.scope, input.scope ?? null)
     && meta.workPurpose === (input.workPurpose ?? null)
+    && meta.contextLevel === normalizeContextLevel(input.contextLevel)
     && meta.editorRevision === input.editorRevision
     && turn.identity.draftToken === input.draftToken
     && turn.identity.idempotencyKey === input.idempotencyKey
@@ -1639,6 +1660,8 @@ export function createConversationController(input: {
       scope: meta.scope,
       // #1106：wire 只携带显式 purpose；自动判断省略字段（绝不发 null）。
       workPurpose: meta.workPurpose,
+      // #1731 R12：档位随冻结 meta 透传到请求层（重连/重试不回退）。
+      contextLevel: meta.contextLevel,
       onEvent: (event) => dispatch({ type: 'sse', turnId, attempt: effect.attempt, event }),
       onEnd: () => dispatch({
         type: 'stream_end',
@@ -1952,6 +1975,7 @@ export function createConversationController(input: {
     noteIds: readonly string[]
     scope: ConversationScopeSnapshot | null
     workPurpose: ResearchWorkPurpose | null
+    contextLevel: ResearchContextLevel
   }): void {
     requests.set(turnId, {
       query: seed.query,
@@ -1969,6 +1993,7 @@ export function createConversationController(input: {
         singleSourceId: seed.scope.singleSourceId,
       },
       workPurpose: seed.workPurpose,
+      contextLevel: seed.contextLevel,
     })
   }
 
@@ -2072,6 +2097,7 @@ export function createConversationController(input: {
             scope,
             // #1106：确认后的新意图沿用调用方给出的显式 purpose（未给 = 自动判断）。
             workPurpose: input.workPurpose ?? null,
+            contextLevel: normalizeContextLevel(input.contextLevel),
           }
       turnSequence += 1
       const turnId = input.turnId ?? `turn-${turnSequence}`
@@ -2127,6 +2153,7 @@ export function createConversationController(input: {
       noteIds: input.noteIds ?? [],
       scope,
       workPurpose: input.workPurpose ?? null,
+      contextLevel: normalizeContextLevel(input.contextLevel),
     })
     const identity = buildIdentity({
       turnId,
@@ -2178,6 +2205,9 @@ export function createConversationController(input: {
       operationId: input.operationId,
       // #1106：retry/resend 沿用同一显式 purpose（改用途重发必须走新 token/key）。
       workPurpose: input.workPurpose ?? null,
+      // #1731 R12：未显式给档位时沿用该 turn 冻结的档位。
+      contextLevel: input.contextLevel
+        ?? (turn === null ? undefined : requests.get(turn.identity.turnId)?.contextLevel),
     })
   }
 

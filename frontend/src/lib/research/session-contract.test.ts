@@ -481,6 +481,9 @@ describe('session-contract: submission_response 状态矩阵', () => {
       reasonCodes: ['history_trimmed', 'budget_trimmed'],
       requiredContextMissing: false,
       measurementScope: 'final_reasoning_call',
+      budget: null,
+      usage: null,
+      verifiedRoute: null,
     })
     // 非法 context_report 不得静默透传
     expect(

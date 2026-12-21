@@ -1005,13 +1005,14 @@ function sessionChatMutationPath(ref: ResearchSessionRef): string {
   return `${base}/chat`
 }
 
-/** §6.2 wire body：request 字段 + session/editor 身份字段（context_level 固定 focused）。 */
+/** §6.2 wire body：request 字段 + session/editor 身份字段（context_level 冻结自提交）。 */
 function buildSubmissionBody(input: {
   ref: ResearchSessionRef
   request: ResearchChatRequest
   editorRevision: number
   draftToken: string
   editorIntentHash: string
+  contextLevel?: 'focused' | 'document' | 'workspace'
 }): Record<string, unknown> {
   return {
     ...input.request,
@@ -1019,7 +1020,7 @@ function buildSubmissionBody(input: {
     editor_revision: input.editorRevision,
     draft_token: input.draftToken,
     editor_intent_hash: input.editorIntentHash,
-    context_level: 'focused',
+    context_level: input.contextLevel ?? 'focused',
   }
 }
 
@@ -1030,6 +1031,7 @@ function buildSubmissionMarker(input: {
   request: ResearchChatRequest
   editorRevision: number
   editorIntentHash: string
+  contextLevel?: 'focused' | 'document' | 'workspace'
   now: string
 }): SessionSubmissionMarker {
   const contract = input.ref.kind === 'global' ? 'c05-v1' : 'v1'
@@ -1053,6 +1055,7 @@ function buildSubmissionMarker(input: {
         editorRevision: input.editorRevision,
         draftToken: input.draftToken,
         editorIntentHash: input.editorIntentHash,
+        contextLevel: input.contextLevel,
       }),
     },
     generationId: null,
@@ -1619,6 +1622,7 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
             request,
             editorRevision: input.editorRevision,
             editorIntentHash: input.editorIntentHash,
+            contextLevel: input.contextLevel ?? 'focused',
             now: new Date().toISOString(),
           }),
         )
@@ -1643,6 +1647,7 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
           editorIntentHash: input.editorIntentHash,
           idempotencyKey: input.idempotencyKey,
           lastEventId: input.lastEventId,
+          contextLevel: input.contextLevel ?? 'focused',
           request,
           onEvent: handleEvent,
           onEnd: input.onEnd,
