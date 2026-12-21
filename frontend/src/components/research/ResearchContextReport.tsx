@@ -19,6 +19,7 @@ import type {
   ResearchContextReportProjection,
   ResearchSessionVisibility,
 } from '@/lib/research/session-contract'
+import type { ResearchScopeSnapshot } from '@/lib/research/scope'
 
 export interface ResearchContextReportProps {
   readonly report: ResearchContextReportProjection | null | undefined
@@ -29,6 +30,11 @@ export interface ResearchContextReportProps {
   readonly onAdjustScope?: () => void
   readonly onShortenQuestion?: () => void
   readonly onNewSession?: () => void
+  /**
+   * #1731 R14：本次派发时冻结的范围快照（检索范围与 Note 冻结展示来源）；
+   * 缺失/旧恢复行按未知展示，不伪造。
+   */
+  readonly scopeSnapshot?: ResearchScopeSnapshot | null
 }
 
 /** 静态字面量映射（i18n 扫描器按字面量统计引用，禁止模板拼接）。 */
@@ -47,6 +53,7 @@ export function ResearchContextReport({
   onAdjustScope,
   onShortenQuestion,
   onNewSession,
+  scopeSnapshot = null,
 }: ResearchContextReportProps) {
   const { t } = useTranslation()
   const regionId = useId()
@@ -61,10 +68,51 @@ export function ResearchContextReport({
       ? t('research.capacity.unknownValue')
       : String(value)
 
+  // #1731 R14：v2 加性字段（v1 报告恒为 null，不伪造）。
+  const version = report?.version ?? 1
+  const budget = report?.budget ?? null
+  const usage = report?.usage ?? null
+  const verifiedRoute = report?.verifiedRoute ?? null
+  const budgetMethodText =
+    budget === null
+      ? t('research.capacity.unknownValue')
+      : budget.interactiveInputCap === 0
+        ? t('research.capacity.budgetMethod.automatic')
+        : t('research.capacity.budgetMethod.explicit', {
+            cap: String(budget.interactiveInputCap),
+          })
+  const usageText =
+    usage === null
+      ? t('research.capacity.unknownValue')
+      : usage.estimated
+        ? t('research.capacity.usage.estimated', {
+            calls: String(usage.observedModelCalls),
+          })
+        : t('research.capacity.usage.measured', {
+            calls: String(usage.observedModelCalls),
+            input: numberText(usage.measuredInputTokens),
+            output: numberText(usage.measuredOutputTokens),
+          })
+  const retrievalScopeText =
+    scopeSnapshot === null
+      ? t('research.capacity.unknownValue')
+      : t('research.capacity.retrievalScopeValue', {
+          mode: scopeSnapshot.mode,
+          sources: String(scopeSnapshot.sourceIds.length),
+          notes: String(scopeSnapshot.noteIds.length),
+        })
+  const noteFreezeText =
+    scopeSnapshot === null
+      ? t('research.capacity.unknownValue')
+      : t('research.capacity.noteFreezeValue', {
+          notes: String(scopeSnapshot.noteIds.length),
+        })
+
   return (
     <section
       data-testid="research-context-report"
       data-status={status}
+      data-version={String(version)}
       data-variant={variant}
       data-visibility={visibility}
       aria-label={t('research.capacity.heading')}
@@ -113,6 +161,36 @@ export function ResearchContextReport({
             {t('research.capacity.estimatorVersion')}:{' '}
             {report?.estimatorVersion ?? t('research.capacity.unknownValue')}
           </p>
+
+          {version === 2 ? (
+            <>
+              <p data-testid="ctx-window">
+                {t('research.capacity.window')}: {numberText(budget?.effectiveWindowTokens)}
+                {' · '}
+                {t('research.capacity.verifiedWindow')}:{' '}
+                {numberText(verifiedRoute?.verifiedWindowTokens)}
+              </p>
+              <p data-testid="ctx-budget-method">
+                {t('research.capacity.budgetMethod.label')}: {budgetMethodText}
+              </p>
+              <p data-testid="ctx-usage">
+                {t('research.capacity.usage.label')}: {usageText}
+              </p>
+              <p data-testid="ctx-retrieval-scope">
+                {t('research.capacity.retrievalScope')}: {retrievalScopeText}
+              </p>
+              <p data-testid="ctx-note-freeze">
+                {t('research.capacity.noteFreeze')}: {noteFreezeText}
+              </p>
+              {verifiedRoute !== null ? (
+                <p data-testid="ctx-verified-route">
+                  {t('research.capacity.verifiedRoute')}: {verifiedRoute.routeId}
+                  {' · '}
+                  {verifiedRoute.verifiedAt}
+                </p>
+              ) : null}
+            </>
+          ) : null}
 
           {reasonCodes.length > 0 ? (
             <div>

@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { useResearchGlobalModel } from '@/lib/hooks/use-research-global-model'
+import { modelProviderIsExternal } from '@/lib/research/context-capabilities'
 
 /**
  * Research 顶层全局模型控件（Issue #243 GMOD-FE-01；RWV2-UIOPT-A 收敛）。
@@ -49,8 +50,6 @@ export function ResearchGlobalModelBar() {
     confirmedModel,
     confirmedModelIsExternal,
     confirmedModelAvailability,
-    needsConsent,
-    runGuarded,
     isAdminReadonly,
   } = useResearchGlobalModel()
 
@@ -58,11 +57,11 @@ export function ResearchGlobalModelBar() {
   const options = useMemo(() => {
     const available = models.map((model) => ({
       value: model.model_id,
-      // RWV2-42：本地/外部身份显式可见（data_egress=true=外部模型，
-      // 恒 false=本地部署内，不出域）；UI 不得暗示 embedding 离境。
+      // R17：本地/外部身份显式可见，判据为 provider_is_external
+      // （data_egress 不再用于 Provider 语义）；UI 不得暗示 embedding 离境。
       label:
         (model.display_name || model.model_id) +
-        (model.data_egress === true
+        (modelProviderIsExternal(model)
           ? ` (${t('research.globalModel.external')})`
           : ` (${t('research.globalModel.local')})`),
     }))
@@ -91,13 +90,11 @@ export function ResearchGlobalModelBar() {
         ? t('research.globalModel.unavailable')
         : confirmedModelId === null
           ? t('research.globalModel.selectModelHint')
-          : needsConsent
-            ? t('research.globalModel.consentRequired')
-            : dirty
-              ? t('research.globalModel.draftUnsaved')
-              : isAdminReadonly
-                ? t('research.globalModel.adminReadonly')
-                : ''
+          : dirty
+            ? t('research.globalModel.draftUnsaved')
+            : isAdminReadonly
+              ? t('research.globalModel.adminReadonly')
+              : ''
 
   // Trigger 摘要（永不读 draft）：
   // - 名称：confirmed display name（缺省用 model ID）；未配置 → Select model；
@@ -166,17 +163,6 @@ export function ResearchGlobalModelBar() {
       )}
 
       <div className="flex shrink-0 items-center gap-1.5">
-        {needsConsent && !isAdminReadonly && (
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="global-model-consent"
-            disabled={isSavingModel || isLoadingModel}
-            onClick={() => void runGuarded(() => undefined)}
-          >
-            {t('research.consentConfirm')}
-          </Button>
-        )}
         <Button
           size="sm"
           variant="outline"

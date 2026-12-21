@@ -38,12 +38,14 @@ const MODELS: ResearchModelOption[] = [
     model_id: GLOBAL_MODEL_STUB_ID,
     display_name: 'Local M',
     data_egress: false,
+    provider_is_external: false,
     interactive_context_levels: ['focused', 'document', 'workspace'],
   },
   {
     model_id: 'm-other',
     display_name: 'Other M',
     data_egress: false,
+    provider_is_external: false,
     interactive_context_levels: ['focused', 'document', 'workspace'],
   },
 ]
@@ -108,6 +110,7 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
         model_id: 'm-ext',
         display_name: 'Ext M',
         data_egress: true,
+        provider_is_external: true,
         interactive_context_levels: ['focused', 'document', 'workspace'],
       },
     ]
@@ -254,8 +257,8 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
 
   it('本地与外部模型身份在 Popover 下拉选项中显式标记（RWV2-42）', () => {
     const mixed: ResearchModelOption[] = [
-      { model_id: 'm-loc', display_name: 'Local M', data_egress: false },
-      { model_id: 'm-ext', display_name: 'Ext M', data_egress: true },
+      { model_id: 'm-loc', display_name: 'Local M', data_egress: false, provider_is_external: false },
+      { model_id: 'm-ext', display_name: 'Ext M', data_egress: true, provider_is_external: true },
     ]
     setGlobalModelStub({
       models: mixed,
@@ -274,7 +277,7 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
     expect(locOption).toContain('research.globalModel.local')
   })
 
-  it('待确认时提供显式外发确认入口', () => {
+  it('R18：旧 consent 待确认不再提供外发确认入口或阻断状态', () => {
     const onRunGuarded = vi.fn()
     setGlobalModelStub({
       needsConsent: true,
@@ -284,7 +287,7 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
     render(<ResearchGlobalModelBar />)
     openPopover()
 
-    fireEvent.click(screen.getByTestId('global-model-consent'))
-    expect(onRunGuarded).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('global-model-consent')).toBeNull()
+    expect(screen.queryByTestId('global-model-status')).toBeNull()
   })
 })

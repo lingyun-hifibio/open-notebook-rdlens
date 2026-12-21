@@ -13,6 +13,7 @@ import {
   deriveResearchDraftGate,
   researchDraftGateReasonKey,
 } from './ResearchDraftComposer'
+import { useResearchScopeCapabilities } from '@/lib/research/scope-capabilities'
 import {
   useResearchSessionRuntimeOptional,
   useSessionSnapshot,
@@ -675,8 +676,9 @@ export function ResearchSourceChatPanel({
       ? 'streaming'
       : 'idle',
   }
+  const scopeCapabilities = useResearchScopeCapabilities()
   const baseGate = deriveResearchDraftGate({
-    editorSnapshot, conversationSnapshot, kind: 'source',
+    editorSnapshot, conversationSnapshot, kind: 'source', allWithNote: scopeCapabilities.allWithNote,
   })
   // #109（round-3）：模型被禁用（含 shared+本地）时，composer 门禁直接显示
   // 同一后端下发文案，而不是通用 admissionUnavailable；其它门禁原因不变。

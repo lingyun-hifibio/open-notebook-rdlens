@@ -7,6 +7,7 @@ import { useTranslation } from '@/lib/hooks/use-translation'
 import { useResearchHostOptional } from '@/lib/embedded/host-context'
 import { ResearchGlobalModelBar } from '../ResearchGlobalModelBar'
 import type { TargetRightPaneKind } from './target-types'
+import type { ResearchContextLevel } from '@/lib/research/types'
 
 /**
  * UI-02 顶栏（W1 #1104；UI 规格 v1 §5.2；#1718 §3.1 统一顶栏）。
@@ -58,6 +59,9 @@ export interface TargetTopBarProps {
   createAvailable?: boolean
   createUnavailableReason?: string | null
   onNewConversation?: () => void
+  /** #1731 R12：当前上下文档位与实际计划上下文摘要（缺省不渲染）。 */
+  contextLevel?: ResearchContextLevel | null
+  contextLevelSummary?: string | null
 }
 
 export function TargetTopBar({
@@ -76,6 +80,8 @@ export function TargetTopBar({
   createAvailable = false,
   createUnavailableReason = null,
   onNewConversation,
+  contextLevel = null,
+  contextLevelSummary = null,
 }: TargetTopBarProps) {
   const { t } = useTranslation()
   const host = useResearchHostOptional()
@@ -219,6 +225,18 @@ export function TargetTopBar({
       )}
 
       <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+        {contextLevel !== null && (
+          <span
+            className="inline-flex min-w-0 items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-xs"
+            style={{ backgroundColor: 'var(--rdlens-cite-field)', color: 'var(--rdlens-ink)' }}
+            title={contextLevelSummary ?? undefined}
+            aria-label={contextLevelSummary ?? undefined}
+            data-testid="rdlens-target-topbar-context-level"
+            data-context-level={contextLevel}
+          >
+            <span className="min-w-0 truncate">{contextLevelSummary}</span>
+          </span>
+        )}
         {/* 已确认模型（唯一模型入口；外部/本地/不可用状态由该控件自身呈现） */}
         <ResearchGlobalModelBar />
 

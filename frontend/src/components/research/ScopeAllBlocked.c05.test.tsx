@@ -42,9 +42,9 @@ const D11_INVENTORY: ReadonlyArray<{
   { entry: 'insight', file: 'components/research/InsightsPanel.tsx', signals: ['C05_ENTRY_PENDING_PR4'] },
   { entry: 'transformation-run', file: 'components/research/TransformationsPanel.tsx', signals: ['allRequiresSelection'] },
   { entry: 'transformation-rerun', file: 'components/research/TransformationRunDetail.tsx', signals: ['allRequiresSelection'] },
-  // D-26：后台 CTA 是"另一条 search 派发点"，曾漏在清单外
-  { entry: 'background-cta', file: 'components/research/ResearchWorkspace.tsx', signals: ["'blocked_scope'"] },
-  { entry: 'background-cta-ui', file: 'components/research/ResearchChatPanel.tsx', signals: ['backgroundJobBlockedScope'] },
+  // #1731 R9：删除 #439 伪后台 CTA 后，ResearchWorkspace 仍经 C-05 builder
+  // 派发 coverage（source_scope 由构造层 fail-closed），登记保留。
+  { entry: 'workspace-coverage', file: 'components/research/ResearchWorkspace.tsx', signals: ['buildC05GeneratedRequest('] },
   { entry: 'search', file: 'components/research/ResearchSearchPanel.tsx', signals: ['buildC05GeneratedRequest'] },
   // #1016（D1-G）§2.9：概览是新增 C-05 生成派发点（POST topic-overview）。
   // 它支持 `all`（有界 all），但请求体必须经专用 builder 的
@@ -136,7 +136,6 @@ describe('D-11/T24：all 阻断清单完整性（静态守卫）', () => {
   it('D-11 文案不得用"没有可用资料"式措辞描述 all（必须引导先选择资料）', () => {
     const forbidden = /no available sources|no sources available|没有可用资料|暫無可用資料/i
     const d11Copies = [
-      enUS.research.errors.backgroundJobBlockedScope,
       enUS.research.transformations.allRequiresSelection,
       enUS.research.layout.scope.allHint,
       enUS.research.compareEntireProjectRequiresSelection,

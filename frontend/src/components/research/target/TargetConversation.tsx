@@ -315,6 +315,7 @@ export function TargetConversation({
             refreshMarkerLookups={conversation.refreshMarkerLookups}
             onSendSession={async () => false}
             onNewSession={onNewConversation}
+            onAdjustScope={onCompactScopeChipActivate}
             onDraftChange={(text) => conversation.editor.setDraftText(text)}
             onRetrySave={() => void conversation.editor.retrySave()}
             hideComposer
@@ -399,6 +400,10 @@ export function TargetConversation({
             purposeInferenceAvailable={conversation.purposeInferenceAvailable}
             purposeMenuOpen={purposeMenuOpen}
             onPurposeMenuOpenChange={setPurposeMenuOpen}
+            contextLevel={conversation.contextLevel}
+            allowedContextLevels={conversation.allowedContextLevels}
+            onContextLevelChange={conversation.setContextLevel}
+            contextLevelBlockedText={conversation.contextLevelBlockedText}
           />
         </div>
       </div>

@@ -31,6 +31,10 @@ import {
   type ResearchScopeMode,
 } from '@/lib/research/scope'
 import { buildSubmissionKey } from '@/lib/research/session-idempotency'
+import {
+  modelEntryContextLevels,
+  normalizeChatContextLevel,
+} from '@/lib/research/context-capabilities'
 import type { ConversationController } from '@/lib/research/session-runtime'
 import type { EditorController } from '@/lib/research/editor-machine'
 import {
@@ -38,7 +42,13 @@ import {
   type ResearchSessionRef,
   type WireChatAnchor,
 } from '@/lib/research/session-contract'
-import type { EditorSnapshot, ResearchPendingSelection, ResearchWorkPurpose, ScopeEdit } from '@/lib/research/types'
+import type {
+  EditorSnapshot,
+  ResearchContextLevel,
+  ResearchPendingSelection,
+  ResearchWorkPurpose,
+  ScopeEdit,
+} from '@/lib/research/types'
 import type { ResearchSource } from '@/lib/types/research'
 
 /**
@@ -230,6 +240,16 @@ export interface TargetConversationState {
   /** 后端是否声明严格 `purpose_inference === true`（fail-closed）。 */
   purposeInferenceAvailable: boolean
 
+  // —— #1731 R12：上下文档位（默认 focused；仅后端协商时广告 document） ——
+  /** 当前生效档位（不允许值归一为 focused）。 */
+  contextLevel: ResearchContextLevel
+  /** 后端协商的可用档位（来自已确认模型的 entry_context_levels.chat）。 */
+  allowedContextLevels: readonly ResearchContextLevel[]
+  /** 切换档位：不在 allowed 中的值归一为 focused。 */
+  setContextLevel: (level: ResearchContextLevel) => void
+  /** all+document 阻断文字（null = 未阻断）。 */
+  contextLevelBlockedText: string | null
+
   // —— #1718 目标壳布局/滚动/位置（R5/R12/R14/R21/R22）——
   /** 每次不同会话激活（含恢复/身份重置）递增的视图活性代际。 */
   viewGeneration?: number
@@ -310,6 +330,8 @@ export function useTargetConversation(options: {
    * 后回到自动判断（计划 §9「无会话级 purpose 记忆」）。
    */
   const [workPurpose, setWorkPurposeState] = useState<ResearchWorkPurpose | null>(null)
+  // #1731 R12：上下文档位（默认 focused；由已确认模型能力收窄）。
+  const [contextLevelState, setContextLevelState] = useState<ResearchContextLevel>('focused')
   const setWorkPurpose = useCallback((purpose: ResearchWorkPurpose | null) => {
     setWorkPurposeState(purpose)
   }, [])
@@ -639,10 +661,22 @@ export function useTargetConversation(options: {
     canExecute,
     blockedReason,
     confirmedModelId,
+    confirmedModel,
     localModelUnavailableMessage,
     models,
   } = useResearchGlobalModel()
   const blockedHint = researchModelBlockedHint(blockedReason, t, localModelUnavailableMessage)
+  const allowedContextLevels = useMemo(
+    () => modelEntryContextLevels(confirmedModel),
+    [confirmedModel],
+  )
+  const contextLevel = normalizeChatContextLevel(contextLevelState, allowedContextLevels)
+  const setContextLevel = useCallback(
+    (level: ResearchContextLevel) => {
+      setContextLevelState(normalizeChatContextLevel(level, allowedContextLevels))
+    },
+    [allowedContextLevels],
+  )
   // #1500 P11：交接卡只展示冻结模型的可读名；未知 id 原样回显。
   const noteContextModelLabel = useCallback(
     (modelId: string) =>
@@ -669,6 +703,12 @@ export function useTargetConversation(options: {
   )
   const scopeBlocked = isScopeBlockedFor(workPurpose)
   const scopeBlockedText = scopeBlocked ? t('research.target.composer.scopeBlocked') : null
+  // #1731 R12：all+document 无具体文献可读 → 必须提示并要求改选具体文献/档位。
+  const contextLevelBlocked =
+    contextLevel === 'document' && scopeSnapshot.mode === 'all'
+  const contextLevelBlockedText = contextLevelBlocked
+    ? t('research.target.composer.contextLevel.allBlocked')
+    : null
 
   // —— 范围 reconcile：失效选中被移除后 toast（与旧壳同一 provider 语义） ——
   const sourcesQuery = useResearchSources(projectId ?? '')
@@ -737,6 +777,7 @@ export function useTargetConversation(options: {
       const sendProjectId = projectId ?? null
       const sendIdentityKey = identityKey
       const sendSessionKey = sessionKey(activeRef)
+      const sendContextLevel = contextLevel
       const snapshot = scopeApi.getSnapshot()
       const selection = selectionFromSnapshot(snapshot)
       const base = deriveScopeSnapshot(selection)
@@ -821,6 +862,7 @@ export function useTargetConversation(options: {
           const result = await chatConversation.send({
             query,
             modelId,
+            contextLevel: sendContextLevel,
             sourceIds: [...wireSelection.sourceIds],
             noteIds: [...wireSelection.noteIds],
             scope: {
@@ -971,6 +1013,12 @@ export function useTargetConversation(options: {
         setSendError(t('research.target.composer.scopeBlocked'))
         return false
       }
+      if (contextLevelBlocked) {
+        setSendError(
+          contextLevelBlockedText ?? t('research.target.composer.contextLevel.allBlocked'),
+        )
+        return false
+      }
       if (sessionRuntime === null) return sendLegacy(query)
       return sendSession(query, purpose)
     },
@@ -978,6 +1026,8 @@ export function useTargetConversation(options: {
       blockedHint,
       canExecute,
       confirmedModelId,
+      contextLevelBlocked,
+      contextLevelBlockedText,
       isScopeBlockedFor,
       noActiveSession,
       sendLegacy,
@@ -1059,6 +1109,10 @@ export function useTargetConversation(options: {
     workPurpose,
     setWorkPurpose,
     purposeInferenceAvailable,
+    contextLevel,
+    allowedContextLevels,
+    setContextLevel,
+    contextLevelBlockedText,
     viewGeneration,
     followTailNotice,
     consumeFollowTailNotice,

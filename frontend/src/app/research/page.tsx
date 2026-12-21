@@ -10,7 +10,6 @@ import { getResearchProjectId } from '@/lib/research/project'
 import { useIsDesktop } from '@/lib/hooks/use-media-query'
 import { ResearchJobsProvider } from '@/components/research/ResearchJobsProvider'
 import { ResearchHeader } from '@/components/research/ResearchHeader'
-import { ResearchEgressConsentDialog } from '@/components/research/ResearchEgressConsentDialog'
 import { ResearchWorkbench } from '@/components/research/ResearchWorkbench'
 import { NoteWorkspaceProvider } from '@/components/research/notes/NoteWorkspaceProvider'
 import {
@@ -780,7 +779,6 @@ function ResearchPageContent() {
         onCitationJump={handleCitationJump}
       />
       {/* 根级统一外发确认（§6.8 single-flight） */}
-      <ResearchEgressConsentDialog />
       <div className="flex min-h-0 flex-1 flex-col">
         {/* PR-2 页面级会话导航（Lead 裁决 R1(a)：不改两个 Chat 面板）。
             global 当前会话 / 历史抽屉 / 新对话；有选中来源时并列 Source

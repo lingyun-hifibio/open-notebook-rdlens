@@ -46,8 +46,8 @@ vi.mock('@/lib/embedded/workspace-context', () => ({
 }))
 
 const MODELS: ResearchModelOption[] = [
-  { model_id: 'm-local', display_name: 'Local M', data_egress: false, interactive_context_levels: ['focused', 'document', 'workspace'] },
-  { model_id: 'm-ext', display_name: 'Ext M', data_egress: true, interactive_context_levels: ['focused'] },
+  { model_id: 'm-local', display_name: 'Local M', data_egress: false, provider_is_external: false, interactive_context_levels: ['focused', 'document', 'workspace'] },
+  { model_id: 'm-ext', display_name: 'Ext M', data_egress: true, provider_is_external: true, interactive_context_levels: ['focused'] },
 ]
 
 const PREFS_M_LOCAL = {
@@ -473,14 +473,16 @@ describe('useResearchGlobalModel（GMOD §6.1 draft/confirmed）', () => {
     await waitFor(() => expect(result.current.searchContextDefault).toBe('document'))
   })
 
-  it('切换模型（draft 变化）时 refetch consent（目标 scope 不复用）', async () => {
+  it('R18：切换模型（draft 变化）不再请求 consent，也不被 consent 等待阻断', async () => {
+    // consent 查询挂起也不影响 isLoadingModel（不再等待 consent）
+    vi.mocked(getExternalEgressConsent).mockImplementation(() => new Promise(() => {}))
     const { result } = renderGlobalModel()
     await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
     const before = vi.mocked(getExternalEgressConsent).mock.calls.length
     act(() => result.current.setDraftModelId('m-ext'))
-    await waitFor(() =>
-      expect(vi.mocked(getExternalEgressConsent).mock.calls.length).toBeGreaterThan(before),
-    )
+    expect(vi.mocked(getExternalEgressConsent).mock.calls.length).toBe(before)
+    expect(result.current.isConsentPromptOpen).toBe(false)
+    expect(result.current.needsConsent).toBe(false)
   })
 
   it('Admin readonly：blockedReason=admin-readonly，不执行也不发 PATCH', async () => {

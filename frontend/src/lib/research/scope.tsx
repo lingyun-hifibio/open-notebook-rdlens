@@ -8,6 +8,8 @@ import {
   useState,
 } from 'react'
 
+import { getResearchScopeCapabilities } from './scope-capabilities'
+
 /**
  * Issue #601 PR5（C1/D-04/D-10/D-21）：C-05 三档范围模型。
  *
@@ -136,9 +138,14 @@ export function normalizePersistedScope(value: unknown): ResearchScopeState | nu
   if (sourceIds === null || noteIds === null) return null
   const rawMode = record.mode
   if (rawMode === 'all' || rawMode === LEGACY_ENTIRE_PROJECT) {
-    return sourceIds.length + noteIds.length === 0
-      ? { mode: 'all', sourceIds: [], noteIds: [] }
-      : null
+    if (sourceIds.length === 0 && noteIds.length === 0) {
+      return { mode: 'all', sourceIds: [], noteIds: [] }
+    }
+    // #1731 R12：仅当后端显式协商 all_with_note 时保留 all+Note；旧契约丢弃。
+    if (sourceIds.length === 0 && getResearchScopeCapabilities().allWithNote) {
+      return { mode: 'all', sourceIds: [], noteIds: [...noteIds] }
+    }
+    return null
   }
   if (rawMode === 'selected') return { mode: 'selected', sourceIds, noteIds }
   return null
@@ -338,7 +345,11 @@ function ResearchScopeProviderForIdentity({
     // 切模式 = 显式范围操作：清除临时限定（D-04）
     updateSinglePin(null)
     if (mode === 'all') {
-      updateScope(ALL_SCOPE)
+      // #1731 R12：协商 all_with_note 时切 all 保留已选 Note（旧契约清空）。
+      const noteIds = getResearchScopeCapabilities().allWithNote
+        ? [...scopeRef.current.noteIds]
+        : []
+      updateScope({ mode: 'all', sourceIds: [], noteIds })
       return
     }
     // Selected cannot be entered without an explicit item selection.
@@ -354,10 +365,15 @@ function ResearchScopeProviderForIdentity({
     const ids = current[kind]
     const hasId = ids.includes(id)
     const nextIds = hasId ? ids.filter((item) => item !== id) : [...ids, id]
+    // #1731 R12：协商 all_with_note 时在 all 上勾选/取消 Note 保持 all（不强制转 selected）。
+    const keepAllWithNote =
+      kind === 'noteIds' && current.mode === 'all' && getResearchScopeCapabilities().allWithNote
     const next: ResearchScopeState = {
-      mode: hasId && current.mode === 'selected' && current.sourceIds.length + current.noteIds.length === 1
-        ? current.mode
-        : 'selected',
+      mode: keepAllWithNote
+        ? 'all'
+        : hasId && current.mode === 'selected' && current.sourceIds.length + current.noteIds.length === 1
+          ? current.mode
+          : 'selected',
       sourceIds: kind === 'sourceIds' ? nextIds : current.sourceIds,
       noteIds: kind === 'noteIds' ? nextIds : current.noteIds,
     }
@@ -425,7 +441,13 @@ function ResearchScopeProviderForIdentity({
       const current = scopeRef.current
       if (current.mode !== pin.baseMode) {
         updateScope(pin.baseMode === 'all'
-          ? ALL_SCOPE
+          ? {
+              mode: 'all',
+              sourceIds: [],
+              noteIds: getResearchScopeCapabilities().allWithNote
+                ? [...current.noteIds]
+                : [],
+            }
           : { mode: 'selected', sourceIds: current.sourceIds, noteIds: current.noteIds })
       }
     }

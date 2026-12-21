@@ -13,6 +13,7 @@
 
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
+import { useResearchScopeCapabilities } from '@/lib/research/scope-capabilities'
 import type {
   EditorSnapshot,
   ResearchScopeBarNoteOption,
@@ -41,6 +42,7 @@ export function ResearchSessionScopeBar({
   onChangeScope,
 }: ResearchSessionScopeBarProps) {
   const { t } = useTranslation()
+  const { allWithNote } = useResearchScopeCapabilities()
 
   // 无 editor（运行时未接线）：不渲染任何可写控件，避免改写范围。
   if (editorSnapshot === null) return null
@@ -86,6 +88,11 @@ export function ResearchSessionScopeBar({
       ? [...noteIds.filter(id => id !== noteId), noteId]
       : noteIds.filter(id => id !== noteId)
     // all/legacy 下勾 Note：显式切到 selected（Note-only 合法，§5.3）。
+    // #1731 R12：仅当后端协商 all_with_note 时 all 下保留 all 并更新 Note。
+    if (mode === 'all' && allWithNote) {
+      onChangeScope({ mode: 'note', noteIds: next })
+      return
+    }
     if (mode === 'all' || mode === 'legacy') {
       onChangeScope({ mode: 'selected', sourceIds: selectedSourceIds, noteIds: next })
       return
@@ -95,10 +102,11 @@ export function ResearchSessionScopeBar({
 
   // §5.3：all 语义是“当前全部可用资料”，切到 all 必须显式清空 Note
   // （editor 归约层会保留 noteIds，不能依赖它隐式归一）。
+  // #1731 R12：后端协商 all_with_note 时切 all 保留 Note（组合合法）。
   const selectAll = (): void => {
-    if (mode === 'all' && noteIds.length === 0) return
+    if (mode === 'all' && (noteIds.length === 0 || allWithNote)) return
     onChangeScope({ mode: 'all' })
-    if (noteIds.length > 0) onChangeScope({ mode: 'note', noteIds: [] })
+    if (!allWithNote && noteIds.length > 0) onChangeScope({ mode: 'note', noteIds: [] })
   }
 
   return (

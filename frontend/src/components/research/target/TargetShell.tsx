@@ -915,6 +915,14 @@ function TargetShellBody({
         createAvailable={createAvailable}
         createUnavailableReason={createUnavailableReason}
         onNewConversation={() => void conversation.newSession()}
+        contextLevel={conversation.contextLevel}
+        contextLevelSummary={
+          conversation.contextLevel === 'document'
+            ? t('research.target.composer.contextLevel.summaryDocument')
+            : conversation.contextLevel === 'workspace'
+              ? t('research.target.composer.contextLevel.summaryWorkspace')
+              : t('research.target.composer.contextLevel.summaryFocused')
+        }
       />
 
       <div className="flex min-h-0 flex-1">

@@ -177,6 +177,11 @@ export function deriveResearchDraftGate(input: {
    * 严格 true 时传入与 D5 一致的值。
    */
   readonly allowEmptySelectedScope?: boolean
+  /**
+   * #1731 R12：后端协商 `scope_capabilities.all_with_note === true` 时允许
+   * all+Note 组合；缺省/旧契约保持本地阻断（all 与 Note 不共存）。
+   */
+  readonly allWithNote?: boolean
 }): ResearchDraftGate {
   const { editorSnapshot, conversationSnapshot } = input
   if (editorSnapshot === null) return { allowed: false, reason: 'runtime_unavailable' }
@@ -236,8 +241,10 @@ export function deriveResearchDraftGate(input: {
     return { allowed: false, reason: 'scope_invalid' }
   }
   // effective all 不得携带非空 Note（§5.3/§6.1）：all 的语义是当前全部可用资料，
-  // 单独 Note 必须显式走 selected（Note-only 合法）。
+  // 单独 Note 必须显式走 selected（Note-only 合法）。#1731 R12：仅当后端
+  // 显式协商 all_with_note 时放行（缺省/旧契约保持阻断）。
   if (
+    input.allWithNote !== true &&
     editorSnapshot.singleSourceId === null &&
     editorSnapshot.baseScope?.mode === 'all' &&
     editorSnapshot.noteIds.length > 0

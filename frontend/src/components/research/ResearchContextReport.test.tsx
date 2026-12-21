@@ -17,6 +17,19 @@ import userEvent from '@testing-library/user-event'
 import type { ResearchContextReportProjection } from '@/lib/research/session-contract'
 import { ResearchContextReport } from './ResearchContextReport'
 
+// 真实 i18n 会插值参数；本文件 mock 返回 key，参数插值用于断言数值不被吞掉。
+vi.mock('@/lib/hooks/use-translation', () => ({
+  useTranslation: () => ({
+    t: (key: string, opts?: Record<string, unknown>) => {
+      if (!opts) return key
+      const parts = Object.entries(opts).map(([name, value]) => `${name}=${String(value)}`)
+      return `${key}(${parts.join(',')})`
+    },
+    language: 'en-US',
+    setLanguage: vi.fn(),
+  }),
+}))
+
 function report(
   overrides: Partial<ResearchContextReportProjection> = {},
 ): ResearchContextReportProjection {
@@ -158,5 +171,103 @@ describe('ResearchContextReport（§7.3 上下文说明）', () => {
     renderReport({ visibility: 'restricted' })
     expect(screen.queryByTestId('ctx-session-title')).toBeNull()
     expect(screen.getByTestId('research-context-report')).toBeInTheDocument()
+  })
+})
+
+describe('ResearchContextReport · #1731 R14 上下文报告 v2', () => {
+  const budget = {
+    budgetVersion: 'b1',
+    effectiveWindowTokens: 32000,
+    declaredMaxCompletionTokens: 4096,
+    interactiveInputCap: 0,
+    outputTargetTokens: 2048,
+    effectiveOutputTokens: 2048,
+    requiredInputEstimate: 1200,
+    frozenHistoryTokens: 300,
+    evidenceBudget: 5000,
+    effectiveInputCapStaticReference: null,
+  }
+  const usage = {
+    observedModelCalls: 2,
+    measuredInputTokens: 9000,
+    measuredOutputTokens: 700,
+    estimated: false,
+  }
+  const route = {
+    routeId: 'route_1',
+    configRevision: 'rev_1',
+    configFingerprint: 'a'.repeat(64),
+    verifiedWindowTokens: 31000,
+    boundModelRevision: 'm_rev_1',
+    boundProviderRevision: 'p_rev_1',
+    tokenizerProfile: 'tok_1',
+    estimateRule: 'est_rule_1',
+    verifiedAt: '2026-12-01T00:00:00Z',
+    evidenceRef: 'ev_1',
+  }
+
+  it('v2 展示窗口/预算方式/用量/检索范围/Note 冻结/已验证路由', async () => {
+    renderReport({
+      report: report({ version: 2, budget, usage, verifiedRoute: route }),
+      scopeSnapshot: {
+        mode: 'selected',
+        sourceIds: ['s1', 's2'],
+        noteIds: ['n1'],
+        singleSourceId: null,
+      },
+    })
+    expect(screen.getByTestId('research-context-report')).toHaveAttribute('data-version', '2')
+    await userEvent.click(screen.getByRole('button', { name: /research\.capacity\.heading/ }))
+    expect(screen.getByTestId('ctx-window')).toHaveTextContent('32000')
+    expect(screen.getByTestId('ctx-window')).toHaveTextContent('31000')
+    expect(screen.getByTestId('ctx-budget-method')).toHaveTextContent(
+      'research.capacity.budgetMethod.automatic',
+    )
+    expect(screen.getByTestId('ctx-usage')).toHaveTextContent('research.capacity.usage.measured')
+    expect(screen.getByTestId('ctx-usage')).toHaveTextContent('9000')
+    expect(screen.getByTestId('ctx-usage')).toHaveTextContent('700')
+    expect(screen.getByTestId('ctx-retrieval-scope')).toHaveTextContent('selected')
+    expect(screen.getByTestId('ctx-retrieval-scope')).toHaveTextContent('2')
+    expect(screen.getByTestId('ctx-retrieval-scope')).toHaveTextContent('1')
+    expect(screen.getByTestId('ctx-note-freeze')).toHaveTextContent('1')
+    expect(screen.getByTestId('ctx-verified-route')).toHaveTextContent('route_1')
+    expect(screen.getByTestId('ctx-verified-route')).toHaveTextContent('2026-12-01T00:00:00Z')
+  })
+
+  it('v2 缺 scopeSnapshot 显示未知；显式 cap 与估计用量如实展示，null 计量不填 0', async () => {
+    renderReport({
+      report: report({
+        version: 2,
+        budget: { ...budget, interactiveInputCap: 4096 },
+        usage: {
+          observedModelCalls: 1,
+          measuredInputTokens: null,
+          measuredOutputTokens: null,
+          estimated: true,
+        },
+        verifiedRoute: null,
+      }),
+      scopeSnapshot: null,
+    })
+    await userEvent.click(screen.getByRole('button', { name: /research\.capacity\.heading/ }))
+    expect(screen.getByTestId('ctx-budget-method')).toHaveTextContent(
+      'research.capacity.budgetMethod.explicit',
+    )
+    expect(screen.getByTestId('ctx-budget-method')).toHaveTextContent('4096')
+    expect(screen.getByTestId('ctx-usage')).toHaveTextContent('research.capacity.usage.estimated')
+    expect(screen.getByTestId('ctx-retrieval-scope')).toHaveTextContent('research.capacity.unknownValue')
+    expect(screen.getByTestId('ctx-note-freeze')).toHaveTextContent('research.capacity.unknownValue')
+    expect(screen.queryByTestId('ctx-verified-route')).toBeNull()
+  })
+
+  it('v1 报告不渲染 v2 区块（不伪造）', async () => {
+    renderReport()
+    await userEvent.click(screen.getByRole('button', { name: /research\.capacity\.heading/ }))
+    expect(screen.queryByTestId('ctx-window')).toBeNull()
+    expect(screen.queryByTestId('ctx-budget-method')).toBeNull()
+    expect(screen.queryByTestId('ctx-usage')).toBeNull()
+    expect(screen.queryByTestId('ctx-retrieval-scope')).toBeNull()
+    expect(screen.queryByTestId('ctx-note-freeze')).toBeNull()
+    expect(screen.queryByTestId('ctx-verified-route')).toBeNull()
   })
 })

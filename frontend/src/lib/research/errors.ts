@@ -126,6 +126,26 @@ export const RESEARCH_ERROR_USER_COPY: Record<string, string> = {
   compare_duplicate_document_versions: 'research.errors.compareDuplicateDocumentVersions',
   compare_report_sources_revoked: 'research.errors.compareReportSourcesRevoked',
   compare_report_sources_unverifiable: 'research.errors.compareReportSourcesUnverifiable',
+
+  // ── Issue #1731 R9/R11/R12：新版范围/档位/预算稳定码 ──
+  // 均为可达用户面的稳定 detail.code（接受前拒绝或预算/窗口不可用）。
+  scope_all_with_notes: 'research.errors.scopeAllWithNotes',
+  scope_requires_specific_source: 'research.errors.scopeRequiresSpecificSource',
+  research_context_level_not_enabled: 'research.errors.contextLevelNotEnabled',
+  research_budget_version_unsupported: 'research.errors.budgetVersionUnsupported',
+  research_frozen_budget_hash_mismatch: 'research.errors.frozenBudgetHashMismatch',
+  research_scope_version_unsupported: 'research.errors.scopeVersionUnsupported',
+  engine_window_unavailable: 'research.errors.engineWindowUnavailable',
+  research_output_budget_insufficient: 'research.errors.outputBudgetInsufficient',
+  // Note 上下文交接（#1500 既有兑换链；失败码在交接卡/错误面展示）
+  note_context_contract_unsupported: 'research.errors.noteContextContractUnsupported',
+  note_context_note_budget_exceeded: 'research.errors.noteContextNoteBudgetExceeded',
+  note_context_unavailable: 'research.errors.noteContextUnavailable',
+  note_context_expired: 'research.errors.noteContextExpired',
+  note_context_model_mismatch: 'research.errors.noteContextModelMismatch',
+  note_context_scope_conflict: 'research.errors.noteContextScopeConflict',
+  note_context_note_changed: 'research.errors.noteContextNoteChanged',
+  note_context_request_invalid: 'research.errors.noteContextRequestInvalid',
 }
 
 /** 未知/内部码统一兜底（raw 只作次级诊断，不作主消息——AC8）。 */

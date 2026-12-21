@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  ResearchChatPanel,
-  type BackgroundJobSubmitResult,
-} from './ResearchChatPanel'
+import { ResearchChatPanel } from './ResearchChatPanel'
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
 import { ResearchScopeProvider, scopeStorageKey, useResearchScope, type ResearchScopeSnapshot } from '@/lib/research/scope'
 import type { CoverageSubmitOutcome } from '@/lib/hooks/use-research-chat'
@@ -132,13 +129,6 @@ function renderPanel(
     coverageJobs: ResearchJob[]
     onCoverageRetry: (jobId: string) => Promise<boolean>
     resolveChatOrigin: (turnId: string) => Promise<{ messageId: string; generationId: string } | null>
-    onRunAsBackgroundJob: (
-      query: string,
-      snapshot: ResearchScopeSnapshot,
-      turnKey: string,
-    ) => Promise<BackgroundJobSubmitResult>
-    /** PR5（D-26）：后台 CTA 所在入口是否要求显式资料集合 */
-    backgroundJobRequiresSelection: boolean
     /** #109（round-3 F-6/F-5）：全局生成门禁（sendDisabled + 外部稳定原因） */
     sendDisabled: boolean
     blockedHint: string
@@ -158,6 +148,9 @@ function renderPanel(
     // #1106：回答脚注「改用途」/ 422 scope 纠正动作
     onRequestPurposeChange: (query: string) => void
     onRetryWithPurpose: (query: string) => Promise<boolean>
+    // #1731 R9/J1：错误卡恢复入口
+    onAdjustScope: () => void
+    onNewSession: () => void
   }> = {},
 ) {
   if (overrides.scope) seedScope(overrides.scope)
@@ -177,8 +170,6 @@ function renderPanel(
         coverageJobs={overrides.coverageJobs}
         onCoverageRetry={overrides.onCoverageRetry ?? vi.fn(async () => true)}
         resolveChatOrigin={overrides.resolveChatOrigin}
-        onRunAsBackgroundJob={overrides.onRunAsBackgroundJob}
-        backgroundJobRequiresSelection={overrides.backgroundJobRequiresSelection ?? false}
         selectionChip={overrides.selectionChip ?? null}
         sessionRef={overrides.sessionRef ?? null}
         onCitationReturn={overrides.onCitationReturn}
@@ -188,6 +179,8 @@ function renderPanel(
         onSelectionConsumed={overrides.onSelectionConsumed}
         onRequestPurposeChange={overrides.onRequestPurposeChange}
         onRetryWithPurpose={overrides.onRetryWithPurpose}
+        onAdjustScope={overrides.onAdjustScope}
+        onNewSession={overrides.onNewSession}
       />
       <SinglePinControl />
     </ResearchScopeProvider>
@@ -381,13 +374,7 @@ describe('ResearchChatPanel', () => {
     expect(screen.queryByText('research.chatRetryable')).toBeNull()
   })
 
-  it('#439：persistent_job_required 不可重试，提供后台任务 CTA 并回显 job id', async () => {
-    const onRunAsBackgroundJob = vi.fn(
-      async (): Promise<BackgroundJobSubmitResult> => ({
-        status: 'queued',
-        jobId: 'job_bg_0439',
-      }),
-    )
+  it('#1731 R9/R11：persistent_job_required 不再渲染 #439 伪 Job CTA，只呈现可读错误文案', () => {
     renderPanel(
       [
         turn({
@@ -405,112 +392,42 @@ describe('ResearchChatPanel', () => {
         }),
       ],
       vi.fn(),
-      { onRunAsBackgroundJob },
     )
-    // 主文案来自 #439 新映射（不得再显示“容量不足，稍后重试”）
     expect(screen.getByText('research.errors.persistentJobRequired')).toBeInTheDocument()
     expect(screen.queryByText('research.errors.admissionCapacity')).toBeNull()
-    // 不可重试：无 Retry 按钮，只有后台任务 CTA
+    // 不可重试，且不提供把失败 Chat 重新提交为 Focused Search 的伪 Job 入口
     expect(screen.queryByRole('button', { name: /^retry$/i })).toBeNull()
-    fireEvent.click(screen.getByTestId('chat-persistent-job-submit'))
-    await waitFor(() =>
-      expect(onRunAsBackgroundJob).toHaveBeenCalledWith(
-        'Which biomarkers show response?',
-        SCOPE_A,
-        'a1',
-      ),
-    )
-    expect(await screen.findByTestId('chat-persistent-job-queued')).toHaveTextContent(
-      'job_bg_0439',
-    )
+    expect(screen.queryByTestId('chat-persistent-job')).toBeNull()
+    expect(screen.queryByTestId('chat-persistent-job-submit')).toBeNull()
   })
 
-  it('#439 评审修复：前序 user turn 非紧邻时仍取到提问；确认被取消不报失败', async () => {
-    const onRunAsBackgroundJob = vi.fn(
-      async (): Promise<BackgroundJobSubmitResult> => ({ status: 'not_dispatched' }),
-    )
+  it('#1731 R9/J1：persistent_job_required 显示说明 + 调整范围/新建会话恢复入口', () => {
+    const onAdjustScope = vi.fn()
+    const onNewSession = vi.fn()
     renderPanel(
-      [
-        turn({ id: 'u1', role: 'user', content: '原问题', scopeSnapshot: SCOPE_A }),
-        turn({ id: 'mid', status: 'done', content: '中间轮' }),
-        turn({
-          id: 'a1',
-          status: 'error',
-          errorCode: 'persistent_job_required',
-          scopeSnapshot: SCOPE_A,
-        }),
-      ],
+      [turn({ id: 'a1', status: 'error', errorCode: 'persistent_job_required', errorMessage: 'x' })],
       vi.fn(),
-      { onRunAsBackgroundJob },
+      { onAdjustScope, onNewSession },
     )
-    fireEvent.click(screen.getByTestId('chat-persistent-job-submit'))
-    await waitFor(() =>
-      // 不假设紧邻：向前找到真正的 user turn
-      expect(onRunAsBackgroundJob).toHaveBeenCalledWith('原问题', SCOPE_A, 'a1'),
-    )
-    // not_dispatched（确认弹窗取消）→ 不报失败、按钮保持可用
-    expect(screen.queryByTestId('chat-persistent-job-error')).toBeNull()
-    expect(screen.getByTestId('chat-persistent-job-submit')).not.toBeDisabled()
+    expect(screen.getByTestId('chat-error-recovery')).toBeInTheDocument()
+    expect(screen.getByText('research.errors.persistentJobHint')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('chat-error-adjust-scope'))
+    fireEvent.click(screen.getByTestId('chat-error-new-session'))
+    expect(onAdjustScope).toHaveBeenCalledTimes(1)
+    expect(onNewSession).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('chat-persistent-job')).toBeNull()
   })
 
-  it('#109：模型禁用（shared+本地）时后台任务 CTA 视觉禁用（不再静默 no-op）', () => {
-    const onRunAsBackgroundJob = vi.fn(
-      async (): Promise<BackgroundJobSubmitResult> => ({ status: 'queued', jobId: 'job_x' }),
-    )
+  it('#1731 R9/J1：context_limit_exceeded 只显示可用的恢复入口（无新建会话回调则隐藏）', () => {
+    const onAdjustScope = vi.fn()
     renderPanel(
-      [
-        turn({ id: 'u1', role: 'user', content: '原问题', scopeSnapshot: SCOPE_A }),
-        turn({
-          id: 'a1',
-          status: 'error',
-          errorCode: 'persistent_job_required',
-          scopeSnapshot: SCOPE_A,
-        }),
-      ],
+      [turn({ id: 'a1', status: 'error', errorCode: 'context_limit_exceeded', errorMessage: 'x' })],
       vi.fn(),
-      {
-        onRunAsBackgroundJob,
-        sendDisabled: true,
-        blockedHint:
-          '当前 GPU 正与其他任务共用，可用显存不足以支撑 Research 使用本地模型，请改用外部 AI 模型。',
-      },
+      { onAdjustScope },
     )
-    expect(screen.getByTestId('chat-persistent-job-submit')).toBeDisabled()
-    fireEvent.click(screen.getByTestId('chat-persistent-job-submit'))
-    expect(onRunAsBackgroundJob).not.toHaveBeenCalled()
-  })
-
-  it('#439 评审修复：job_id 缺失仍按已受理展示，且成功后禁止重复提交', async () => {
-    const onRunAsBackgroundJob = vi.fn(
-      async (): Promise<BackgroundJobSubmitResult> => ({
-        status: 'queued',
-        jobId: null,
-      }),
-    )
-    renderPanel(
-      [
-        turn({ id: 'u1', role: 'user', content: '原问题', scopeSnapshot: SCOPE_A }),
-        turn({
-          id: 'a1',
-          status: 'error',
-          errorCode: 'persistent_job_required',
-          scopeSnapshot: SCOPE_A,
-        }),
-      ],
-      vi.fn(),
-      { onRunAsBackgroundJob },
-    )
-    fireEvent.click(screen.getByTestId('chat-persistent-job-submit'))
-    // 测试环境 t() 回显 key（既有用例同款），断言受理提示的来源键
-    expect(await screen.findByTestId('chat-persistent-job-queued')).toHaveTextContent(
-      /research\.backgroundQueued/,
-    )
-    expect(screen.queryByTestId('chat-persistent-job-error')).toBeNull()
-    // 受理后按钮禁用：再次点击不得产生第二个 Job
-    const button = screen.getByTestId('chat-persistent-job-submit')
-    expect(button).toBeDisabled()
-    fireEvent.click(button)
-    expect(onRunAsBackgroundJob).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('research.errors.contextLimitExceeded')).toBeInTheDocument()
+    expect(screen.getByTestId('chat-error-adjust-scope')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-error-new-session')).toBeNull()
   })
 
   it('可重试错误但 turn 快照为 null（恢复轮）不渲染重试按钮（R5/K12）', () => {
@@ -1061,101 +978,6 @@ describe('ResearchChatPanel · 范围呈现与后台 CTA 门禁（T9 / D-26）',
     expect(screen.queryByTestId('chat-turn-scope-unavailable')).toBeNull()
   })
 
-  /**
-   * #439 后台 CTA 的完整形态：**前一条 user 提问 + 出错的 assistant 轮**
-   * （`queryForTurn` 向前找最近的法律提问；缺它 CTA 恒禁用，测不到门禁）。
-   */
-  const persistentTurns = (mode: 'all' | 'selected'): ResearchChatTurn[] => {
-    const scopeSnapshot: ResearchScopeSnapshot = {
-      mode,
-      sourceIds: mode === 'selected' ? ['src_1'] : [],
-      noteIds: [],
-      singleSourceId: null,
-    }
-    return [
-      turn({ id: 'u1', role: 'user', content: 'Which biomarkers show response?', scopeSnapshot }),
-      turn({
-        id: 'a1',
-        status: 'error',
-        errorCode: 'persistent_job_required',
-        scopeSnapshot,
-      }),
-    ]
-  }
-
-  it('D-26：all + 入口要求显式集合 → CTA 就近阻断（D-11 文案）且不可点击派发', async () => {
-    const submit = vi.fn(async (
-      _query: string,
-      _snapshot: ResearchScopeSnapshot,
-      _turnKey: string,
-    ): Promise<BackgroundJobSubmitResult> => ({ status: 'queued', jobId: 'j1' }))
-    renderPanel(persistentTurns('all'), vi.fn(), {
-      onRunAsBackgroundJob: submit,
-      backgroundJobRequiresSelection: true,
-    })
-
-    const blocked = screen.getByTestId('chat-persistent-job-blocked-scope')
-    // D-11 禁用"无可用资料"式措辞，必须引导"先选择资料"
-    expect(blocked).toHaveTextContent('research.errors.backgroundJobBlockedScope')
-    const button = screen.getByTestId('chat-persistent-job-submit')
-    expect(button).toBeDisabled()
-    fireEvent.click(button)
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    // 绝不发空 ID 集
-    expect(submit).not.toHaveBeenCalled()
-  })
-
-  it('D-26：selected → CTA 正常可用（阻断只针对无法表达的 all）', async () => {
-    const submit = vi.fn(async (
-      _query: string,
-      _snapshot: ResearchScopeSnapshot,
-      _turnKey: string,
-    ): Promise<BackgroundJobSubmitResult> => ({ status: 'queued', jobId: 'j2' }))
-    renderPanel(persistentTurns('selected'), vi.fn(), {
-      onRunAsBackgroundJob: submit,
-      backgroundJobRequiresSelection: true,
-    })
-
-    expect(screen.queryByTestId('chat-persistent-job-blocked-scope')).toBeNull()
-    const button = screen.getByTestId('chat-persistent-job-submit')
-    expect(button).not.toBeDisabled()
-    fireEvent.click(button)
-    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
-    expect(submit.mock.calls[0][1]).toMatchObject({ mode: 'selected', sourceIds: ['src_1'] })
-  })
-
-  it('D-26：C-05 就绪（入口可表达 all）→ 不阻断，走 source_scope 分支', async () => {
-    const submit = vi.fn(async (
-      _query: string,
-      _snapshot: ResearchScopeSnapshot,
-      _turnKey: string,
-    ): Promise<BackgroundJobSubmitResult> => ({ status: 'queued', jobId: 'j3' }))
-    renderPanel(persistentTurns('all'), vi.fn(), {
-      onRunAsBackgroundJob: submit,
-      backgroundJobRequiresSelection: false,
-    })
-
-    expect(screen.queryByTestId('chat-persistent-job-blocked-scope')).toBeNull()
-    fireEvent.click(screen.getByTestId('chat-persistent-job-submit'))
-    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
-  })
-
-  it('D-26：组合根返回 blocked_scope → 呈现 D-11 文案，而不是通用提交失败', async () => {
-    const submit = vi.fn(async (): Promise<BackgroundJobSubmitResult> => ({ status: 'blocked_scope' }))
-    renderPanel(persistentTurns('selected'), vi.fn(), {
-      onRunAsBackgroundJob: submit,
-    })
-
-    fireEvent.click(screen.getByTestId('chat-persistent-job-submit'))
-    await waitFor(() => {
-      expect(screen.getByTestId('chat-persistent-job-error')).toHaveTextContent(
-        'research.errors.backgroundJobBlockedScope',
-      )
-    })
-    expect(screen.getByTestId('chat-persistent-job-error')).not.toHaveTextContent(
-      'research.errors.persistentJobSubmitFailed',
-    )
-  })
 })
 
 

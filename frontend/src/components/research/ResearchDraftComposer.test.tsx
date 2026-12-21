@@ -309,6 +309,29 @@ describe('ResearchDraftComposer', () => {
     })
     expect(gate).toEqual({ allowed: false, reason: 'scope_invalid' })
   })
+
+  it('#1731 R12：all+Note 仅在后端协商 all_with_note=true 时放行', () => {
+    const snapshot = makeSnapshot({
+      draftText: '问题',
+      dirty: true,
+      baseScope: { mode: 'all', sourceIds: [], singleSourceId: null },
+      noteIds: ['note_1'],
+    })
+    expect(
+      deriveResearchDraftGate({
+        editorSnapshot: snapshot,
+        conversationSnapshot: IDLE_CONVERSATION,
+        allWithNote: true,
+      }),
+    ).toEqual({ allowed: true, reason: null })
+    expect(
+      deriveResearchDraftGate({
+        editorSnapshot: snapshot,
+        conversationSnapshot: IDLE_CONVERSATION,
+        allWithNote: false,
+      }),
+    ).toEqual({ allowed: false, reason: 'scope_invalid' })
+  })
 })
 
 describe('ResearchDraftComposer · PR-4 修复轮（F5/N2/N4）', () => {
