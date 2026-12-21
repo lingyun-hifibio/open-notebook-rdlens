@@ -36,10 +36,7 @@ import {
   listSources,
   patchExecutionPreferences,
 } from '@/lib/research/api'
-import {
-  ResearchWorkspaceProvider,
-  useResearchWorkspace,
-} from '@/lib/embedded/workspace-context'
+import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
 import {
   SESSION_RUNTIME_SERVER_SNAPSHOT,
   createMutationRecord,
@@ -63,7 +60,6 @@ import {
   researchIdentityEquals,
   researchExecutionPreferencesIdentityKey,
   researchSourcesIdentityKey,
-  researchEgressConsentIdentityKey,
   purgeResearchAuthScope,
 } from '@/lib/api/query-client'
 import {
@@ -968,97 +964,68 @@ describe('use-research-global-model：Research mutation 不自动重试 + runGua
     expect(completions).toEqual([{ dispatched: false, reason: 'blocked', modelId: null }])
   })
 
-  it('consent 取消：显式 completion dispatched:false / cancelled，执行体未被调用', async () => {
+  it('外部模型无 consent：runGuarded 直接执行并完成，completion dispatched:true', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.mocked(listModels).mockResolvedValue({ models: MODELS })
     vi.mocked(getExecutionPreferences).mockResolvedValue(PREFS_EXT)
     vi.mocked(getExternalEgressConsent).mockResolvedValue(CONSENT_MISSING)
     render(<GlobalModelApp client={client} authGeneration={1} />)
-    await waitFor(() => expect(latestGlobalModel?.needsConsent).toBe(true))
+    await waitFor(() => expect(latestGlobalModel?.canExecute).toBe(true))
     const completions: GuardedOperationCompletion[] = []
     const operation = vi.fn(() => 'ok')
     await act(async () => {
       const result = await latestGlobalModel?.runGuarded(operation, {
         onCompletion: (completion) => completions.push(completion),
       })
-      expect(result).toBeUndefined()
+      expect(result).toBe('ok')
     })
-    expect(latestGlobalModel?.pendingModelId).toBe('m-ext')
-    act(() => latestGlobalModel?.cancelConsent())
-    expect(operation).not.toHaveBeenCalled()
-    expect(completions).toEqual([{ dispatched: false, reason: 'cancelled', modelId: 'm-ext' }])
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(latestGlobalModel?.isConsentPromptOpen).toBe(false)
+    expect(latestGlobalModel?.pendingModelId).toBeNull()
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
+    expect(completions).toEqual([{ dispatched: true, modelId: 'm-ext' }])
   })
 
-  it('consent 确认后身份已变化：completion dispatched:false / identity-changed，执行体未被调用', async () => {
+  it('外部模型无 consent：consent 查询失败也不阻塞 runGuarded', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.mocked(listModels).mockResolvedValue({ models: MODELS })
     vi.mocked(getExecutionPreferences).mockResolvedValue(PREFS_EXT)
-    vi.mocked(getExternalEgressConsent).mockResolvedValue(CONSENT_MISSING)
-    vi.mocked(acknowledgeExternalEgressConsent).mockResolvedValue({
-      consent: {
-        project_id: P,
-        acknowledged_by: 1,
-        acknowledged_at: '2026-08-28T00:00:00+00:00',
-        policy_version: '1',
-        scope_hash: 'hash',
-        revoked_at: null,
-        revoked_by: null,
-        valid: true,
-      },
-      required_scope: CONSENT_MISSING.required_scope,
-    })
-    const { rerender } = render(<GlobalModelApp client={client} authGeneration={1} />)
-    await waitFor(() => expect(latestGlobalModel?.needsConsent).toBe(true))
+    vi.mocked(getExternalEgressConsent).mockRejectedValue(new Error('consent down'))
+    render(<GlobalModelApp client={client} authGeneration={1} />)
+    await waitFor(() => expect(latestGlobalModel?.canExecute).toBe(true))
     const completions: GuardedOperationCompletion[] = []
     const operation = vi.fn(() => 'ok')
     await act(async () => {
-      await latestGlobalModel?.runGuarded(operation, {
+      const result = await latestGlobalModel?.runGuarded(operation, {
         onCompletion: (completion) => completions.push(completion),
       })
+      expect(result).toBe('ok')
     })
-    expect(latestGlobalModel?.pendingModelId).toBe('m-ext')
-    // 另一标签页触发 token refresh：认证代际前进 → 登记身份失效
-    rerender(<GlobalModelApp client={client} authGeneration={2} />)
-    await waitFor(() => expect(completions).toHaveLength(1))
-    // 登记已失效：确认流程不得再派发旧意图
-    await act(async () => {
-      await latestGlobalModel?.confirmConsent()
-    })
-    expect(operation).not.toHaveBeenCalled()
-    expect(completions).toEqual([{ dispatched: false, reason: 'identity-changed', modelId: 'm-ext' }])
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
+    expect(completions).toEqual([{ dispatched: true, modelId: 'm-ext' }])
   })
 
-  it('consent 确认成功：completion dispatched:true 且执行体只调用一次', async () => {
+  it('外部模型无 consent：执行体抛错也结算一次 dispatched:true', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.mocked(listModels).mockResolvedValue({ models: MODELS })
     vi.mocked(getExecutionPreferences).mockResolvedValue(PREFS_EXT)
     vi.mocked(getExternalEgressConsent).mockResolvedValue(CONSENT_MISSING)
-    vi.mocked(acknowledgeExternalEgressConsent).mockResolvedValue({
-      consent: {
-        project_id: P,
-        acknowledged_by: 1,
-        acknowledged_at: '2026-08-28T00:00:00+00:00',
-        policy_version: '1',
-        scope_hash: 'hash',
-        revoked_at: null,
-        revoked_by: null,
-        valid: true,
-      },
-      required_scope: CONSENT_MISSING.required_scope,
-    })
     render(<GlobalModelApp client={client} authGeneration={1} />)
-    await waitFor(() => expect(latestGlobalModel?.needsConsent).toBe(true))
+    await waitFor(() => expect(latestGlobalModel?.canExecute).toBe(true))
     const completions: GuardedOperationCompletion[] = []
-    const operation = vi.fn(() => 'executed')
-    await act(async () => {
-      await latestGlobalModel?.runGuarded(operation, {
-        onCompletion: (completion) => completions.push(completion),
-      })
+    const operation = vi.fn(() => {
+      throw new Error('boom')
     })
     await act(async () => {
-      await latestGlobalModel?.confirmConsent()
+      await expect(
+        latestGlobalModel?.runGuarded(operation, {
+          onCompletion: (completion) => completions.push(completion),
+        }),
+      ).rejects.toThrow('boom')
     })
     expect(operation).toHaveBeenCalledTimes(1)
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
     expect(completions).toEqual([{ dispatched: true, modelId: 'm-ext' }])
   })
 })
@@ -1073,26 +1040,12 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-const ACK_OK = {
-  consent: {
-    project_id: P,
-    acknowledged_by: 1,
-    acknowledged_at: '2026-08-28T00:00:00+00:00',
-    policy_version: '1',
-    scope_hash: 'hash',
-    revoked_at: null,
-    revoked_by: null,
-    valid: true,
-  },
-  required_scope: CONSENT_MISSING.required_scope,
-}
-
 function NotesHarness({ projectId }: { projectId: string }) {
   const query = useResearchNotes(projectId)
   return <span data-testid="notes-count">{query.data?.items.length ?? -1}</span>
 }
 
-describe('review 补证：直发 completion / 执行失败 / ACK 在途身份与卸载 / 旧 PATCH 回填 / Notes abort', () => {
+describe('review 补证：直发 completion / 执行失败 / 卸载结算 / 旧 PATCH 回填 / Notes abort', () => {
   it('直发 runGuarded：执行成功也显式 completion dispatched:true（D10）', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.mocked(listModels).mockResolvedValue({ models: MODELS })
@@ -1133,69 +1086,56 @@ describe('review 补证：直发 completion / 执行失败 / ACK 在途身份与
     expect(completions).toEqual([{ dispatched: true, modelId: 'm-local' }])
   })
 
-  it('ACK 在途时认证代际前进：不写新代 consent、不执行旧意图、completion identity-changed（F2/D10）', async () => {
+  it('已直发的 runGuarded 不受认证代际前进影响，completion 仍结算一次', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.mocked(listModels).mockResolvedValue({ models: MODELS })
     vi.mocked(getExecutionPreferences).mockResolvedValue(PREFS_EXT)
     vi.mocked(getExternalEgressConsent).mockResolvedValue(CONSENT_MISSING)
-    const ack = deferred<typeof ACK_OK>()
-    vi.mocked(acknowledgeExternalEgressConsent).mockReturnValueOnce(ack.promise)
     const { rerender } = render(<GlobalModelApp client={client} authGeneration={1} />)
-    await waitFor(() => expect(latestGlobalModel?.needsConsent).toBe(true))
+    await waitFor(() => expect(latestGlobalModel?.canExecute).toBe(true))
     const completions: GuardedOperationCompletion[] = []
-    const operation = vi.fn(() => 'ok')
-    await act(async () => {
-      await latestGlobalModel?.runGuarded(operation, {
+    const gate = deferred<string>()
+    const operation = vi.fn(() => gate.promise)
+    let pending: Promise<string | undefined> | undefined
+    act(() => {
+      pending = latestGlobalModel?.runGuarded(operation, {
         onCompletion: (completion) => completions.push(completion),
       })
     })
-    let confirmPromise: Promise<void> = Promise.resolve()
-    act(() => {
-      confirmPromise = latestGlobalModel?.confirmConsent() ?? Promise.resolve()
-    })
-    await waitFor(() => expect(vi.mocked(acknowledgeExternalEgressConsent)).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(operation).toHaveBeenCalledTimes(1))
     rerender(<GlobalModelApp client={client} authGeneration={2} />)
-    // ACK 在途时确认流程不允许并发取消；ACK 返回后按新代际复核并显式通知
     await act(async () => {
-      ack.resolve(ACK_OK)
-      await confirmPromise
+      gate.resolve('ok')
+      await pending
     })
-    await waitFor(() => expect(completions).toHaveLength(1))
-    expect(operation).not.toHaveBeenCalled()
-    expect(completions).toEqual([{ dispatched: false, reason: 'identity-changed', modelId: 'm-ext' }])
-    // 新代 consent 缓存仍是 query 的服务端值（valid:false），旧 ACK 结果不得写入
-    const gen2Key = researchEgressConsentIdentityKey(ownerResearchIdentity(P, VIEWER, 2))
-    expect((client.getQueryData(gen2Key) as { consent: { valid: boolean } | null } | undefined)?.consent ?? null).toBeNull()
+    expect(completions).toEqual([{ dispatched: true, modelId: 'm-ext' }])
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
   })
 
-  it('ACK 在途时 Provider 卸载：迟到 ACK 不执行旧意图、completion identity-changed（F1/D10）', async () => {
+  it('Provider 卸载后已直发的操作仍只结算一次，不触发 ACK', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.mocked(listModels).mockResolvedValue({ models: MODELS })
     vi.mocked(getExecutionPreferences).mockResolvedValue(PREFS_EXT)
     vi.mocked(getExternalEgressConsent).mockResolvedValue(CONSENT_MISSING)
-    const ack = deferred<typeof ACK_OK>()
-    vi.mocked(acknowledgeExternalEgressConsent).mockReturnValueOnce(ack.promise)
     const { unmount } = render(<GlobalModelApp client={client} authGeneration={1} />)
-    await waitFor(() => expect(latestGlobalModel?.needsConsent).toBe(true))
+    await waitFor(() => expect(latestGlobalModel?.canExecute).toBe(true))
     const completions: GuardedOperationCompletion[] = []
-    const operation = vi.fn(() => 'ok')
-    await act(async () => {
-      await latestGlobalModel?.runGuarded(operation, {
+    const gate = deferred<string>()
+    const operation = vi.fn(() => gate.promise)
+    let pending: Promise<string | undefined> | undefined
+    act(() => {
+      pending = latestGlobalModel?.runGuarded(operation, {
         onCompletion: (completion) => completions.push(completion),
       })
     })
-    let confirmPromise: Promise<void> = Promise.resolve()
-    act(() => {
-      confirmPromise = latestGlobalModel?.confirmConsent() ?? Promise.resolve()
-    })
-    await waitFor(() => expect(vi.mocked(acknowledgeExternalEgressConsent)).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(operation).toHaveBeenCalledTimes(1))
     unmount()
     await act(async () => {
-      ack.resolve(ACK_OK)
-      await confirmPromise
+      gate.resolve('ok')
+      await pending
     })
-    expect(operation).not.toHaveBeenCalled()
-    expect(completions).toEqual([{ dispatched: false, reason: 'identity-changed', modelId: 'm-ext' }])
+    expect(completions).toEqual([{ dispatched: true, modelId: 'm-ext' }])
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
   })
 
   it('旧代 PATCH 迟到成功：不写入新代 preferences（F3/D11）', async () => {
