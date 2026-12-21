@@ -842,7 +842,27 @@ export function useTargetConversation(options: {
             pendingSubmitTextRef.current = null
             pendingClearControllersRef.current.delete(operationId)
             editor.release(operationId)
-            setSendError(t('research.target.composer.sendFailed'))
+            const blockedCode = result.status === 'blocked'
+              ? result.error?.code ?? null
+              : null
+            const turnState = chatConversation.getSnapshot().turn?.state ?? null
+            if (
+              blockedCode === 'replay_snapshot_unavailable'
+              || blockedCode === 'duplicate_execution_confirmation_required'
+              || blockedCode === 'clear_settlement_pending'
+              || (
+                blockedCode === 'session_busy'
+                && (turnState === 'unknown'
+                  || turnState === 'not_observed'
+                  || turnState === 'lookup_pending')
+              )
+            ) {
+              // 上一条消息状态未知时先查回服务端事实，避免把未知误报成模型/范围错误。
+              setSendError(t('research.submission.outcomeUnknownHint'))
+              void chatConversation.lookupSubmission()
+            } else {
+              setSendError(t('research.target.composer.sendFailed'))
+            }
             return false
           }
           // D7/§9：显式用途只作用于刚派发的这一请求；下一请求回到自动判断

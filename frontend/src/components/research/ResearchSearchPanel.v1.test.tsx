@@ -424,7 +424,7 @@ describe('ResearchSearchPanel（GMOD §6.3 全局模型接线）', () => {
     expect(screen.queryByTestId('search-result')).toBeNull()
   })
 
-  it('外部模型无有效确认：Run 不发出请求，确认后执行；取消零副作用', async () => {
+  it('外部模型无有效确认：Run 直接执行，不弹确认框', async () => {
     vi.mocked(getExecutionPreferences).mockResolvedValue({
       ...prefs,
       preferred_model_id: 'm-ext',
@@ -443,58 +443,18 @@ describe('ResearchSearchPanel（GMOD §6.3 全局模型接线）', () => {
       },
     })
     renderPanel()
-    await waitFor(() =>
-      expect(screen.getByTestId('consent-required-hint')).toBeTruthy(),
-    )
-    fireEvent.change(screen.getByTestId('search-input'), {
-      target: { value: 'external question' },
-    })
-    // 入口仍可点击：禁用会让用户无法触发确认（§6.8 第 3 步）
-    expect(runButton().disabled).toBe(false)
+    await typeAndWaitReady('external question')
     fireEvent.click(runButton())
 
-    // 不变量 9：确认前不发出任何搜索请求
     await waitFor(() =>
-      expect(screen.getByTestId('egress-consent-dialog')).toBeTruthy(),
+      expect(searchV1).toHaveBeenCalledTimes(1),
     )
-    expect(searchV1).not.toHaveBeenCalled()
-    expect(screen.getByTestId('egress-consent-destination').textContent).toContain(
-      'ext-1',
-    )
-    expect(screen.getByTestId('egress-consent-categories').textContent).toContain(
-      'focused_context',
-    )
-    // RWV2-11（R2/K5/K11）：弹窗显示本次派发登记的 Scope 摘要（与最终请求
-    // 同一快照；测试环境 t() 返回 key，选中 1 个 Source → sourceOne 文案）
-    expect(screen.getByTestId('egress-consent-scope').textContent).toContain(
-      'research.scopeSummary.sourceOne',
-    )
-
-    // 取消：查询保留，不执行、不 acknowledge、无排队/结果状态
-    fireEvent.click(screen.getByTestId('egress-consent-cancel'))
-    await waitFor(() =>
-      expect(screen.queryByTestId('egress-consent-dialog')).toBeNull(),
-    )
-    expect(searchV1).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('egress-consent-dialog')).toBeNull()
     expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
-    expect(screen.queryByTestId('background-queued')).toBeNull()
-    expect(
-      (screen.getByTestId('search-input') as HTMLInputElement).value,
-    ).toBe('external question')
-
-    // 再次 Run → 确认 → 执行
-    fireEvent.click(runButton())
-    await waitFor(() =>
-      expect(screen.getByTestId('egress-consent-dialog')).toBeTruthy(),
-    )
-    fireEvent.click(screen.getByTestId('egress-consent-confirm'))
-    await waitFor(() => expect(searchV1).toHaveBeenCalled())
-    expect(acknowledgeExternalEgressConsent).toHaveBeenCalledWith('p1')
     await waitFor(() =>
       expect(screen.getByTestId('search-result')).toBeTruthy(),
     )
-    // P1-③：同一笔派发的弹窗摘要（sourceOne = 1 个 Source）与最终请求载荷
-    // （source_ids: ['d1']）来自同一快照——同流断言，一致性非仅靠构造保证
+    // 选中 1 个 Source 的范围与最终请求载荷来自同一快照
     expect(vi.mocked(searchV1).mock.calls[0]?.[1]).toMatchObject({
       source_ids: ['d1'],
       note_ids: [],

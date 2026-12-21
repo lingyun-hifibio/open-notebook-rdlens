@@ -1694,7 +1694,7 @@ export const deDE = {
       warningsExcluded: '{{n}} documents were excluded (no readable version)',
       warningsTruncated: 'Only the first {{n}} details are shown.',
       warningsUndetailed: '{{n}} scope notices have no document detail',
-      turnScopeUnavailable: 'Scope unavailable (restored from history)',
+      turnScopeUnavailable: 'Restored from history',
     },
     scopeSummary: {
       entireProject: "Entire project",

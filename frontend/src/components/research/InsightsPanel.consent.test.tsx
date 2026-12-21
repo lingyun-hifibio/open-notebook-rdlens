@@ -1,12 +1,7 @@
 /**
- * Issue #54 S4（评审 C-1 回归锁）：**真实** GlobalModel Provider + consent 弹窗，
- * 只 mock HTTP 边界。
- *
- * 为什么必须单列：其余用例用 global-model 替身（runGuarded 同步执行），而真实
- * `runGuarded` 在需要 consent 时**只登记不执行**、由 `confirmConsent` 稍后 await
- * 捕获的 operation。若「派发后处理」写在 dispatch 之后而非 operation 之内，
- * 外部模型路径就会出现：付费外发已发生，但结果不合并、Job 不登记、marker 不清、
- * 无任何提示。本文件锁死该路径。
+ * Research workspace 没有数据外发同意/范围限制：即使外部模型尚无有效 consent，
+ * 真实 GlobalModel Provider 也必须直接派发，不能弹确认框或等待 acknowledge。
+ * 本文件锁死外部模型 200/202 的成功后处理路径（缓存合并、Job 登记、marker 清理）。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
@@ -150,8 +145,8 @@ beforeEach(() => {
   vi.mocked(researchApi.listNotes).mockResolvedValue({ items: [], next_cursor: null })
 })
 
-describe('InsightsPanel × 真实 consent 流程（C-1 回归）', () => {
-  it('外部模型：确认后 200 必须合并缓存、清 marker、重置表单', async () => {
+describe('InsightsPanel × 外部模型无同意阻塞', () => {
+  it('外部模型（consent 未确认）：200 直接合并缓存、清 marker、重置表单', async () => {
     stubExternalModelPendingConsent()
     vi.mocked(apiClient.post).mockResolvedValue({
       status: 200,
@@ -166,13 +161,7 @@ describe('InsightsPanel × 真实 consent 流程（C-1 回归）', () => {
     render(ui)
 
     await fillAndSubmit()
-    // 需要 consent：弹窗出现，尚未外发
-    await waitFor(() => expect(screen.getByTestId('egress-consent-dialog')).toBeTruthy())
-    expect(apiClient.post).not.toHaveBeenCalled()
-
-    fireEvent.click(screen.getByTestId('egress-consent-confirm'))
-
-    // C-1：外发已发生（返回 200）后，结果必须被处理——缓存合并 + 表单重置 + marker 清空
+    // 无同意弹窗：外部模型直接派发，结果必须被处理——缓存合并 + 表单重置 + marker 清空
     await waitFor(() =>
       expect(queryClient.getQueryData(QUERY_KEYS.researchInsights(PROJECT))).toBeDefined(),
     )
@@ -184,6 +173,8 @@ describe('InsightsPanel × 真实 consent 流程（C-1 回归）', () => {
       expect(screen.queryByLabelText('research.notes.titleLabel')).toBeNull(),
     )
     expect(listAiInsightRiskMarkers('u1', PROJECT)).toEqual([])
+    expect(screen.queryByTestId('egress-consent-dialog')).toBeNull()
+    expect(researchApi.acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
 
     // N-1 回归：deferred 路径的 settled 也必须在 operation 内收敛 hook 状态，
     // 否则 status 停在 dispatching → isSubmitting 恒真 → Save 永久禁用
@@ -200,7 +191,7 @@ describe('InsightsPanel × 真实 consent 流程（C-1 回归）', () => {
     await waitFor(() => expect(researchApi.createInsight).toHaveBeenCalled())
   })
 
-  it('外部模型：确认后 202 必须登记 Job（唯一 Provider）且不宣称已创建', async () => {
+  it('外部模型（consent 未确认）：202 直接登记 Job 且不宣称已创建', async () => {
     stubExternalModelPendingConsent()
     vi.mocked(apiClient.post).mockResolvedValue({
       status: 202,
@@ -211,8 +202,6 @@ describe('InsightsPanel × 真实 consent 流程（C-1 回归）', () => {
     render(ui)
 
     await fillAndSubmit()
-    await waitFor(() => expect(screen.getByTestId('egress-consent-dialog')).toBeTruthy())
-    fireEvent.click(screen.getByTestId('egress-consent-confirm'))
 
     await waitFor(() =>
       expect(localStorage.getItem('rdlens.research.jobs.proj_1')).toContain('job_ext'),
@@ -220,19 +209,26 @@ describe('InsightsPanel × 真实 consent 流程（C-1 回归）', () => {
     // 202 之后 marker 清空（成功受理）且无 Insight 行
     await waitFor(() => expect(listAiInsightRiskMarkers('u1', PROJECT)).toEqual([]))
     expect(screen.queryByTestId('insight-row-ins_ext')).toBeNull()
+    expect(screen.queryByTestId('egress-consent-dialog')).toBeNull()
   })
 
-  it('外部模型：取消 consent → 零 POST、零 marker', async () => {
+  it('外部模型（consent 未确认）：不弹确认框，也不调用 acknowledge', async () => {
     stubExternalModelPendingConsent()
+    vi.mocked(apiClient.post).mockResolvedValue({
+      status: 200,
+      data: {
+        insight_id: 'ins_ext2', project_id: PROJECT, title: 'AI 发现', content: 'out',
+        insight_type: 'ai', model_id: EXTERNAL_MODEL, created_at: null, updated_at: null,
+        generation_id: 'gen_ext2',
+      },
+      headers: { 'x-research-contract': 'v1' },
+    } as never)
     const { ui } = makeTree()
     render(ui)
 
     await fillAndSubmit()
-    await waitFor(() => expect(screen.getByTestId('egress-consent-dialog')).toBeTruthy())
-    fireEvent.click(screen.getByTestId('egress-consent-cancel'))
-
-    await waitFor(() => expect(screen.queryByTestId('egress-consent-dialog')).toBeNull())
-    expect(apiClient.post).not.toHaveBeenCalled()
-    expect(listAiInsightRiskMarkers('u1', PROJECT)).toEqual([])
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(1))
+    expect(screen.queryByTestId('egress-consent-dialog')).toBeNull()
+    expect(researchApi.acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
   })
 })

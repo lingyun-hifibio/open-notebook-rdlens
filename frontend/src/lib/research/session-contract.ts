@@ -1004,6 +1004,10 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     'context_report',
     'note_context_ref',
     'context_execution',
+    // 后端查回响应可带 context-execution 加性投影的装配/分块披露；
+    // 查回解析只消费既有 10 键，不得因这些可选扩展键拒收。
+    'chunk_assembly',
+    'context_assembly',
   ] as const
   if (!hasOnlyKeys(value, keys)) return invalid('', 'submission response has unexpected fields')
   const ref = parseSessionRef(value.session_ref)

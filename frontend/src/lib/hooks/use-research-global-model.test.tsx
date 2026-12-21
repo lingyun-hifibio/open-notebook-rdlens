@@ -278,7 +278,7 @@ describe('useResearchGlobalModel（GMOD §6.1 draft/confirmed）', () => {
     expect(result.current.isConsentPromptOpen).toBe(false)
   })
 
-  it('外部模型：runGuarded 先弹确认，确认后用捕获快照执行', async () => {
+  it('外部模型：runGuarded 直接执行，不弹确认也不阻塞', async () => {
     vi.mocked(getExecutionPreferences).mockResolvedValue({
       ...PREFS_M_LOCAL,
       preferred_model_id: 'm-ext',
@@ -287,29 +287,23 @@ describe('useResearchGlobalModel（GMOD §6.1 draft/confirmed）', () => {
     const { result } = renderGlobalModel()
     await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
     expect(result.current.confirmedModelIsExternal).toBe(true)
-    expect(result.current.needsConsent).toBe(true)
-    // 入口仍可点击：禁用会让用户永远无法触发确认（§6.8 第 3 步）
+    // research workspace 不再要求数据外发确认
+    expect(result.current.needsConsent).toBe(false)
     expect(result.current.canExecute).toBe(true)
 
-    const operation = vi.fn(async () => 'ok')
+    const operation = vi.fn(async (modelId: string) => `ran:${modelId}`)
+    let outcome: string | undefined
     await act(async () => {
-      await result.current.runGuarded(operation)
+      outcome = await result.current.runGuarded(operation)
     })
-    // 不变量 9：确认前不执行，因此不可能残留 turn/job/loading/idempotency
-    expect(operation).not.toHaveBeenCalled()
-    expect(result.current.isConsentPromptOpen).toBe(true)
-
-    await act(async () => {
-      await result.current.confirmConsent()
-    })
-    expect(acknowledgeExternalEgressConsent).toHaveBeenCalledTimes(1)
     expect(operation).toHaveBeenCalledTimes(1)
     expect(operation).toHaveBeenCalledWith('m-ext')
-    await waitFor(() => expect(result.current.needsConsent).toBe(false))
+    expect(outcome).toBe('ran:m-ext')
     expect(result.current.isConsentPromptOpen).toBe(false)
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
   })
 
-  it('RWV2-11（K10/P1-②）：注册带 scopeLabel → 弹窗期间可见；取消后清空，下次无 label 派发不残留', async () => {
+  it('外部模型：带 scopeLabel 直接执行，取消动作不残留登记/摘要', async () => {
     vi.mocked(getExecutionPreferences).mockResolvedValue({
       ...PREFS_M_LOCAL,
       preferred_model_id: 'm-ext',
@@ -319,31 +313,31 @@ describe('useResearchGlobalModel（GMOD §6.1 draft/confirmed）', () => {
     await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
 
     const opWithLabel = vi.fn(async () => 'a')
+    let outcomeA: string | undefined
     await act(async () => {
-      await result.current.runGuarded(opWithLabel, { scopeLabel: '2 sources' })
+      outcomeA = await result.current.runGuarded(opWithLabel, { scopeLabel: '2 sources' })
     })
-    expect(result.current.pendingScopeLabel).toBe('2 sources')
+    expect(outcomeA).toBe('a')
+    expect(opWithLabel).toHaveBeenCalledWith('m-ext')
+    expect(result.current.isConsentPromptOpen).toBe(false)
+    expect(result.current.pendingScopeLabel).toBeNull()
 
-    // 取消 → 登记与摘要同弃（单记录生命周期）
     await act(async () => {
       result.current.cancelConsent()
     })
     expect(result.current.pendingScopeLabel).toBeNull()
-    expect(opWithLabel).not.toHaveBeenCalled()
 
-    // 下一次无 label 派发：摘要保持 null（不陈标泄漏）
     const opNoLabel = vi.fn(async () => 'b')
+    let outcomeB: string | undefined
     await act(async () => {
-      await result.current.runGuarded(opNoLabel)
+      outcomeB = await result.current.runGuarded(opNoLabel)
     })
-    expect(result.current.pendingScopeLabel).toBeNull()
-    await act(async () => {
-      await result.current.cancelConsent()
-    })
+    expect(outcomeB).toBe('b')
+    expect(opNoLabel).toHaveBeenCalledWith('m-ext')
     expect(result.current.pendingScopeLabel).toBeNull()
   })
 
-  it('RWV2-11（K10）：确认成功后摘要在登记清除时一并清空，不残留到下笔', async () => {
+  it('外部模型：直发后 pendingModelId/pendingConsentRegistration 保持为空', async () => {
     vi.mocked(getExecutionPreferences).mockResolvedValue({
       ...PREFS_M_LOCAL,
       preferred_model_id: 'm-ext',
@@ -354,128 +348,91 @@ describe('useResearchGlobalModel（GMOD §6.1 draft/confirmed）', () => {
 
     const operation = vi.fn(async () => 'ok')
     await act(async () => {
-      await result.current.runGuarded(operation, { scopeLabel: 'Entire project' })
-    })
-    expect(result.current.pendingScopeLabel).toBe('Entire project')
-    await act(async () => {
-      await result.current.confirmConsent()
+      await result.current.runGuarded(operation, {
+        scopeLabel: 'Entire project',
+        idempotencyKey: 'k1',
+      })
     })
     expect(operation).toHaveBeenCalledTimes(1)
     expect(result.current.pendingScopeLabel).toBeNull()
+    expect(result.current.pendingModelId).toBeNull()
+    expect(result.current.pendingConsentRegistration).toBeNull()
     expect(result.current.isConsentPromptOpen).toBe(false)
-  })
-
-  it('consent 取消：不执行、不 acknowledge、无残留状态', async () => {
-    vi.mocked(getExecutionPreferences).mockResolvedValue({
-      ...PREFS_M_LOCAL,
-      preferred_model_id: 'm-ext',
-    })
-    vi.mocked(getExternalEgressConsent).mockResolvedValue(CONSENT_MISSING)
-    const { result } = renderGlobalModel()
-    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
-    const operation = vi.fn(async () => 'ok')
-    await act(async () => {
-      await result.current.runGuarded(operation)
-    })
-    expect(result.current.isConsentPromptOpen).toBe(true)
-
-    act(() => result.current.cancelConsent())
-    expect(result.current.isConsentPromptOpen).toBe(false)
-    expect(operation).not.toHaveBeenCalled()
-    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
-    // 用户输入/选择不被取消动作改变
-    expect(result.current.draftModelId).toBe('m-ext')
-    expect(result.current.confirmedModelId).toBe('m-ext')
-
-    // 已取消的登记不得被后续确认复活
-    await act(async () => {
-      await result.current.confirmConsent()
-    })
-    expect(operation).not.toHaveBeenCalled()
     expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
   })
 
-  it('single-flight：确认在途时重复 confirmConsent 不重复 acknowledge', async () => {
+  it('外部模型：连续两次 runGuarded 均直接执行，confirmConsent 空操作', async () => {
     vi.mocked(getExecutionPreferences).mockResolvedValue({
       ...PREFS_M_LOCAL,
       preferred_model_id: 'm-ext',
     })
     vi.mocked(getExternalEgressConsent).mockResolvedValue(CONSENT_MISSING)
-    let release: ((value: unknown) => void) | null = null
-    vi.mocked(acknowledgeExternalEgressConsent).mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = resolve as (value: unknown) => void
-        }),
-    )
     const { result } = renderGlobalModel()
     await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
     const operation = vi.fn(async () => 'ok')
     await act(async () => {
       await result.current.runGuarded(operation)
     })
-    expect(result.current.isConsentPromptOpen).toBe(true)
-
-    let first: Promise<void> | null = null
-    let secondDone = false
     await act(async () => {
-      first = result.current.confirmConsent()
-      // 在途时第二次确认被忽略并立即返回，不挂起
-      await result.current.confirmConsent().then(() => { secondDone = true })
+      await result.current.runGuarded(operation)
     })
-    expect(secondDone).toBe(true)
-    expect(acknowledgeExternalEgressConsent).toHaveBeenCalledTimes(1)
-    expect(operation).not.toHaveBeenCalled()
-
+    expect(operation).toHaveBeenCalledTimes(2)
+    expect(operation).toHaveBeenNthCalledWith(1, 'm-ext')
+    expect(operation).toHaveBeenNthCalledWith(2, 'm-ext')
+    expect(result.current.isConsentPromptOpen).toBe(false)
     await act(async () => {
-      release?.(CONSENT_VALID)
-      await first
+      await result.current.confirmConsent()
     })
-    expect(operation).toHaveBeenCalledTimes(1)
-    expect(operation).toHaveBeenCalledWith('m-ext')
+    expect(operation).toHaveBeenCalledTimes(2)
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
   })
 
-  it('confirmConsent acknowledge 失败：弹窗保持打开、错误可见、登记保留可重试', async () => {
+  it('外部模型：操作抛错直接透传，不弹确认框、不留登记/摘要', async () => {
     vi.mocked(getExecutionPreferences).mockResolvedValue({
       ...PREFS_M_LOCAL,
       preferred_model_id: 'm-ext',
     })
     vi.mocked(getExternalEgressConsent).mockResolvedValue(CONSENT_MISSING)
-    vi.mocked(acknowledgeExternalEgressConsent)
-      .mockRejectedValueOnce(new Error('ack down'))
-      .mockResolvedValueOnce(CONSENT_VALID)
     const { result } = renderGlobalModel()
     await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
-    const operation = vi.fn(async () => 'ok')
-    await act(async () => {
-      await result.current.runGuarded(operation)
+    const operation = vi.fn(async () => {
+      throw new Error('boom')
     })
-    expect(result.current.isConsentPromptOpen).toBe(true)
+    await act(async () => {
+      await expect(result.current.runGuarded(operation)).rejects.toThrow('boom')
+    })
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(result.current.isConsentPromptOpen).toBe(false)
+    expect(result.current.pendingModelId).toBeNull()
+    expect(result.current.pendingScopeLabel).toBeNull()
+    expect(result.current.consentError).toBeNull()
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
+  })
 
-    // 第一次确认失败：错误置位、无未处理 rejection、弹窗与登记保留
-    await act(async () => {
-      await result.current.confirmConsent()
+  it('外部模型：操作结果原样返回，不触发任何 consent acknowledge', async () => {
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
     })
-    expect(result.current.consentError).toBe('ack down')
-    expect(result.current.isConsentPromptOpen).toBe(true)
-    expect(operation).not.toHaveBeenCalled()
-
-    // 重试成功：执行登记的操作并清除错误
+    vi.mocked(getExternalEgressConsent).mockResolvedValue(CONSENT_MISSING)
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    const operation = vi.fn(async () => ({ ok: true }))
+    let outcome: { ok: boolean } | undefined
     await act(async () => {
-      await result.current.confirmConsent()
+      outcome = await result.current.runGuarded(operation, { scopeLabel: 'Entire project' })
     })
-    expect(acknowledgeExternalEgressConsent).toHaveBeenCalledTimes(2)
+    expect(outcome).toEqual({ ok: true })
     expect(operation).toHaveBeenCalledTimes(1)
     expect(operation).toHaveBeenCalledWith('m-ext')
     expect(result.current.consentError).toBeNull()
+    expect(result.current.pendingScopeLabel).toBeNull()
     expect(result.current.isConsentPromptOpen).toBe(false)
-
-    // 取消时错误一并清除（不留陈旧提示）
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
     await act(async () => {
-      await result.current.runGuarded(vi.fn(async () => 'ok'))
+      await result.current.confirmConsent()
     })
-    act(() => result.current.cancelConsent())
-    expect(result.current.consentError).toBeNull()
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
   })
 
   it('保存 Search 上下文不冻结生成入口（isSavingModel 只反映模型保存）', async () => {
@@ -549,7 +506,7 @@ describe('useResearchGlobalModel（GMOD §6.1 draft/confirmed）', () => {
     expect(patchExecutionPreferences).not.toHaveBeenCalled()
   })
 
-  it('RWV2-42：登记后 pendingModelId = 登记快照；取消后清空；确认后清空', async () => {
+  it('外部模型：runGuarded 后所有 consent 登记态为空，confirmConsent 不产生执行', async () => {
     vi.mocked(getExecutionPreferences).mockResolvedValue({
       ...PREFS_M_LOCAL,
       preferred_model_id: 'm-ext',
@@ -559,37 +516,25 @@ describe('useResearchGlobalModel（GMOD §6.1 draft/confirmed）', () => {
     await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
 
     const operation = vi.fn(async () => 'ok')
+    let outcome: string | undefined
     await act(async () => {
-      await result.current.runGuarded(operation, { scopeLabel: 'Entire project' })
+      outcome = await result.current.runGuarded(operation, { scopeLabel: 'Entire project' })
     })
-    // 弹窗打开期间：pendingModelId=登记模型快照（与 pendingScopeLabel 同源）
-    expect(result.current.isConsentPromptOpen).toBe(true)
-    expect(result.current.pendingScopeLabel).toBe('Entire project')
-    expect(result.current.pendingModelId).toBe('m-ext')
-
-    // 取消 → 单记录整体丢弃
-    await act(async () => {
-      await result.current.runGuarded(operation, { scopeLabel: 'Entire project' })
-      result.current.cancelConsent()
-    })
+    expect(outcome).toBe('ok')
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(result.current.isConsentPromptOpen).toBe(false)
     expect(result.current.pendingModelId).toBeNull()
     expect(result.current.pendingScopeLabel).toBeNull()
+    expect(result.current.pendingConsentRegistration).toBeNull()
 
-    // 再次登记并确认 → 确认成功后一并清空
-    await act(async () => {
-      await result.current.runGuarded(operation, { scopeLabel: 'Entire project' })
-    })
-    expect(result.current.pendingModelId).toBe('m-ext')
     await act(async () => {
       await result.current.confirmConsent()
     })
-    expect(operation).toHaveBeenCalledWith('m-ext')
-    expect(result.current.pendingModelId).toBeNull()
-    expect(result.current.pendingScopeLabel).toBeNull()
-    expect(result.current.isConsentPromptOpen).toBe(false)
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
   })
 
-  it('RWV2-42（R7-1）：弹窗期间当前模型被改 → 自动取消登记（无 ack、无执行、无残留）', async () => {
+  it('外部模型：切换并保存模型后，下一次 runGuarded 使用最新 confirmed 快照', async () => {
     vi.mocked(getExecutionPreferences).mockResolvedValue({
       ...PREFS_M_LOCAL,
       preferred_model_id: 'm-ext',
@@ -599,30 +544,27 @@ describe('useResearchGlobalModel（GMOD §6.1 draft/confirmed）', () => {
     await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
     expect(result.current.confirmedModelId).toBe('m-ext')
 
-    const operation = vi.fn(async () => 'ok')
+    const operation = vi.fn(async (modelId: string) => modelId)
     await act(async () => {
-      await result.current.runGuarded(operation, { scopeLabel: 'Entire project' })
+      await result.current.runGuarded(operation)
     })
-    expect(result.current.isConsentPromptOpen).toBe(true)
-    expect(result.current.pendingModelId).toBe('m-ext')
+    expect(operation).toHaveBeenLastCalledWith('m-ext')
 
-    // 模拟「登记后当前权威模型被改」（同标签保存另一模型 → confirmed 更新；
-    // 跨标签/focus refetch 走同一缓存更新路径）
-    await act(async () => {
-      result.current.setDraftModelId('m-local')
-    })
+    act(() => result.current.setDraftModelId('m-local'))
     await act(async () => {
       await result.current.saveModel()
     })
+    expect(result.current.confirmedModelId).toBe('m-local')
 
-    // 自动取消：登记被丢弃，无 acknowledge、无派发、无残留状态
+    await act(async () => {
+      await result.current.runGuarded(operation)
+    })
+    expect(operation).toHaveBeenLastCalledWith('m-local')
+    expect(operation).toHaveBeenCalledTimes(2)
     expect(result.current.isConsentPromptOpen).toBe(false)
     expect(result.current.pendingModelId).toBeNull()
     expect(result.current.pendingScopeLabel).toBeNull()
-    expect(operation).not.toHaveBeenCalled()
     expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
-    // 用户已切换的模型选择保留（可重试重新走确认）
-    expect(result.current.draftModelId).toBe('m-local')
   })
 
   // ── #358：Coverage 能力协商（§17.2） ──

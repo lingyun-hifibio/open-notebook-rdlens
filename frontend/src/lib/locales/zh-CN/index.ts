@@ -1054,7 +1054,7 @@ export const zhCN = {
         modelUnavailable: "请先选择可用的研究模型再发送。",
         scopeChanged: "发送过程中研究范围已变更——请确认范围后重新发送。",
         draftNotSaved: "草稿保存失败，消息未发送。请先重试保存。",
-        sendFailed: "消息未能发送。请检查模型与范围后重试。",
+        sendFailed: "消息未能发送，请稍后重试。",
         singleChip: "仅问此来源：{{name}}",
         emptyDisabled: "输入问题后才能发送。",
         purpose: {
@@ -1691,7 +1691,7 @@ export const zhCN = {
       warningsExcluded: '{{n}} documents were excluded (no readable version)',
       warningsTruncated: 'Only the first {{n}} details are shown.',
       warningsUndetailed: '{{n}} scope notices have no document detail',
-      turnScopeUnavailable: "范围不可用（从历史恢复）",
+      turnScopeUnavailable: "从历史恢复",
     },
     scopeSummary: {
       entireProject: "全部可用资料",
