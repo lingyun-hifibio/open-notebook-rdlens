@@ -3728,14 +3728,17 @@ describe('ResearchChatPanel PR-13：not_accepted 类 503 不得静默', () => {
     } as unknown as ConversationTurn
   }
 
-  function conversationWith(turn: ConversationTurn): ConversationController {
+  function conversationWith(
+    turn: ConversationTurn,
+    history: ConversationTurn[] = [],
+  ): ConversationController {
     return {
       getSnapshot: () => ({
         version: 2,
         sessionKey: 'global:p1:sess-1',
         authGeneration: 1,
         turn,
-        history: [],
+        history,
         detailMessages: [],
         detailCursor: null,
       }),
@@ -3748,7 +3751,12 @@ describe('ResearchChatPanel PR-13：not_accepted 类 503 不得静默', () => {
 
   function renderNa(
     turn: ConversationTurn,
-    extra?: { onRetryWithPurpose?: (query: string) => Promise<boolean> },
+    extra?: {
+      onRetryWithPurpose?: (query: string) => Promise<boolean>
+      onRetryTurn?: (turn: ResearchChatTurn, retryText: string) => Promise<boolean>
+      onSend?: (query: string, selection?: ResearchChatSelection) => Promise<boolean>
+      history?: ConversationTurn[]
+    },
   ) {
     const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: 0 } } })
     render(
@@ -3758,7 +3766,7 @@ describe('ResearchChatPanel PR-13：not_accepted 类 503 不得静默', () => {
             <ResearchChatPanel
               turns={[]}
               isStreaming={false}
-              onSend={vi.fn(async () => true)}
+              onSend={extra?.onSend ?? vi.fn(async () => true)}
               onSendCoverage={vi.fn(async () => ACCEPTED_OUTCOME)}
               editorSnapshot={{
                 ...createEditorState({
@@ -3776,10 +3784,11 @@ describe('ResearchChatPanel PR-13：not_accepted 类 503 不得静默', () => {
                   singleSourceId: null,
                 },
               }}
-              conversation={conversationWith(turn)}
+              conversation={conversationWith(turn, extra?.history)}
               sessionRef={PR13_REF}
               onSendSession={vi.fn(async () => true)}
               onRetryWithPurpose={extra?.onRetryWithPurpose}
+              onRetryTurn={extra?.onRetryTurn}
               scopeSources={[{ sourceId: 'src_1', title: 'Paper One' }]}
               scopeNotes={[]}
               onChangeScope={vi.fn()}
@@ -3842,6 +3851,51 @@ describe('ResearchChatPanel PR-13：not_accepted 类 503 不得静默', () => {
     expect(screen.getByTestId('chat-scope-purpose-recovery')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('chat-scope-purpose-retry'))
     expect(retry).toHaveBeenCalledWith('未受理的问题')
+  })
+
+  it('#1731 HIGH-3：live 错误卡 Retry 走 onRetryTurn（沿用 turn 冻结档位），不调 onSend', () => {
+    const live = {
+      ...notAcceptedTurn('internal'),
+      scopeSnapshot: { mode: 'selected', sourceIds: ['src_1'], noteIds: [] },
+      contextLevel: 'document',
+    } as unknown as ConversationTurn
+    const onRetryTurn = vi.fn(async (_turn: ResearchChatTurn, _retryText: string) => true)
+    const onSend = vi.fn(async () => true)
+    renderNa(live, { onRetryTurn, onSend })
+    fireEvent.click(screen.getByRole('button', { name: 'research.chatRetry' }))
+    expect(onRetryTurn).toHaveBeenCalledTimes(1)
+    expect(onRetryTurn.mock.calls[0][1]).toBe('未受理的问题')
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('#1731 HIGH-3：历史（非 live）错误卡 Retry 仍走 onSend 并复用该轮冻结范围', () => {
+    const base = notAcceptedTurn('internal')
+    const archived = {
+      ...base,
+      identity: { ...base.identity, turnId: 'turn-old' },
+      scopeSnapshot: { mode: 'selected', sourceIds: ['src_1'], noteIds: ['note_1'] },
+      contextLevel: 'document',
+    } as unknown as ConversationTurn
+    const liveDone = {
+      ...base,
+      identity: { ...base.identity, turnId: 'turn-live' },
+      state: 'terminal',
+      errorCode: null,
+      errorMessage: null,
+      sse: { ...base.sse, answer: 'ok', terminal: 'done' },
+      scopeSnapshot: null,
+    } as unknown as ConversationTurn
+    const onRetryTurn = vi.fn(async () => true)
+    const onSend = vi.fn(async () => true)
+    renderNa(liveDone, { onRetryTurn, onSend, history: [archived] })
+    fireEvent.click(screen.getByRole('button', { name: 'research.chatRetry' }))
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend).toHaveBeenCalledWith('未受理的问题', {
+      mode: 'selected',
+      sourceIds: ['src_1'],
+      noteIds: ['note_1'],
+    })
+    expect(onRetryTurn).not.toHaveBeenCalled()
   })
 })
 

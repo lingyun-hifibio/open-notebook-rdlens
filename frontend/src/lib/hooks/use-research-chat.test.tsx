@@ -187,6 +187,34 @@ describe('useResearchChat', () => {
     expect(result.current.isStreaming).toBe(false)
   })
 
+  it('#1731 HIGH-3：send 把 document 档位冻结进请求体，重连沿用同一档位', async () => {
+    const streams = openCapture()
+    const { result } = renderHook(() => useResearchChat({ projectId: 'proj_1' }))
+    act(() => {
+      result.current.send(
+        '问题',
+        { sourceIds: ['src_1'], noteIds: [] },
+        MODEL,
+        undefined,
+        undefined,
+        undefined,
+        'document',
+      )
+    })
+    expect(streams).toHaveLength(1)
+    expect(streams[0].opts.request.context_level).toBe('document')
+    expect(lastAssistant(result.current.turns).contextLevel).toBe('document')
+
+    act(() => {
+      streams[0].fail(new Error('socket reset'))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(streams).toHaveLength(2)
+    expect(streams[1].opts.request.context_level).toBe('document')
+  })
+
   it('#243 §6.4：modelId 逐次快照——第二轮用新模型，首轮在途 turn 不被改写', () => {
     const streams = openCapture()
     const { result } = renderHook(() => useResearchChat({ projectId: 'proj_1' }))

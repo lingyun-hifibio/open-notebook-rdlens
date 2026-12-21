@@ -125,10 +125,35 @@ describe('ResearchContextReport（§7.3 上下文说明）', () => {
     const budget = screen.getByTestId('ctx-budget')
     expect(budget).toHaveTextContent('research.capacity.unknownValue')
     expect(budget).not.toHaveTextContent('0')
-    expect(screen.queryByTestId('ctx-history')).toBeNull()
+    // #1731 MEDIUM-2：未知也如实展示（「未知」，不隐藏、不填 0）。
+    expect(screen.getByTestId('ctx-history')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+    expect(screen.getByTestId('ctx-history')).not.toHaveTextContent('0')
+    expect(screen.getByTestId('ctx-evidence')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
   })
 
-  it('complete：简短「未记录裁剪」，不伪造计数', async () => {
+  it('complete：不显示裁剪数量，但如实显示实际 history/evidence 计数', async () => {
+    renderReport({
+      report: report({
+        status: 'complete',
+        history: { availableTurns: 7, includedTurns: 7, omittedTurns: 0 },
+        evidence: { includedChunks: 5, omittedChunks: 0 },
+        reasonCodes: [],
+      }),
+    })
+    await userEvent.click(screen.getByRole('button', { name: /research\.capacity\.heading/ }))
+    expect(screen.getByText('research.capacity.status.complete')).toBeInTheDocument()
+    expect(screen.queryByTestId('ctx-omitted-history')).toBeNull()
+    expect(screen.queryByTestId('ctx-omitted-evidence')).toBeNull()
+    // #1731 MEDIUM-2：complete 也显示实际计数（不隐藏）。
+    expect(screen.getByTestId('ctx-history')).toHaveTextContent('7')
+    expect(screen.getByTestId('ctx-evidence')).toHaveTextContent('5')
+  })
+
+  it('complete 但计数缺失时如实显示「未知」，不隐藏也不填 0', async () => {
     renderReport({
       report: report({
         status: 'complete',
@@ -138,9 +163,30 @@ describe('ResearchContextReport（§7.3 上下文说明）', () => {
       }),
     })
     await userEvent.click(screen.getByRole('button', { name: /research\.capacity\.heading/ }))
-    expect(screen.getByText('research.capacity.status.complete')).toBeInTheDocument()
-    expect(screen.queryByTestId('ctx-omitted-history')).toBeNull()
-    expect(screen.queryByTestId('ctx-omitted-evidence')).toBeNull()
+    expect(screen.getByTestId('ctx-history')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+    expect(screen.getByTestId('ctx-history')).not.toHaveTextContent('0')
+    expect(screen.getByTestId('ctx-evidence')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+  })
+
+  it('#1731 HIGH-3：显示该轮实际档位；缺失显示未知（不按当前选择回填）', async () => {
+    renderReport({
+      contextLevel: 'document',
+      report: report({ status: 'complete' }),
+    })
+    await userEvent.click(screen.getByRole('button', { name: /research\.capacity\.heading/ }))
+    expect(screen.getByTestId('ctx-context-level')).toHaveTextContent(
+      'research.target.composer.contextLevel.document',
+    )
+    cleanup()
+    renderReport({ contextLevel: null, report: report({ status: 'complete' }) })
+    await userEvent.click(screen.getByRole('button', { name: /research\.capacity\.heading/ }))
+    expect(screen.getByTestId('ctx-context-level')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
   })
 
   it('report 为 null 时按 unknown 投影（四来源全缺）', async () => {

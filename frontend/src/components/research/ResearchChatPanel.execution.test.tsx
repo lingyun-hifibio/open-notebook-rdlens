@@ -346,6 +346,8 @@ describe('conversationTurnToTurns：controller 投影保留执行事实', () => 
       external: false,
       noteContext: null,
       contextExecution: null,
+      contextLevel: 'focused',
+      scopeSnapshot: null,
       ...overrides,
     }
   }
@@ -363,6 +365,29 @@ describe('conversationTurnToTurns：controller 投影保留执行事实', () => 
     const rows = conversationTurnToTurns(controllerTurn())
     for (const row of rows) {
       expect(row.contextExecution).toBeNull()
+    }
+  })
+
+  it('#1731 MEDIUM-2/HIGH-3：投影保留冻结的 scopeSnapshot 与 contextLevel', () => {
+    const scopeSnapshot = {
+      mode: 'selected' as const,
+      sourceIds: ['src_1'],
+      noteIds: ['note_1'],
+      singleSourceId: null,
+    }
+    const sse = { ...createSseState(), answer: 'a1' }
+    const rows = conversationTurnToTurns(
+      controllerTurn({ sse, contextLevel: 'document', scopeSnapshot }),
+    )
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row.contextLevel).toBe('document')
+      expect(row.scopeSnapshot).toEqual({
+        mode: 'selected',
+        sourceIds: ['src_1'],
+        noteIds: ['note_1'],
+        singleSourceId: null,
+      })
     }
   })
 })

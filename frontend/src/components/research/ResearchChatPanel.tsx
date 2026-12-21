@@ -30,7 +30,10 @@ import type {
   ConversationController,
   ConversationSnapshot,
 } from '@/lib/research/session-runtime'
-import type { ConversationTurn } from '@/lib/research/conversation-machine'
+import type {
+  ConversationScopeSnapshot,
+  ConversationTurn,
+} from '@/lib/research/conversation-machine'
 import type { ResearchCitation } from '@/lib/research/types'
 import {
   backfillUserTurnExecution,
@@ -134,19 +137,6 @@ const EMPTY_COVERAGE_EDITOR_SNAPSHOT: EditorSnapshot = {
   oversize: false,
 }
 
-/** Issue #439：后台任务 CTA 的提交结果（区分"未派发"与"失败"，避免误报）。 */
-export type BackgroundJobSubmitResult =
-  /** 已受理（jobId 缺失时只提示刷新，不得当失败——否则用户会重复提交） */
-  | { status: 'queued'; jobId: string | null }
-  /** 守卫未执行（如外部模型确认被取消）：不算失败，保持可再次点击 */
-  | { status: 'not_dispatched' }
-  /**
-   * PR5（D-26）：`all` 在本入口的契约下**无法表达** → 显式阻断（D-11）。
-   * 与 `failed` 分开，UI 才能给"请先选择资料"而不是通用提交失败。
-   */
-  | { status: 'blocked_scope' }
-  | { status: 'failed' }
-
 /** PR-4：由会话 editor 快照派生 legacy `ResearchChatSelection`（§5.3 执行范围编码）。 */
 function selectionFromEditorSnapshot(snapshot: EditorSnapshot): ResearchChatSelection {
   if (snapshot.singleSourceId !== null) {
@@ -172,6 +162,22 @@ function selectionFromEditorSnapshot(snapshot: EditorSnapshot): ResearchChatSele
  * 同一个投影同时用于 `history`（已被新轮归档的旧轮）与 live turn，保证新一轮
  * 开始后上一轮问答不会从界面消失。
  */
+/**
+ * #1731 MEDIUM-2：controller 轮已冻结实际派发范围，投影到报告/重试所需的
+ * 不可变快照（noteIds 缺失按 [] 归一；single 保留 singleSourceId）。
+ */
+function frozenScopeSnapshot(
+  snapshot: ConversationScopeSnapshot | null | undefined,
+): ResearchScopeSnapshot | null {
+  if (snapshot === null || snapshot === undefined) return null
+  return {
+    mode: snapshot.mode,
+    sourceIds: [...snapshot.sourceIds],
+    noteIds: [...(snapshot.noteIds ?? [])],
+    singleSourceId: snapshot.singleSourceId,
+  }
+}
+
 export function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTurn[] {
   // Lead 定向复核 P1：external（冷启动查回）turn 不在消息流投影——历史问答
   // 由 durable detail 行原样呈现（保留 message_id 与旧问答配对）；外部 turn
@@ -211,9 +217,10 @@ export function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTur
     errorCode: null,
     errorMessage: null,
     coverageJobId: null,
-    scopeSnapshot: null,
+    scopeSnapshot: frozenScopeSnapshot(turn.scopeSnapshot),
     serverMessageId: null,
     generationId,
+    contextLevel: turn.contextLevel,
     // #1502 P6：执行事实旁挂 user 行（「本轮是否真的发给模型」），
     // 与 assistant 行同源；缺失 = 未知（未记录）。
     contextExecution: turn.contextExecution ?? null,
@@ -252,12 +259,13 @@ export function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTur
     errorCode: notAcceptedCode ?? turn.sse.errorCode ?? turn.errorCode,
     errorMessage: turn.sse.errorMessage ?? turn.errorMessage,
     coverageJobId: null,
-    // PR-13：controller 投影轮不带派发快照（controller 不保留 scope），因此
-    // 沿用既有规则「无原快照不显示 Retry」——不得用当前选择冒充派发范围。
-    // 错误卡仍照常渲染稳定码与恢复动作说明。
-    scopeSnapshot: null,
+    // #1731 MEDIUM-2：controller 投影轮冻结了实际派发范围/档位（turn 上
+    // scopeSnapshot/contextLevel），历史与报告按真实值呈现；缺失（旧
+    // controller 轮）仍为 null → 不显示 Retry，不用当前选择冒充。
+    scopeSnapshot: frozenScopeSnapshot(turn.scopeSnapshot),
     serverMessageId: null,
     generationId,
+    contextLevel: turn.contextLevel,
     contextReport: turn.sse.contextReport,
     contextCoverage: turn.sse.contextCoverage,
     recordVisibility: null,
@@ -529,6 +537,7 @@ export function ResearchChatPanel({
   selectionChip = null,
   onRequestPurposeChange,
   onRetryWithPurpose,
+  onRetryTurn,
   onCitationReturn,
   scrollToMessage,
   onScrollToMessageResult,
@@ -603,6 +612,11 @@ export function ResearchChatPanel({
    * 重发同一 query（新请求，旧记录不变；不改后端 action 词表）。
    */
   onRetryWithPurpose?: (query: string) => Promise<boolean>
+  /**
+   * #1731 HIGH-3：错误卡 Retry（会话控制器通路）。沿用该 turn 冻结的档位/
+   * 范围/用途（不读 composer 当前选择）；未提供时回退旧 onSend 行为。
+   */
+  onRetryTurn?: (turn: ResearchChatTurn, retryText: string) => Promise<boolean>
   /**
    * Issue #1013 §2.10：assistant 消息 citation 点击 → 记录 return target
    * （citation 身份 + durable message_id）并打开来源。`messageId` 为
@@ -2281,6 +2295,7 @@ export function ResearchChatPanel({
                       null
                     }
                     scopeSnapshot={turn.scopeSnapshot ?? null}
+                    contextLevel={turn.contextLevel ?? null}
                     onAdjustScope={onAdjustScope}
                     onNewSession={onNewSession}
                   />
@@ -2407,11 +2422,20 @@ export function ResearchChatPanel({
                               const userTurn = turns[turns.indexOf(turn) - 1]
                               const retryText =
                                 turn.submittedQuery ?? userTurn?.content ?? ''
-                              void onSend(retryText, {
-                                mode: turn.scopeSnapshot!.mode,
-                                sourceIds: [...turn.scopeSnapshot!.sourceIds],
-                                noteIds: [...turn.scopeSnapshot!.noteIds],
-                              })
+                              if (
+                                onRetryTurn !== undefined &&
+                                liveSnapshot?.turn !== null &&
+                                liveSnapshot?.turn !== undefined &&
+                                turn.id === liveSnapshot.turn.identity.turnId
+                              ) {
+                                void onRetryTurn(turn, retryText)
+                              } else {
+                                void onSend(retryText, {
+                                  mode: turn.scopeSnapshot!.mode,
+                                  sourceIds: [...turn.scopeSnapshot!.sourceIds],
+                                  noteIds: [...turn.scopeSnapshot!.noteIds],
+                                })
+                              }
                             }}
                           >
                             {t('research.chatRetry')}

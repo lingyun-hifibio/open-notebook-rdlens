@@ -4,11 +4,16 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
 } from 'react'
 
-import { getResearchScopeCapabilities } from './scope-capabilities'
+import {
+  allWithNotePendingOrAllowed,
+  getResearchScopeCapabilities,
+  useResearchScopeCapabilities,
+} from './scope-capabilities'
 
 /**
  * Issue #601 PR5（C1/D-04/D-10/D-21）：C-05 三档范围模型。
@@ -142,7 +147,9 @@ export function normalizePersistedScope(value: unknown): ResearchScopeState | nu
       return { mode: 'all', sourceIds: [], noteIds: [] }
     }
     // #1731 R12：仅当后端显式协商 all_with_note 时保留 all+Note；旧契约丢弃。
-    if (sourceIds.length === 0 && getResearchScopeCapabilities().allWithNote) {
+    // HIGH-2：能力未知（/models 尚未返回）时不得把持久化 all+Note 当非法丢弃，
+    // 延迟到能力到达后由 Provider 归一。
+    if (sourceIds.length === 0 && allWithNotePendingOrAllowed()) {
       return { mode: 'all', sourceIds: [], noteIds: [...noteIds] }
     }
     return null
@@ -328,6 +335,7 @@ function ResearchScopeProviderForIdentity({
   )
   const scopeRef = useRef(scope)
   const singlePinRef = useRef(singlePin)
+  const scopeCapabilities = useResearchScopeCapabilities()
 
   const updateScope = useCallback((next: ResearchScopeState) => {
     scopeRef.current = next
@@ -341,11 +349,22 @@ function ResearchScopeProviderForIdentity({
     persistSinglePin(userId, projectId, next)
   }, [projectId, userId])
 
+  // HIGH-2：能力异步到达后按真值归一已恢复的 all+Note（仅当能力明确不支持时
+  // 清空一次 Note；未知/支持态不触碰）。不删除 localStorage 键，只写回归一结果。
+  useEffect(() => {
+    if (!scopeCapabilities.known || scopeCapabilities.allWithNote) return
+    const current = scopeRef.current
+    if (current.mode === 'all' && current.noteIds.length > 0) {
+      updateScope({ mode: 'all', sourceIds: [], noteIds: [] })
+    }
+  }, [scopeCapabilities.known, scopeCapabilities.allWithNote, updateScope])
+
   const setMode = useCallback((mode: Exclude<ResearchScopeMode, 'single'>) => {
     // 切模式 = 显式范围操作：清除临时限定（D-04）
     updateSinglePin(null)
     if (mode === 'all') {
-      // #1731 R12：协商 all_with_note 时切 all 保留已选 Note（旧契约清空）。
+      // #1731 R12/HIGH-2：仅能力**明确支持**时切 all 保留已选 Note（未知/旧契约清空，
+      // fail-closed；pending 语义只用于恢复持久化值，不用于用户显式操作）。
       const noteIds = getResearchScopeCapabilities().allWithNote
         ? [...scopeRef.current.noteIds]
         : []
@@ -365,7 +384,8 @@ function ResearchScopeProviderForIdentity({
     const ids = current[kind]
     const hasId = ids.includes(id)
     const nextIds = hasId ? ids.filter((item) => item !== id) : [...ids, id]
-    // #1731 R12：协商 all_with_note 时在 all 上勾选/取消 Note 保持 all（不强制转 selected）。
+    // #1731 R12/HIGH-2：仅能力明确支持时在 all 上勾选/取消 Note 保持 all
+    // （未知/旧契约仍转 selected，fail-closed）。
     const keepAllWithNote =
       kind === 'noteIds' && current.mode === 'all' && getResearchScopeCapabilities().allWithNote
     const next: ResearchScopeState = {

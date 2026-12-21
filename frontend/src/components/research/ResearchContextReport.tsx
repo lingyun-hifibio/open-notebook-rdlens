@@ -20,6 +20,7 @@ import type {
   ResearchSessionVisibility,
 } from '@/lib/research/session-contract'
 import type { ResearchScopeSnapshot } from '@/lib/research/scope'
+import type { ResearchContextLevel } from '@/lib/research/types'
 
 export interface ResearchContextReportProps {
   readonly report: ResearchContextReportProjection | null | undefined
@@ -35,6 +36,11 @@ export interface ResearchContextReportProps {
    * 缺失/旧恢复行按未知展示，不伪造。
    */
   readonly scopeSnapshot?: ResearchScopeSnapshot | null
+  /**
+   * #1731 HIGH-3：该轮实际执行的 Chat 上下文档位（focused/document）；
+   * 缺失/旧行按未知展示，不按当前选择回填。
+   */
+  readonly contextLevel?: ResearchContextLevel | null
 }
 
 /** 静态字面量映射（i18n 扫描器按字面量统计引用，禁止模板拼接）。 */
@@ -43,6 +49,13 @@ const STATUS_KEYS = {
   trimmed: 'research.capacity.status.trimmed',
   blocked: 'research.capacity.status.blocked',
   unknown: 'research.capacity.status.unknown',
+} as const
+
+/** #1731 LOW-2：检索范围模式枚举的静态 i18n 映射（禁止模板拼接）。 */
+const SCOPE_MODE_KEYS = {
+  all: 'research.capacity.retrievalScopeMode.all',
+  selected: 'research.capacity.retrievalScopeMode.selected',
+  single: 'research.capacity.retrievalScopeMode.single',
 } as const
 
 export function ResearchContextReport({
@@ -54,6 +67,7 @@ export function ResearchContextReport({
   onShortenQuestion,
   onNewSession,
   scopeSnapshot = null,
+  contextLevel = null,
 }: ResearchContextReportProps) {
   const { t } = useTranslation()
   const regionId = useId()
@@ -97,7 +111,8 @@ export function ResearchContextReport({
     scopeSnapshot === null
       ? t('research.capacity.unknownValue')
       : t('research.capacity.retrievalScopeValue', {
-          mode: scopeSnapshot.mode,
+          // #1731 LOW-2：模式枚举走 i18n（不把英文 wire 值直接暴露给用户）。
+          mode: t(SCOPE_MODE_KEYS[scopeSnapshot.mode]),
           sources: String(scopeSnapshot.sourceIds.length),
           notes: String(scopeSnapshot.noteIds.length),
         })
@@ -107,6 +122,14 @@ export function ResearchContextReport({
       : t('research.capacity.noteFreezeValue', {
           notes: String(scopeSnapshot.noteIds.length),
         })
+  const contextLevelText =
+    contextLevel === null
+      ? t('research.capacity.unknownValue')
+      : t(
+          contextLevel === 'document'
+            ? 'research.target.composer.contextLevel.document'
+            : 'research.target.composer.contextLevel.focused',
+        )
 
   return (
     <section
@@ -142,16 +165,17 @@ export function ResearchContextReport({
             </p>
           ) : null}
 
-          {status === 'trimmed' || status === 'blocked' ? (
-            <p data-testid="ctx-history">
-              {t('research.capacity.history')}: {numberText(report?.history?.includedTurns)} / {numberText(report?.history?.availableTurns)}
-            </p>
-          ) : null}
-          {status === 'trimmed' || status === 'blocked' ? (
-            <p data-testid="ctx-evidence">
-              {t('research.capacity.evidence')}: {numberText(report?.evidence?.includedChunks)}
-            </p>
-          ) : null}
+          {/* #1731 MEDIUM-2：complete 也如实展示实际 history/evidence 计数
+              （缺失/未知显示「未知」，不隐藏、不编造）。 */}
+          <p data-testid="ctx-history">
+            {t('research.capacity.history')}: {numberText(report?.history?.includedTurns)} / {numberText(report?.history?.availableTurns)}
+          </p>
+          <p data-testid="ctx-evidence">
+            {t('research.capacity.evidence')}: {numberText(report?.evidence?.includedChunks)}
+          </p>
+          <p data-testid="ctx-context-level">
+            {t('research.capacity.contextLevel')}: {contextLevelText}
+          </p>
 
           <p data-testid="ctx-budget">
             {t('research.capacity.inputBudget')}: {numberText(report?.inputBudget)}

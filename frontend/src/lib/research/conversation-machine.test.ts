@@ -741,7 +741,13 @@ describe('conversation-controller：副作用与迟到隔离', () => {
     const { controller, calls } = setup()
     const result = await controller.send(sendInput())
     expect(result.status).toBe('ok')
-    expect(calls[0].input.scope).toEqual({ mode: 'all', sourceIds: [], singleSourceId: null })
+    // #1731 MEDIUM-2：冻结范围快照带 noteIds（缺省空数组）。
+    expect(calls[0].input.scope).toEqual({
+      mode: 'all',
+      sourceIds: [],
+      noteIds: [],
+      singleSourceId: null,
+    })
     const { controller: missing } = setup()
     const blocked = await missing.send({ ...sendInput(), scope: null })
     expect(blocked.status).toBe('blocked')

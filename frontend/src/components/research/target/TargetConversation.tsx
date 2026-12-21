@@ -330,6 +330,7 @@ export function TargetConversation({
                 ? (query) => conversation.sendWithPurpose(query, 'exploration')
                 : undefined
             }
+            onRetryTurn={(_turn, retryText) => conversation.retryTurn(retryText)}
             prefill={purposePrefill}
             showCoverageScopeSelector={false}
             showSessionScopeBar={false}
@@ -339,7 +340,10 @@ export function TargetConversation({
             confirmedModelId={conversation.confirmedModelId}
             onNoteContextResubmit={(turn) => {
               const query = noteContextResubmitQuery(turn)
-              if (query.trim() !== '') void conversation.send(query)
+              // #1731 HIGH-3：交接重提沿用该轮冻结档位（不读当前 composer 选择）。
+              if (query.trim() !== '') {
+                void conversation.sendWithContextLevel(query, turn.contextLevel ?? null)
+              }
             }}
             onOpenNoteContextJob={(_jobId, trigger) => {
               onOpenRightPane('tasks', trigger)
@@ -404,6 +408,10 @@ export function TargetConversation({
             allowedContextLevels={conversation.allowedContextLevels}
             onContextLevelChange={conversation.setContextLevel}
             contextLevelBlockedText={conversation.contextLevelBlockedText}
+            confirmedModel={conversation.confirmedModel}
+            historyTurnCount={
+              conversation.turns.filter((turn) => turn.role === 'user').length
+            }
           />
         </div>
       </div>

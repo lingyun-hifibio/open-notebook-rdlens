@@ -31,10 +31,7 @@ import { useResearchNotes, useResearchSources } from '@/lib/hooks/use-research'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 import { useResearchJobsController } from './ResearchJobsProvider'
 import { ResearchSearchPanel } from './ResearchSearchPanel'
-import {
-  ResearchChatPanel,
-  type BackgroundJobSubmitResult,
-} from './ResearchChatPanel'
+import { ResearchChatPanel } from './ResearchChatPanel'
 // Issue #1016（D1-G）§2.9：research-chat 分支项目开始位置的轻量入口卡 +
 // 回访/生成 Dialog（独立兄弟节点；不触碰 ChatPanel 内部与主区动作枚举）。
 import { TopicOverviewEntry } from './TopicOverviewEntry'
@@ -870,7 +867,7 @@ export function ResearchWorkspace({
               canExecute={canExecute}
               blockedHint={blockedHint}
               isAdminReadonly={isAdminReadonly}
-              confirmedModelIsExternal={confirmedModelIsExternal}
+              confirmedModelIsExternal={confirmedModelIsExternal === true}
             />
             <div className="min-h-0 flex-1">
               <ResearchChatPanel

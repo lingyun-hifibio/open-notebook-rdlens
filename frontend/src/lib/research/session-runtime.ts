@@ -60,11 +60,13 @@ import {
   reduceConversation,
   type ConversationEvent,
   type ConversationEffect,
+  type ConversationScopeSnapshot,
   type ConversationState,
   type ConversationSubmissionView,
   type ConversationTurn,
   submissionViewMatches,
 } from './conversation-machine'
+export type { ConversationScopeSnapshot } from './conversation-machine'
 import type { ResearchAcceptedReceipt } from './sse'
 import type { ResearchWorkPurpose } from './types'
 import type { ResearchSseEvent } from './types'
@@ -1133,13 +1135,6 @@ export interface ConversationHandleResult<T = undefined> {
   readonly error?: ConversationHandleError
 }
 
-/** 提交时的执行范围快照（global 新协议必须冻结；source 不使用）。 */
-export interface ConversationScopeSnapshot {
-  readonly mode: 'all' | 'selected' | 'single'
-  readonly sourceIds: readonly string[]
-  readonly singleSourceId: string | null
-}
-
 /** 提交 SSE 所需的调用方 wire 字段（transport 由 hook/测试注入）。 */
 export interface ConversationStreamInput {
   readonly sessionRef: ResearchSessionRef
@@ -1336,9 +1331,9 @@ interface ConversationRequestMeta {
   readonly contextLevel: ResearchContextLevel
 }
 
-/** #1731 R12：档位归一（缺省/非法 = focused）。 */
+/** #1731 R12/LOW-1：档位归一（缺省/非法/越界 = focused；workspace 不在入口契约内）。 */
 function normalizeContextLevel(value: unknown): ResearchContextLevel {
-  return value === 'document' || value === 'workspace' ? value : 'focused'
+  return value === 'document' ? 'document' : 'focused'
 }
 
 function isTerminalTurn(turn: ConversationTurn | null): boolean {
@@ -1358,6 +1353,7 @@ function sameScope(
   return left.mode === right.mode
     && left.singleSourceId === right.singleSourceId
     && sameStringArray(left.sourceIds, right.sourceIds)
+    && sameStringArray(left.noteIds ?? [], right.noteIds ?? [])
 }
 
 function sameSubmissionIntent(
@@ -1990,6 +1986,7 @@ export function createConversationController(input: {
       scope: seed.scope === null ? null : {
         mode: seed.scope.mode,
         sourceIds: [...seed.scope.sourceIds],
+        noteIds: [...(seed.scope.noteIds ?? [])],
         singleSourceId: seed.scope.singleSourceId,
       },
       workPurpose: seed.workPurpose,
@@ -2005,7 +2002,17 @@ export function createConversationController(input: {
         error: { code: 'query_required', message: 'Empty query' },
       })
     }
-    const scope = input.scope ?? null
+    const rawScope = input.scope ?? null
+    // #1731 MEDIUM-2：冻结范围快照必须含本次实际 noteIds（调用方可能只在
+    // input.noteIds 传入，scope 仅带 mode/sourceIds；不得丢 noteIds）。
+    const scope: ConversationScopeSnapshot | null = rawScope === null
+      ? null
+      : {
+          mode: rawScope.mode,
+          sourceIds: [...rawScope.sourceIds],
+          noteIds: [...(rawScope.noteIds ?? input.noteIds ?? [])],
+          singleSourceId: rawScope.singleSourceId,
+        }
     if (ref.kind === 'global' && scope === null) {
       return Promise.resolve({
         status: 'blocked',
@@ -2115,6 +2122,8 @@ export function createConversationController(input: {
         operationId: input.operationId,
         query: seed.query,
         fromNotObserved: replay || externalSameIdentity ? 'replay' : 'new',
+        contextLevel: seed.contextLevel,
+        scopeSnapshot: seed.scope,
       })
       dispatch({ type: 'prepare_succeeded', turnId })
       return Promise.resolve({ status: 'ok', value: { turnId } })
@@ -2167,6 +2176,8 @@ export function createConversationController(input: {
       identity,
       operationId: input.operationId,
       query: input.query,
+      contextLevel: normalizeContextLevel(input.contextLevel),
+      scopeSnapshot: scope,
     })
     dispatch({ type: 'prepare_succeeded', turnId })
     return Promise.resolve({ status: 'ok', value: { turnId } })
@@ -2195,9 +2206,11 @@ export function createConversationController(input: {
     return send({
       query: input.query,
       modelId: input.modelId,
-      sourceIds: input.sourceIds,
-      noteIds: input.noteIds,
-      scope: input.scope ?? null,
+      // #1731 HIGH-3/MEDIUM-2：重试沿用该 turn 冻结的范围/档位（不依赖内存
+      // requests map，刷新后同样成立）；调用方显式给出的值只作补充。
+      sourceIds: input.sourceIds ?? turn?.scopeSnapshot?.sourceIds,
+      noteIds: input.noteIds ?? turn?.scopeSnapshot?.noteIds,
+      scope: input.scope ?? turn?.scopeSnapshot ?? null,
       editorRevision: input.editorRevision,
       draftToken: input.draftToken,
       editorIntentHash: input.editorIntentHash,
@@ -2205,9 +2218,10 @@ export function createConversationController(input: {
       operationId: input.operationId,
       // #1106：retry/resend 沿用同一显式 purpose（改用途重发必须走新 token/key）。
       workPurpose: input.workPurpose ?? null,
-      // #1731 R12：未显式给档位时沿用该 turn 冻结的档位。
-      contextLevel: input.contextLevel
-        ?? (turn === null ? undefined : requests.get(turn.identity.turnId)?.contextLevel),
+      // #1731 HIGH-3：重试沿用该 turn 冻结的档位（绝不回退当前选择/默认 focused）。
+      contextLevel: turn === null
+        ? normalizeContextLevel(input.contextLevel)
+        : turn.contextLevel,
     })
   }
 

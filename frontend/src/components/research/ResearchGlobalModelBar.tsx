@@ -48,23 +48,27 @@ export function ResearchGlobalModelBar() {
     saveModelError,
     dismissSaveModelError,
     confirmedModel,
-    confirmedModelIsExternal,
     confirmedModelAvailability,
     isAdminReadonly,
   } = useResearchGlobalModel()
 
   // 目录里已消失的已保存模型仍要以不可用条目呈现（不变量 7）
   const options = useMemo(() => {
-    const available = models.map((model) => ({
-      value: model.model_id,
-      // R17：本地/外部身份显式可见，判据为 provider_is_external
-      // （data_egress 不再用于 Provider 语义）；UI 不得暗示 embedding 离境。
-      label:
-        (model.display_name || model.model_id) +
-        (modelProviderIsExternal(model)
+    const available = models.map((model) => {
+      // R17/HIGH-5：身份三态（provider_is_external）；未知（旧 payload 无
+      // 该字段）不标注 Local/External，不得误导数据外发判断。
+      const external = modelProviderIsExternal(model)
+      const identity =
+        external === true
           ? ` (${t('research.globalModel.external')})`
-          : ` (${t('research.globalModel.local')})`),
-    }))
+          : external === false
+            ? ` (${t('research.globalModel.local')})`
+            : ''
+      return {
+        value: model.model_id,
+        label: (model.display_name || model.model_id) + identity,
+      }
+    })
     if (
       confirmedModelId !== null &&
       !models.some((model) => model.model_id === confirmedModelId)
@@ -109,9 +113,11 @@ export function ResearchGlobalModelBar() {
         : t('research.globalModel.placeholder')
   const triggerVisibility =
     confirmedModelAvailability === 'available' && confirmedModel
-      ? confirmedModelIsExternal
+      ? modelProviderIsExternal(confirmedModel) === true
         ? t('research.globalModel.external')
-        : t('research.globalModel.local')
+        : modelProviderIsExternal(confirmedModel) === false
+          ? t('research.globalModel.local')
+          : null
       : null
   // Trigger 状态 = 最高优先级状态，两类抑制：
   // - 「No model」提示与名称槽 Select model 重复——仅抑制该分支，其余状态

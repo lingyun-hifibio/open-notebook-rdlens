@@ -685,6 +685,41 @@ describe('#813 shared 模式本地模型禁用（capabilities.local_model）', (
     ).toBe('')
   })
 
+  it('#1731 HIGH-5：旧 payload 缺 provider_is_external → 未知态，shared 下不误拦也不推断为 Local', async () => {
+    vi.mocked(listModels).mockResolvedValue({
+      models: [
+        {
+          model_id: 'm-local',
+          display_name: 'Local M',
+          data_egress: false,
+          interactive_context_levels: ['focused'],
+        } as ResearchModelOption,
+      ],
+      capabilities: { local_model: SHARED_LOCAL_MODEL_CAPABILITY },
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelIsExternal).toBeNull()
+    expect(result.current.blockedReason).toBe('none')
+    expect(result.current.canExecute).toBe(true)
+  })
+
+  it('#1731 HIGH-5：data_egress=true 但缺 provider_is_external 仍按未知（不得推断为 external）', async () => {
+    vi.mocked(listModels).mockResolvedValue({
+      models: [
+        {
+          model_id: 'm-local',
+          display_name: 'Ext?',
+          data_egress: true,
+          interactive_context_levels: ['focused'],
+        } as ResearchModelOption,
+      ],
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelIsExternal).toBeNull()
+  })
+
   it('exclusive（available=true、reason/message 为 null）→ 零回归：本地模型可执行、无提示', async () => {
     vi.mocked(listModels).mockResolvedValue({
       models: MODELS,

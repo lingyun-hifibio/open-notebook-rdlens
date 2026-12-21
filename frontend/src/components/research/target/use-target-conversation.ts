@@ -203,6 +203,8 @@ export interface TargetConversationState {
   activeRef: ResearchSessionRef | null
   /** #1500 P11：服务端确认的全局模型（交接卡的冻结模型门禁）。 */
   confirmedModelId: string | null
+  /** #1731 MEDIUM-1：当前已确认模型条目（提交前窗口/预算方式展示）。 */
+  confirmedModel: ReturnType<typeof useResearchGlobalModel>['confirmedModel']
   /** #1500 P11：model_id → 展示名（交给交接卡冻结模型行）。 */
   noteContextModelLabel: (modelId: string) => string
 
@@ -278,6 +280,19 @@ export interface TargetConversationState {
    * 「改为探索讨论」纠正动作；新请求，旧记录不变）。
    */
   sendWithPurpose: (text: string, purpose: ResearchWorkPurpose | null) => Promise<boolean>
+  /**
+   * #1731 HIGH-3：以指定档位派发（Note 交接重提等沿历史轮次冻结档位重提；
+   * 不修改用户当前选择）。level=null 时按当前档位。
+   */
+  sendWithContextLevel: (
+    text: string,
+    level: ResearchContextLevel | null,
+  ) => Promise<boolean>
+  /**
+   * #1731 HIGH-3：错误卡重试（走 controller.retryTerminal，沿用该 turn 冻结
+   * 的档位/范围/用途，不读当前选择）。
+   */
+  retryTurn: (retryText: string) => Promise<boolean>
   clearSendError: () => void
   /** 激活会话（不发送）；返回 false = 导航被拒绝（无 runtime/身份失效）。 */
   openSession: (ref: ResearchSessionRef) => boolean
@@ -332,6 +347,9 @@ export function useTargetConversation(options: {
   const [workPurpose, setWorkPurposeState] = useState<ResearchWorkPurpose | null>(null)
   // #1731 R12：上下文档位（默认 focused；由已确认模型能力收窄）。
   const [contextLevelState, setContextLevelState] = useState<ResearchContextLevel>('focused')
+  // #1731 HIGH-3：按会话记住档位，切换会话恢复对应会话的档位（不串用）。
+  const contextLevelBySessionRef = useRef(new Map<string, ResearchContextLevel>())
+  const activeContextSessionKey = activeRef === null ? null : sessionKey(activeRef)
   const setWorkPurpose = useCallback((purpose: ResearchWorkPurpose | null) => {
     setWorkPurposeState(purpose)
   }, [])
@@ -673,10 +691,23 @@ export function useTargetConversation(options: {
   const contextLevel = normalizeChatContextLevel(contextLevelState, allowedContextLevels)
   const setContextLevel = useCallback(
     (level: ResearchContextLevel) => {
-      setContextLevelState(normalizeChatContextLevel(level, allowedContextLevels))
+      const normalized = normalizeChatContextLevel(level, allowedContextLevels)
+      setContextLevelState(normalized)
+      if (activeContextSessionKey !== null) {
+        contextLevelBySessionRef.current.set(activeContextSessionKey, normalized)
+      }
     },
-    [allowedContextLevels],
+    [activeContextSessionKey, allowedContextLevels],
   )
+  // #1731 HIGH-3：会话切换时恢复该会话的档位（默认 focused；能力收窄时归一
+  // 为 focused 并回写，避免切到别的模型后残留越界档位）。
+  useEffect(() => {
+    if (activeContextSessionKey === null) return
+    const stored = contextLevelBySessionRef.current.get(activeContextSessionKey) ?? 'focused'
+    const normalized = normalizeChatContextLevel(stored, allowedContextLevels)
+    contextLevelBySessionRef.current.set(activeContextSessionKey, normalized)
+    setContextLevelState(normalized)
+  }, [activeContextSessionKey, allowedContextLevels])
   // #1500 P11：交接卡只展示冻结模型的可读名；未知 id 原样回显。
   const noteContextModelLabel = useCallback(
     (modelId: string) =>
@@ -751,7 +782,11 @@ export function useTargetConversation(options: {
    * （不再静默 `return false`）。
    */
   const sendSession = useCallback(
-    async (query: string, purpose: ResearchWorkPurpose | null): Promise<boolean> => {
+    async (
+      query: string,
+      purpose: ResearchWorkPurpose | null,
+      contextLevelOverride?: ResearchContextLevel,
+    ): Promise<boolean> => {
       if (chatConversation === null || chatConversation === undefined) {
         setSendError(t('research.target.composer.noActiveSession'))
         return false
@@ -777,7 +812,7 @@ export function useTargetConversation(options: {
       const sendProjectId = projectId ?? null
       const sendIdentityKey = identityKey
       const sendSessionKey = sessionKey(activeRef)
-      const sendContextLevel = contextLevel
+      const sendContextLevel = contextLevelOverride ?? contextLevel
       const snapshot = scopeApi.getSnapshot()
       const selection = selectionFromSnapshot(snapshot)
       const base = deriveScopeSnapshot(selection)
@@ -952,6 +987,7 @@ export function useTargetConversation(options: {
     [
       activeRef,
       chatConversation,
+      contextLevel,
       editor,
       identityKey,
       projectId,
@@ -966,15 +1002,24 @@ export function useTargetConversation(options: {
 
   /** legacy 发送：仅 runtime 完全不可用时的诚实回退（非嵌入/孤立渲染）。 */
   const sendLegacy = useCallback(
-    async (query: string): Promise<boolean> => {
+    async (query: string, contextLevelOverride?: ResearchContextLevel): Promise<boolean> => {
       const snapshot = scopeApi.getSnapshot()
       const selection = normalizeSelectionForWire(selectionFromSnapshot(snapshot))
       const scopeLabel = formatScopeLabel(snapshot, t)
       const idempotencyKey = newIdempotencyKey()
       const contract = c05.dispatchReady('chat') ? 'c05-v1' : 'v1'
+      const sendContextLevel = contextLevelOverride ?? contextLevel
       const sent = await runGuarded(
         (modelId) => {
-          sendTurn(query, selection, modelId, idempotencyKey, contract)
+          sendTurn(
+            query,
+            selection,
+            modelId,
+            idempotencyKey,
+            contract,
+            undefined,
+            sendContextLevel,
+          )
           return true
         },
         { scopeLabel },
@@ -985,13 +1030,17 @@ export function useTargetConversation(options: {
       }
       return true
     },
-    [c05, runGuarded, scopeApi, selectionFromSnapshot, sendTurn, t],
+    [c05, contextLevel, runGuarded, scopeApi, selectionFromSnapshot, sendTurn, t],
   )
 
   const clearSendError = useCallback(() => setSendError(null), [])
 
   const runSend = useCallback(
-    async (text: string, purpose: ResearchWorkPurpose | null): Promise<boolean> => {
+    async (
+      text: string,
+      purpose: ResearchWorkPurpose | null,
+      contextLevelOverride?: ResearchContextLevel,
+    ): Promise<boolean> => {
       const query = text
       if (query.trim().length === 0) return false
       setSendError(null)
@@ -1013,23 +1062,25 @@ export function useTargetConversation(options: {
         setSendError(t('research.target.composer.scopeBlocked'))
         return false
       }
-      if (contextLevelBlocked) {
+      const effectiveSendLevel = contextLevelOverride ?? contextLevel
+      if (effectiveSendLevel === 'document' && scopeSnapshot.mode === 'all') {
         setSendError(
           contextLevelBlockedText ?? t('research.target.composer.contextLevel.allBlocked'),
         )
         return false
       }
-      if (sessionRuntime === null) return sendLegacy(query)
-      return sendSession(query, purpose)
+      if (sessionRuntime === null) return sendLegacy(query, effectiveSendLevel)
+      return sendSession(query, purpose, effectiveSendLevel)
     },
     [
       blockedHint,
       canExecute,
       confirmedModelId,
-      contextLevelBlocked,
       contextLevelBlockedText,
+      contextLevel,
       isScopeBlockedFor,
       noActiveSession,
+      scopeSnapshot.mode,
       sendLegacy,
       sendSession,
       sessionRuntime,
@@ -1054,6 +1105,123 @@ export function useTargetConversation(options: {
       return runSend(text, purpose)
     },
     [runSend],
+  )
+
+  const sendWithContextLevel = useCallback(
+    (text: string, level: ResearchContextLevel | null): Promise<boolean> =>
+      runSend(text, workPurpose, level ?? undefined),
+    [runSend, workPurpose],
+  )
+
+  /**
+   * #1731 HIGH-3：错误卡 Retry 走 controller.retryTerminal——沿用该 turn 已
+   * 冻结的档位/范围/用途（不读 composer 当前选择）；editor 侧仅取新的
+   * 身份（新 draft token / 新幂等键 / 新 operationId），与显式重发语义一致。
+   */
+  const retryTurn = useCallback(
+    async (retryText: string): Promise<boolean> => {
+      if (chatConversation === null || chatConversation === undefined) {
+        setSendError(t('research.target.composer.noActiveSession'))
+        return false
+      }
+      if (activeRef === null) {
+        setSendError(t('research.target.composer.noActiveSession'))
+        return false
+      }
+      const targetSessionId = activeRef.sessionId
+      if (!targetSessionId) {
+        setSendError(t('research.target.composer.noActiveSession'))
+        return false
+      }
+      const query = retryText
+      if (query.trim().length === 0) return false
+      setSendError(null)
+      if (!canExecute) {
+        setSendError(blockedHint.length > 0 ? blockedHint : t('research.target.composer.modelUnavailable'))
+        return false
+      }
+      if (!confirmedModelId) {
+        setSendError(t('research.target.composer.modelUnavailable'))
+        return false
+      }
+      const scopeLabel = formatScopeLabel(scopeApi.getSnapshot(), t)
+      const sent = await runGuarded(
+        async (modelId) => {
+          const operationId =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? crypto.randomUUID()
+              : `op_${Date.now()}_${Math.random().toString(36).slice(2)}`
+          editor.hold('submit', operationId)
+          const flushed = await editor.flush('submit')
+          if (flushed !== 'saved' && flushed !== 'skipped') {
+            editor.release(operationId)
+            setSendError(t('research.target.composer.draftNotSaved'))
+            return false
+          }
+          const fresh = editor.controller?.getSnapshot() ?? null
+          if (fresh === null) {
+            editor.release(operationId)
+            setSendError(t('research.target.composer.draftNotSaved'))
+            return false
+          }
+          let idempotencyKey: string
+          try {
+            idempotencyKey = buildSubmissionKey({
+              projectId: projectId ?? '',
+              ownerUserId: Number(runtimeSnapshot.viewerUserId),
+              kind: 'global',
+              sourceId: null,
+              sessionId: targetSessionId,
+              draftToken: fresh.draftToken,
+            })
+          } catch {
+            editor.release(operationId)
+            setSendError(t('research.target.composer.sendFailed'))
+            return false
+          }
+          // 重试的 query 来自已失败轮；清稿判定仅在当前草稿文本仍等于该
+          // query 时才可能成立（用户已输入新内容时不误清）。
+          pendingSubmitTextRef.current = fresh.draftText === query ? query : null
+          pendingClearControllersRef.current.set(operationId, chatConversation)
+          const result = await chatConversation.retryTerminal({
+            query,
+            modelId,
+            editorRevision: fresh.revision,
+            draftToken: fresh.draftToken,
+            editorIntentHash: fresh.intentHash ?? '',
+            idempotencyKey,
+            operationId,
+          })
+          if (result.status !== 'ok') {
+            pendingSubmitTextRef.current = null
+            pendingClearControllersRef.current.delete(operationId)
+            editor.release(operationId)
+            setSendError(t('research.target.composer.sendFailed'))
+            return false
+          }
+          return true
+        },
+        { scopeLabel },
+      )
+      if (sent !== true) {
+        setSendError((current) => current ?? t('research.target.composer.sendFailed'))
+        return false
+      }
+      return true
+    },
+    [
+      activeRef,
+      blockedHint,
+      canExecute,
+      chatConversation,
+      confirmedModelId,
+      editor,
+      projectId,
+      runGuarded,
+      runtimeSnapshot.viewerUserId,
+      scopeApi,
+      t,
+    ],
   )
 
   const openSession = useCallback(
@@ -1087,6 +1255,7 @@ export function useTargetConversation(options: {
     sessions: sessionRuntime === null ? null : sessions,
     activeRef,
     confirmedModelId,
+    confirmedModel,
     noteContextModelLabel,
     turns,
     isStreaming,
@@ -1122,6 +1291,8 @@ export function useTargetConversation(options: {
     flushPosition,
     send,
     sendWithPurpose,
+    sendWithContextLevel,
+    retryTurn,
     clearSendError,
     openSession,
     newSession,

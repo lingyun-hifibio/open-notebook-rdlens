@@ -869,3 +869,75 @@ describe('#1500 P10 通道端到端：C1/C2/C3 → 交换', () => {
     })
   })
 })
+
+describe('#1731 HIGH-3/MEDIUM-2：档位与范围冻结（controller）', () => {
+  const FROZEN_SCOPE = {
+    mode: 'selected' as const,
+    sourceIds: ['src_1'],
+    noteIds: ['note_1'],
+    singleSourceId: null,
+  }
+
+  it('send 冻结 contextLevel 与 noteIds 到 turn 和 stream', async () => {
+    const h = harness()
+    await h.controller.send(
+      sendInput({
+        contextLevel: 'document',
+        scope: FROZEN_SCOPE,
+        noteIds: ['note_1'],
+      }),
+    )
+    expect(h.streams).toHaveLength(1)
+    expect(h.streams[0].contextLevel).toBe('document')
+    expect(h.streams[0].noteIds).toEqual(['note_1'])
+    expect(h.streams[0].scope).toEqual(FROZEN_SCOPE)
+    const turn = h.controller.getSnapshot().turn
+    expect(turn?.contextLevel).toBe('document')
+    expect(turn?.scopeSnapshot).toEqual(FROZEN_SCOPE)
+  })
+
+  it('retryTerminal 沿用 turn 冻结档位/范围（input 未给 contextLevel/scope/noteIds）', async () => {
+    const h = harness()
+    await h.controller.send(
+      sendInput({ contextLevel: 'document', scope: FROZEN_SCOPE, noteIds: ['note_1'] }),
+    )
+    h.streams[0].onEvent(sse(1, 'error', { code: 'gateway_unavailable', message: 'boom' }))
+    await flush()
+    expect(h.controller.getSnapshot().turn?.identity.terminal).toBe('error')
+
+    const retry = await h.controller.retryTerminal({
+      query: 'q2',
+      modelId: 'model-1',
+      editorRevision: 4,
+      draftToken: 'draft_2',
+      editorIntentHash: HASH,
+      idempotencyKey: `s1_${'c'.repeat(64)}`,
+      operationId: 'op-2',
+    })
+    expect(retry.status).toBe('ok')
+    expect(h.streams).toHaveLength(2)
+    expect(h.streams[1].contextLevel).toBe('document')
+    expect(h.streams[1].noteIds).toEqual(['note_1'])
+    expect(h.streams[1].scope?.mode).toBe('selected')
+    expect(h.controller.getSnapshot().turn?.contextLevel).toBe('document')
+  })
+
+  it('normalizeContextLevel：越界 workspace 归一为 focused（LOW-1）', async () => {
+    const h = harness()
+    await h.controller.send(sendInput({ contextLevel: 'workspace' as never }))
+    expect(h.streams[0].contextLevel).toBe('focused')
+    expect(h.controller.getSnapshot().turn?.contextLevel).toBe('focused')
+  })
+
+  it('send 的 scope 缺 noteIds 时回填 input.noteIds（不丢显式 Note 上下文）', async () => {
+    const h = harness()
+    await h.controller.send(
+      sendInput({
+        scope: { mode: 'selected', sourceIds: ['src_1'], singleSourceId: null },
+        noteIds: ['note_1'],
+      }),
+    )
+    expect(h.controller.getSnapshot().turn?.scopeSnapshot?.noteIds).toEqual(['note_1'])
+    expect(h.streams[0].scope?.noteIds).toEqual(['note_1'])
+  })
+})

@@ -116,6 +116,8 @@ const liveTurn = (
   external: false,
   noteContext,
   contextExecution: null,
+  contextLevel: 'focused',
+  scopeSnapshot: null,
 })
 
 const chatTurn = (noteContext: ConversationTurn['noteContext']): ResearchChatTurn => ({

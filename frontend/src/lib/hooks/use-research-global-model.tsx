@@ -31,6 +31,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -65,7 +66,7 @@ import {
 import { readMindMapCapabilities } from '@/lib/research/mind-map'
 import { allWithNoteAllowed, modelProviderIsExternal } from '@/lib/research/context-capabilities'
 import {
-  resetResearchScopeCapabilities,
+  acquireResearchScopeCapabilities,
   setResearchScopeCapabilities,
 } from '@/lib/research/scope-capabilities'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
@@ -133,7 +134,11 @@ export interface UseResearchGlobalModelResult {
   mindMapNodeChat: boolean
   /** confirmed 模型条目；unavailable（目录中消失）时为 null */
   confirmedModel: ResearchModelOption | null
-  confirmedModelIsExternal: boolean
+  /**
+   * R17/HIGH-5：外部模型三态事实——true 外部 / false 本地 / null 未知
+   * （旧 payload 缺 `provider_is_external`）。未知不得误拦也不得标为 Local。
+   */
+  confirmedModelIsExternal: boolean | null
   confirmedModelAvailability: ResearchModelAvailability
   /** 所有新生成入口的统一闸门：有可用模型、非保存中、非 Admin 只读 */
   canExecute: boolean
@@ -303,10 +308,15 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
     () => allWithNoteAllowed(modelsQuery.data?.capabilities),
     [modelsQuery.data],
   )
+  // HIGH-2：多实例安全——任一 model hook 卸载不得清空其它实例提供的能力；
+  // 只有最后一个发布者释放才回到未知态。能力未成功返回前保持未知（不归一
+  // 已持久化的 all+Note）。
+  const capabilityOwnerId = useId()
+  useEffect(() => acquireResearchScopeCapabilities(capabilityOwnerId), [capabilityOwnerId])
   useEffect(() => {
-    setResearchScopeCapabilities({ allWithNote: scopeAllWithNote })
-    return () => resetResearchScopeCapabilities()
-  }, [scopeAllWithNote])
+    if (!modelsQuery.isSuccess) return
+    setResearchScopeCapabilities({ allWithNote: scopeAllWithNote, known: true })
+  }, [modelsQuery.isSuccess, scopeAllWithNote])
 
   const confirmedModelId = preferencesQuery.data?.preferred_model_id ?? null
   const searchContextDefault =
@@ -457,8 +467,9 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
           : confirmedModelAvailability === 'unavailable'
             ? 'unavailable'
             // #813：shared 下已确认本地模型 → 禁用且展示后端文案；外部模型
-            // 在 shared 下仍可用（产品目标），不得误拦。
-            : localModelUnavailable && !confirmedModelIsExternal
+            // 在 shared 下仍可用（产品目标），不得误拦。HIGH-5：身份未知
+            // （旧 payload 无 provider_is_external）不得据此误拦。
+            : localModelUnavailable && confirmedModelIsExternal === false
               ? 'local-unavailable-shared-gpu'
               : 'none'
   const canExecute = blockedReason === 'none'

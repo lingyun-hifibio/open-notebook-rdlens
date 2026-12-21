@@ -7,6 +7,10 @@ import {
   useResearchScope,
   validateResearchScope,
 } from './scope'
+import {
+  resetResearchScopeCapabilities,
+  setResearchScopeCapabilities,
+} from './scope-capabilities'
 
 const projectId = 'proj_1'
 const userId = 'user_1'
@@ -178,6 +182,47 @@ describe('ResearchScopeProvider', () => {
     )
     expect(screen.getByTestId('scope-probe')).toHaveTextContent('all:')
     expect(localStorage.getItem(scopeStorageKey('user_1', 'project_2'))).toBeNull()
+  })
+
+  it('#1731 HIGH-2：能力未知时保留持久化 all+Note，能力明确不支持后才归一并保留键', () => {
+    resetResearchScopeCapabilities()
+    const key = scopeStorageKey(userId, projectId)
+    localStorage.setItem(
+      key,
+      JSON.stringify({ version: 1, mode: 'all', sourceIds: [], noteIds: ['note_1'] }),
+    )
+    const { result } = renderHook(() => useResearchScope(), { wrapper })
+    // 能力未落地（known=false）→ 不得把 all+Note 当非法丢弃。
+    expect(result.current.mode).toBe('all')
+    expect(result.current.selectedNoteIds).toEqual(['note_1'])
+    expect(localStorage.getItem(key)).not.toBeNull()
+
+    act(() => {
+      setResearchScopeCapabilities({ allWithNote: false, known: true })
+    })
+    expect(result.current.mode).toBe('all')
+    expect(result.current.selectedNoteIds).toEqual([])
+    // 只写回归一结果，不删除 localStorage 键（不破坏其它实例的恢复）。
+    expect(localStorage.getItem(key)).not.toBeNull()
+    act(() => {
+      resetResearchScopeCapabilities()
+    })
+  })
+
+  it('#1731 HIGH-2：能力明确支持 all+Note 时保持恢复的 Note', () => {
+    resetResearchScopeCapabilities()
+    setResearchScopeCapabilities({ allWithNote: true, known: true })
+    const key = scopeStorageKey(userId, projectId)
+    localStorage.setItem(
+      key,
+      JSON.stringify({ version: 1, mode: 'all', sourceIds: [], noteIds: ['note_1'] }),
+    )
+    const { result } = renderHook(() => useResearchScope(), { wrapper })
+    expect(result.current.mode).toBe('all')
+    expect(result.current.selectedNoteIds).toEqual(['note_1'])
+    act(() => {
+      resetResearchScopeCapabilities()
+    })
   })
 })
 

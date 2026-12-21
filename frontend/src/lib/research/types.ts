@@ -446,6 +446,11 @@ export interface ResearchModelOption {
   display_name?: string | null
   provider_id?: string | null
   context_window?: number | null
+  /**
+   * #1731 MEDIUM-1：Direct 输入预算上限（0 = 未声明上限/自动；缺失/null =
+   * 未知）。提交前预算方式展示只读此事实，不自行猜测。
+   */
+  interactive_input_cap?: number | null
   /** Issue #202 Phase 3b：data_egress=true 表示外部模型（本地恒 false） */
   data_egress?: boolean | null
   /**
@@ -673,6 +678,11 @@ export interface ResearchChatRequest {
    * 成功后后续轮省略（服务端以会话绑定行判定首轮是否已受理）。
    */
   first_turn_idempotency_key?: string
+  /**
+   * #1731 HIGH-3：legacy 提交冻结的 Chat 上下文档位（focused/document）。
+   * 仅 headed 入口接受；缺省 focused（旧客户端兼容）。
+   */
+  context_level?: ResearchContextLevel
 }
 
 /** COV-08 §12.1：调用方显式选择相关证据回答或覆盖全部所选来源 */

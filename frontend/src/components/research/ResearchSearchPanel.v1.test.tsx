@@ -83,6 +83,8 @@ const MODELS: ResearchModelOption[] = [
     model_id: 'm-local',
     display_name: 'Local M',
     data_egress: false,
+    // #1731 HIGH-5：本地模型身份须显式声明（不再由 data_egress 推断）。
+    provider_is_external: false,
     interactive_context_levels: ['focused', 'document', 'workspace'],
   },
   {
@@ -90,6 +92,7 @@ const MODELS: ResearchModelOption[] = [
     display_name: 'Ext M',
     provider_id: 'ext-1',
     data_egress: true,
+    provider_is_external: true,
     // §5.2：外部模型只声明 focused
     interactive_context_levels: ['focused'],
   },

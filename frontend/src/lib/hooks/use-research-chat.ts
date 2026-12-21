@@ -81,6 +81,7 @@ import type {
 import { buildSourceScope } from '@/lib/research/c05-request'
 import type {
   ResearchChatRequest,
+  ResearchContextLevel,
   ResearchWorkPurpose,
   ResearchWorkPurposeSource,
 } from '@/lib/research/types'
@@ -493,6 +494,18 @@ export interface ResearchChatTurn {
    * 不伪造 sent/not_sent，也不清零 usage/model_calls。
    */
   contextExecution?: ContextExecution | null
+  /**
+   * #1731 HIGH-3：该轮实际执行的 Chat 上下文档位（focused/document）。
+   * live/controller 轮冻结自提交；durable 恢复行仅当行携带该字段时才有值
+   * （旧行缺字段 → null，历史如实显示未知，绝不按当前选择回填）。
+   */
+  contextLevel?: ResearchContextLevel | null
+}
+
+/** #1731 HIGH-3：读持久化行冻结的实际档位（缺失/畸形 → null=未知）。 */
+function readRowContextLevel(row: DurableMessageRow): ResearchContextLevel | null {
+  const raw = (row as { context_level?: unknown }).context_level
+  return raw === 'focused' || raw === 'document' ? raw : null
 }
 
 /** 持久化消息行 + PR-5a 扩展（服务端可选下发；缺失按 null 处理）。 */
@@ -570,6 +583,7 @@ export function messageRowToTurn(
     // RWV2-23：恢复行只有持久化 message_id；generation_id 由 id 形状解析
     serverMessageId: null,
     generationId: null,
+    contextLevel: readRowContextLevel(row),
   }
   const extensions: Pick<
     ResearchChatTurn,
@@ -704,6 +718,8 @@ export interface UseResearchChatResult {
     frozenContract?: 'v1' | 'c05-v1',
     /** PR5（D-22）：登记时冻结的完整 wire 请求（首次尝试原样发送） */
     frozenRequest?: ResearchChatRequest,
+    /** #1731 HIGH-3：本提交冻结的 Chat 上下文档位（缺省 focused） */
+    contextLevel?: ResearchContextLevel,
   ) => void
   /**
    * PR-5b（DESIGN §9.6）：all_selected 覆盖提交。Coverage 与 Chat 是两条
@@ -913,6 +929,8 @@ interface ActiveTurn {
   scopeSnapshot: ResearchScopeSnapshot
   /** PR5（C6）：本 turn 的契约分支（能力判定结果，重连不重判） */
   contract: 'v1' | 'c05-v1'
+  /** #1731 HIGH-3：本 turn 冻结的 Chat 上下文档位（重连沿用，不重读当前选择） */
+  contextLevel: ResearchContextLevel
   /** startTurn 已 fail-closed（空 modelId 直接 error 不建 turn），重连必非空 */
   modelId: string
   /** 每 turn 生成一次；断线重连必须复用同一键（后端同键同 hash 可重入，
@@ -1012,7 +1030,7 @@ function buildSubmissionBody(input: {
   editorRevision: number
   draftToken: string
   editorIntentHash: string
-  contextLevel?: 'focused' | 'document' | 'workspace'
+  contextLevel?: ResearchContextLevel
 }): Record<string, unknown> {
   return {
     ...input.request,
@@ -1031,7 +1049,7 @@ function buildSubmissionMarker(input: {
   request: ResearchChatRequest
   editorRevision: number
   editorIntentHash: string
-  contextLevel?: 'focused' | 'document' | 'workspace'
+  contextLevel?: ResearchContextLevel
   now: string
 }): SessionSubmissionMarker {
   const contract = input.ref.kind === 'global' ? 'c05-v1' : 'v1'
@@ -2249,6 +2267,7 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
             query: active.query,
             session_id: active.sessionId ?? undefined,
             model_id: active.modelId,
+            context_level: active.contextLevel,
             source_scope: buildSourceScope({
               mode: active.scopeSnapshot.mode,
               sourceIds: active.scopeSnapshot.sourceIds,
@@ -2266,6 +2285,7 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
             note_ids: active.noteIds,
             session_id: active.sessionId ?? undefined,
             model_id: active.modelId,
+            context_level: active.contextLevel,
           }
     active.abort = openResearchChatStream({
       projectId,
@@ -2484,6 +2504,8 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
     frozenContract?: 'v1' | 'c05-v1',
     /** PR5（D-22）：登记时冻结的完整 wire 请求（首次尝试原样发送） */
     frozenRequest?: ResearchChatRequest,
+    /** #1731 HIGH-3：本提交冻结的 Chat 上下文档位（缺省 focused） */
+    contextLevel?: ResearchContextLevel,
   ): void => {
     // #243 §6.4：modelId 由调用方传入（confirmed 全局模型快照），本 hook
     // 不再读取执行偏好——显示什么就执行什么，且快照不随后续切换漂移。
@@ -2508,6 +2530,7 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
       noteIds: selection?.noteIds ?? [],
       scopeSnapshot: deriveScopeSnapshot(selection),
       contract,
+      contextLevel: contextLevel === 'document' ? 'document' : 'focused',
       modelId,
       // PR5（D-22）：登记时冻结的键优先；缺省（旧接线）仍是每轮新键
       idempotencyKey: frozenIdempotencyKey ?? newIdempotencyKey(),
@@ -2553,6 +2576,8 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
     frozenContract?: 'v1' | 'c05-v1',
     /** PR5（D-22）：登记时冻结的完整 wire 请求（首次尝试原样发送） */
     frozenRequest?: ResearchChatRequest,
+    /** #1731 HIGH-3：本提交冻结的 Chat 上下文档位（缺省 focused） */
+    contextLevel?: ResearchContextLevel,
   ): void => {
     const trimmed = query.trim()
     if (!trimmed) return
@@ -2588,6 +2613,7 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
       scopeSnapshot,
       serverMessageId: null,
       generationId: null,
+      contextLevel: contextLevel === 'document' ? 'document' : 'focused',
     }
     const assistantTurn: ResearchChatTurn = {
       id: turnId,
@@ -2605,9 +2631,10 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
       scopeSnapshot,
       serverMessageId: null,
       generationId: null,
+      contextLevel: contextLevel === 'document' ? 'document' : 'focused',
     }
     setTurns((prev) => [...prev, userTurn, assistantTurn])
-    startTurn(trimmed, turnId, selection, modelId, frozenIdempotencyKey, frozenContract, frozenRequest)
+    startTurn(trimmed, turnId, selection, modelId, frozenIdempotencyKey, frozenContract, frozenRequest, contextLevel)
   }
 
   /**

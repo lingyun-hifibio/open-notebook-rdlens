@@ -290,4 +290,21 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
     expect(screen.queryByTestId('global-model-consent')).toBeNull()
     expect(screen.queryByTestId('global-model-status')).toBeNull()
   })
+
+  it('#1731 HIGH-5：缺 provider_is_external 的模型不标 Local/External（未知态不误标）', () => {
+    const unknown: ResearchModelOption[] = [
+      { model_id: 'm-unknown', display_name: 'Unknown M', data_egress: false },
+    ]
+    setGlobalModelStub({
+      models: unknown,
+      confirmedModelId: 'm-unknown',
+      draftModelId: 'm-unknown',
+    })
+    render(<ResearchGlobalModelBar />)
+    const trigger = screen.getByTestId('global-model-summary-trigger')
+    expect(trigger.textContent).toContain('Unknown M')
+    expect(trigger.textContent).not.toContain('research.globalModel.local')
+    expect(trigger.textContent).not.toContain('research.globalModel.external')
+    expect(screen.queryByTestId('global-model-summary-visibility')).toBeNull()
+  })
 })

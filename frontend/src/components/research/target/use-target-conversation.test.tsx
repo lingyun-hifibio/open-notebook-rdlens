@@ -59,7 +59,7 @@ const runtimeFixture = vi.hoisted(() => {
     cacheScope: vi.fn(() => 'viewer:7'),
     cacheAuthority: vi.fn(() => 'gen:1'),
   }
-  return { snapshot, runtime }
+  return { snapshot, runtime, available: true }
 })
 
 const displayFixture = vi.hoisted(() => ({
@@ -162,6 +162,10 @@ const controllerFixture = vi.hoisted(() => ({
     void input
     return { status: 'ok' as const, value: { turnId: 'turn_1' } }
   }),
+  retryTerminal: vi.fn(async (input: Record<string, unknown>) => {
+    void input
+    return { status: 'ok' as const, value: { turnId: 'turn_2' } }
+  }),
   notifyClearSettled: vi.fn(),
   getSnapshot: vi.fn(() => ({ turn: null, history: [], detailCursor: null })),
   subscribe: vi.fn(() => () => {}),
@@ -175,6 +179,13 @@ const globalModelFixture = vi.hoisted(() => ({
   canExecute: true,
   confirmedModelId: 'model_1' as string | null,
   blockedReason: null as string | null,
+  // #1731 HIGH-3：确认模型（能力协商来源）。
+  confirmedModel: {
+    model_id: 'model_1',
+    display_name: 'Model One',
+    entry_context_levels: { chat: ['focused'] },
+    supports_document_context: false,
+  } as Record<string, unknown> | null,
   // #1106：purpose 推断能力位（默认 false=fail-closed；用例可覆盖）
   purposeInferenceAvailable: false,
 }))
@@ -206,6 +217,7 @@ const sessionsFixture = vi.hoisted(() => {
 
 const chatFixture = vi.hoisted(() => ({
   lastOptions: null as Record<string, unknown> | null,
+  send: vi.fn(),
 }))
 
 vi.mock('@/lib/hooks/use-toast', () => ({
@@ -213,7 +225,7 @@ vi.mock('@/lib/hooks/use-toast', () => ({
 }))
 
 vi.mock('@/lib/hooks/research-session-runtime', () => ({
-  useResearchSessionRuntimeOptional: () => runtimeFixture.runtime,
+  useResearchSessionRuntimeOptional: () => (runtimeFixture.available ? runtimeFixture.runtime : null),
   useSessionSnapshot: () => runtimeFixture.snapshot,
 }))
 
@@ -255,7 +267,7 @@ vi.mock('@/lib/hooks/use-research-chat', async (importOriginal) => {
         turns: [],
         isStreaming: false,
         backgroundNotice: null,
-        send: vi.fn(),
+        send: chatFixture.send,
         sendCoverage: vi.fn(),
         resolveChatOrigin: vi.fn(async () => null),
         getCurrentSessionId: vi.fn(() => null),
@@ -288,6 +300,7 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
       canExecute: globalModelFixture.canExecute,
       blockedReason: globalModelFixture.blockedReason,
       confirmedModelId: globalModelFixture.confirmedModelId,
+      confirmedModel: globalModelFixture.confirmedModel,
       localModelUnavailableMessage: null,
       models: [
         { model_id: 'model_1', display_name: 'Model One' },
@@ -418,6 +431,8 @@ beforeEach(() => {
   window.localStorage.clear()
   displayFixture.display = null
   displayFixture.globalPointer = null
+  runtimeFixture.available = true
+  chatFixture.send.mockClear()
   runtimeFixture.snapshot.phase = 'ready'
   runtimeFixture.snapshot.capabilities = {
     contract: 'research-session-v1',
@@ -437,11 +452,19 @@ beforeEach(() => {
   editorFixture.clearAfterSubmission.mockClear()
   controllerFixture.send.mockClear()
   controllerFixture.send.mockResolvedValue({ status: 'ok', value: { turnId: 'turn_1' } })
+  controllerFixture.retryTerminal.mockClear()
+  controllerFixture.retryTerminal.mockResolvedValue({ status: 'ok', value: { turnId: 'turn_2' } })
   controllerFixture.notifyClearSettled.mockClear()
   sessionsFixture.result.create.mockClear()
   globalModelFixture.canExecute = true
   globalModelFixture.confirmedModelId = 'model_1'
   globalModelFixture.blockedReason = null
+  globalModelFixture.confirmedModel = {
+    model_id: 'model_1',
+    display_name: 'Model One',
+    entry_context_levels: { chat: ['focused'] },
+    supports_document_context: false,
+  }
   globalModelFixture.purposeInferenceAvailable = false
   chatFixture.lastOptions = null
 })
@@ -1262,5 +1285,137 @@ describe('useTargetConversation · #1718 R21/R22 视图代际/位置 flush/跟�
     })
     expect(sentA).toBe(true)
     expect(result.current.conversation.followTailNotice).toBeNull()
+  })
+})
+
+describe('useTargetConversation · #1731 HIGH-3 档位冻结/会话恢复', () => {
+  function enableDocumentModel(): void {
+    globalModelFixture.confirmedModel = {
+      model_id: 'model_1',
+      display_name: 'Model One',
+      entry_context_levels: { chat: ['focused', 'document'] },
+      supports_document_context: true,
+    }
+  }
+
+  it('sendSession 把所选 document 档位随冻结请求一起发出（不回退 focused）', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    act(() => result.current.scope.toggleSource('src_1'))
+    await waitFor(() => expect(editorFixture.snapshot.baseScope.sourceIds).toEqual(['src_1']))
+    act(() => result.current.conversation.setContextLevel('document'))
+    expect(result.current.conversation.contextLevel).toBe('document')
+
+    let sent = false
+    await act(async () => {
+      sent = await result.current.conversation.send('Question')
+    })
+    expect(sent).toBe(true)
+    const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.contextLevel).toBe('document')
+    expect((payload.scope as Record<string, unknown>).mode).toBe('selected')
+  })
+
+  it('切换会话恢复各自档位：sess_1=document，sess_2=focused，返回 sess_1=document', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    act(() => result.current.conversation.setContextLevel('document'))
+    expect(result.current.conversation.contextLevel).toBe('document')
+
+    act(() => {
+      expect(result.current.conversation.openSession(SESSION_REF_2)).toBe(true)
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.activeRef?.sessionId).toBe('sess_2'),
+    )
+    expect(result.current.conversation.contextLevel).toBe('focused')
+
+    act(() => {
+      expect(result.current.conversation.openSession(SESSION_REF)).toBe(true)
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.activeRef?.sessionId).toBe('sess_1'),
+    )
+    expect(result.current.conversation.contextLevel).toBe('document')
+  })
+
+  it('sendWithContextLevel 使用显式冻结档位，不读当前选择（Note 交接重提）', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    act(() => result.current.scope.toggleSource('src_1'))
+    await waitFor(() => expect(editorFixture.snapshot.baseScope.sourceIds).toEqual(['src_1']))
+    expect(result.current.conversation.contextLevel).toBe('focused')
+
+    let sent = false
+    await act(async () => {
+      sent = await result.current.conversation.sendWithContextLevel('Question', 'document')
+    })
+    expect(sent).toBe(true)
+    const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.contextLevel).toBe('document')
+  })
+
+  it('sendWithContextLevel 冻结 document 但范围为 all 时仍阻断（不绕过闸门）', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    let sent = true
+    await act(async () => {
+      sent = await result.current.conversation.sendWithContextLevel('Question', 'document')
+    })
+    expect(sent).toBe(false)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(result.current.conversation.sendError).toBe(
+      'research.target.composer.contextLevel.allBlocked',
+    )
+  })
+
+  it('retryTurn 走 controller.retryTerminal（不调用 send、不重读 composer 当前档位）', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    let sent = false
+    await act(async () => {
+      sent = await result.current.conversation.retryTurn('Question')
+    })
+    expect(sent).toBe(true)
+    expect(controllerFixture.retryTerminal).toHaveBeenCalledTimes(1)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    const payload = controllerFixture.retryTerminal.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.query).toBe('Question')
+  })
+
+  it('legacy 发送（无 session runtime）同样携带冻结档位', async () => {
+    enableDocumentModel()
+    runtimeFixture.available = false
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    expect(result.current.conversation.sessionWired).toBe(false)
+
+    act(() => result.current.scope.toggleSource('src_1'))
+    await waitFor(() => expect(result.current.scope.mode).toBe('selected'))
+    act(() => result.current.conversation.setContextLevel('document'))
+    expect(result.current.conversation.contextLevel).toBe('document')
+
+    let sent = false
+    await act(async () => {
+      sent = await result.current.conversation.send('Question')
+    })
+    expect(sent).toBe(true)
+    expect(chatFixture.send).toHaveBeenCalledTimes(1)
+    const args = chatFixture.send.mock.calls[0] as unknown[]
+    expect(args[6]).toBe('document')
   })
 })
