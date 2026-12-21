@@ -493,10 +493,9 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
               : 'none'
   const canExecute = blockedReason === 'none'
 
-  // consent 是否需要：以服务端 valid 为准（§6.8 第 7 步：后端 dispatch gate
-  // 仍是最终权威；前端判断只决定是否先展示确认）
-  const needsConsent =
-    confirmedModelIsExternal && consentQuery.data?.consent?.valid !== true
+  // Research workspace 不限制数据外发范围，也不再要求外发确认。
+  // 后端只保留外部调用能力与模型/Provider 可用性检查。
+  const needsConsent = false
 
   const cancelConsent = useCallback(() => {
     // 已在途的确认不可取消（避免半执行），只丢弃尚未开始的登记

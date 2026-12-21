@@ -341,6 +341,24 @@ describe('session-contract: submission_response 状态矩阵', () => {
     expect(parseSubmissionResponse({ ...base, context_execution: 'bogus' }).ok).toBe(false)
   })
 
+  it('接受 context-execution 加性披露键 context_assembly / chunk_assembly', () => {
+    // 回归（2026-12-21 线上发送后卡 outcome unknown）：后端在协商
+    // context-execution-v1 时随查回追加装配披露键；parser 的严格键集曾
+    // 漏掉它们，导致已完成 generation 的查回被判协议失败。
+    const parsed = parseSubmissionResponse({
+      ...base,
+      context_execution: {
+        contract: 'context-execution-v1',
+        current: { send: 'sent', reason: 'completed', model_calls: 1, usage: null, stage_key: null },
+        task: { send: 'sent', reason: 'completed', model_calls: 1, usage: null },
+      },
+      context_assembly: { contract: 'context-assembly-v1', observed: false, observation: 'not_observed' },
+      chunk_assembly: { contract: 'chunk-assembly-v1', observed: false },
+    })
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) expect(parsed.value.acceptanceState).toBe('not_observed')
+  })
+
   it.each([
     ['accepted', { acceptance_state: 'accepted', generation_id: 'gen_1', generation_state: 'running' }],
     ['terminal', { acceptance_state: 'terminal', generation_id: 'gen_1', generation_state: 'completed' }],

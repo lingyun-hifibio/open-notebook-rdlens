@@ -1054,7 +1054,7 @@ export const enUS = {
         modelUnavailable: "Select an available research model before sending.",
         scopeChanged: "The research scope changed while sending — review the scope and send again.",
         draftNotSaved: "The draft could not be saved, so the message was not sent. Retry saving first.",
-        sendFailed: "The message was not sent. Check the model and scope, then try again.",
+        sendFailed: "The message was not sent. Please try again.",
         singleChip: "This source only: {{name}}",
         emptyDisabled: "Type a question to send.",
         purpose: {
@@ -1630,7 +1630,7 @@ export const enUS = {
       warningsExcluded: '{{n}} documents were excluded (no readable version)',
       warningsTruncated: 'Only the first {{n}} details are shown.',
       warningsUndetailed: '{{n}} scope notices have no document detail',
-      turnScopeUnavailable: 'Scope unavailable (restored from history)',
+      turnScopeUnavailable: 'Restored from history',
     },
     scopeSummary: {
       entireProject: "Entire project",
