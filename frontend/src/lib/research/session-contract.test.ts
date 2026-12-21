@@ -1642,3 +1642,195 @@ describe('#1500 P10 C4：exchange 响应严格解析', () => {
     })
   })
 })
+
+describe('session-contract: context_report v2（#1731 R14 / U2）', () => {
+  const base = {
+    session_ref: globalRef,
+    draft_token: 'draft_initial',
+    idempotency_key: `s1_${'b'.repeat(64)}`,
+    acceptance_state: 'accepted',
+    generation_id: 'gen_v2',
+    generation_state: 'running',
+    accepted_editor_revision: 9,
+    editor_intent_hash: HASH,
+    submitted_draft_text: '带 v2 上下文报告',
+  }
+  const budget = {
+    budget_version: 'budget-v2',
+    effective_window_tokens: 131072,
+    declared_max_completion_tokens: 8192,
+    interactive_input_cap: 120000,
+    output_target_tokens: 4096,
+    effective_output_tokens: 4096,
+    required_input_estimate: 30000,
+    frozen_history_tokens: 12000,
+    evidence_budget: 18000,
+    effective_input_cap_static_reference: 120000,
+  }
+  const usage = {
+    observed_model_calls: 1,
+    measured_input_tokens: 29000,
+    measured_output_tokens: 800,
+    estimated: false,
+  }
+  const verifiedRoute = {
+    route_id: 'route-1',
+    config_revision: 'cfg-rev-1',
+    config_fingerprint: 'a'.repeat(64),
+    verified_window_tokens: 128000,
+    bound_model_revision: 'model-rev-1',
+    bound_provider_revision: 'provider-rev-1',
+    tokenizer_profile: 'qwen',
+    estimate_rule: 'qwen_estimator',
+    verified_at: '2026-12-20T00:00:00Z',
+    evidence_ref: 'ev-1',
+  }
+  const reportV2 = {
+    version: 2,
+    status: 'trimmed',
+    measurement_scope: 'final_reasoning_call',
+    history: { available_turns: 8, included_turns: 5, omitted_turns: 3 },
+    evidence: { included_chunks: 4, omitted_chunks: 2 },
+    input_budget: 120000,
+    serialized_input_tokens: 29000,
+    estimator_version: 'est-v1',
+    reason_codes: ['history_trimmed'],
+    required_context_missing: false,
+    budget,
+    usage,
+    verified_route: verifiedRoute,
+  }
+
+  it('v2 13 键报告：逐字段投影（含 budget/usage/verifiedRoute）', () => {
+    const parsed = parseSubmissionResponse({ ...base, context_report: reportV2 })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value.contextReport).toEqual({
+      version: 2,
+      status: 'trimmed',
+      measurementScope: 'final_reasoning_call',
+      history: { availableTurns: 8, includedTurns: 5, omittedTurns: 3 },
+      evidence: { includedChunks: 4, omittedChunks: 2 },
+      inputBudget: 120000,
+      serializedInputTokens: 29000,
+      estimatorVersion: 'est-v1',
+      reasonCodes: ['history_trimmed'],
+      requiredContextMissing: false,
+      budget: {
+        budgetVersion: 'budget-v2',
+        effectiveWindowTokens: 131072,
+        declaredMaxCompletionTokens: 8192,
+        interactiveInputCap: 120000,
+        outputTargetTokens: 4096,
+        effectiveOutputTokens: 4096,
+        requiredInputEstimate: 30000,
+        frozenHistoryTokens: 12000,
+        evidenceBudget: 18000,
+        effectiveInputCapStaticReference: 120000,
+      },
+      usage: {
+        observedModelCalls: 1,
+        measuredInputTokens: 29000,
+        measuredOutputTokens: 800,
+        estimated: false,
+      },
+      verifiedRoute: {
+        routeId: 'route-1',
+        configRevision: 'cfg-rev-1',
+        configFingerprint: 'a'.repeat(64),
+        verifiedWindowTokens: 128000,
+        boundModelRevision: 'model-rev-1',
+        boundProviderRevision: 'provider-rev-1',
+        tokenizerProfile: 'qwen',
+        estimateRule: 'qwen_estimator',
+        verifiedAt: '2026-12-20T00:00:00Z',
+        evidenceRef: 'ev-1',
+      },
+    })
+  })
+
+  it('v1 报告保持既有投影且 budget/usage/verifiedRoute 为 null', () => {
+    const reportV1 = {
+      version: 1,
+      status: 'complete',
+      history: { available_turns: 1, included_turns: 1, omitted_turns: 0 },
+      evidence: { included_chunks: 2, omitted_chunks: 0 },
+      input_budget: 32000,
+      serialized_input_tokens: 1000,
+      estimator_version: 'est-v1',
+      reason_codes: [],
+      required_context_missing: false,
+      measurement_scope: 'final_reasoning_call',
+    }
+    const parsed = parseSubmissionResponse({ ...base, context_report: reportV1 })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value.contextReport).toMatchObject({
+      version: 1,
+      budget: null,
+      usage: null,
+      verifiedRoute: null,
+    })
+  })
+
+  it('v2 verified_route=null 合法；usage 估算时 measured 字段为 null', () => {
+    const parsed = parseSubmissionResponse({
+      ...base,
+      context_report: {
+        ...reportV2,
+        verified_route: null,
+        usage: {
+          observed_model_calls: 0,
+          measured_input_tokens: null,
+          measured_output_tokens: null,
+          estimated: true,
+        },
+      },
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value.contextReport?.verifiedRoute).toBeNull()
+    expect(parsed.value.contextReport?.usage).toEqual({
+      observedModelCalls: 0,
+      measuredInputTokens: null,
+      measuredOutputTokens: null,
+      estimated: true,
+    })
+  })
+
+  it('v2 畸形（缺键/多键/类型非法/version 未知）整份拒绝，不伪造 v1', () => {
+    const withoutBudget = { ...reportV2 } as Record<string, unknown>
+    delete withoutBudget.budget
+    expect(parseSubmissionResponse({ ...base, context_report: withoutBudget }).ok).toBe(false)
+    expect(
+      parseSubmissionResponse({
+        ...base,
+        context_report: { ...reportV2, extra: 1 },
+      }).ok,
+    ).toBe(false)
+    expect(
+      parseSubmissionResponse({
+        ...base,
+        context_report: { ...reportV2, usage: { ...usage, estimated: 'false' } },
+      }).ok,
+    ).toBe(false)
+    expect(
+      parseSubmissionResponse({
+        ...base,
+        context_report: { ...reportV2, budget: { ...budget, effective_window_tokens: -1 } },
+      }).ok,
+    ).toBe(false)
+    expect(
+      parseSubmissionResponse({
+        ...base,
+        context_report: { ...reportV2, verified_route: { ...verifiedRoute, route_id: '' } },
+      }).ok,
+    ).toBe(false)
+    expect(
+      parseSubmissionResponse({
+        ...base,
+        context_report: { ...reportV2, version: 3 },
+      }).ok,
+    ).toBe(false)
+  })
+})

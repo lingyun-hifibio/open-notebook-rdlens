@@ -697,6 +697,27 @@ describe('conversation-controller：副作用与迟到隔离', () => {
     expect(auto.calls[0].input.workPurpose).toBeNull()
   })
 
+  it('#1731 R12：contextLevel 随 send 透传、缺省归一 focused、重试沿用已冻结档位', async () => {
+    const { controller, calls } = setup()
+    await controller.send(sendInput({ contextLevel: 'document' }))
+    expect(calls[0].input.contextLevel).toBe('document')
+    calls[0].input.onEvent(sse(1, 'error', { code: 'gateway_unavailable', message: 'boom' }))
+    const retry = await controller.retryTerminal({
+      ...sendInput(),
+      draftToken: 'draft_2',
+      idempotencyKey: `s1_${'c'.repeat(64)}`,
+      operationId: 'op-2',
+    })
+    expect(retry.status).toBe('ok')
+    expect(calls).toHaveLength(2)
+    // 重试未显式给档位 → 沿用冻结 meta 的 document（不得悄悄回退 focused）。
+    expect(calls[1].input.contextLevel).toBe('document')
+
+    const auto = setup()
+    await auto.controller.send(sendInput())
+    expect(auto.calls[0].input.contextLevel).toBe('focused')
+  })
+
   it('快照按版本缓存：同版本返回同一对象', () => {
     const { controller } = setup()
     const first = controller.getSnapshot()
