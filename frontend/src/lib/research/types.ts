@@ -457,7 +457,7 @@ export interface ResearchModelOption {
    * #243 GMOD §5.2：Search 交互式上下文档位（服务端真实能力，前端不得
    * 按 provider/data_egress 自行猜测）。外部模型恒 ['focused']。
    */
-  interactive_context_levels?: ResearchContextLevel[]
+  interactive_context_levels?: ResearchPreviewContextLevel[]
   /**
    * #1731 R17（加性）：外部 provider 事实（唯一依据；禁止用 data_egress 推断）。
    * 缺失/畸形按 false（fail-closed）。
@@ -593,8 +593,14 @@ export function localModelCapabilityFrom(
   }
 }
 
-/** Search 交互式上下文档位（服务端能力声明子集） */
-export type ResearchContextLevel = 'focused' | 'document' | 'workspace'
+/**
+ * #1731 LOW-3：headed Chat 入口契约只承认 focused/document（workspace 越界）。
+ * 预览/偏好等旧服务端字段仍可能下发 workspace，见 `ResearchPreviewContextLevel`。
+ */
+export type ResearchContextLevel = 'focused' | 'document'
+
+/** 旧服务端能力/偏好枚举（含 workspace）；不得用于 Chat 提交/冻结。 */
+export type ResearchPreviewContextLevel = ResearchContextLevel | 'workspace'
 
 /** Issue #202 Phase 3b：Workspace 外发确认（§6.3 GET 契约形状） */
 export interface ResearchEgressConsent {
@@ -627,7 +633,7 @@ export interface ResearchEgressConsentResponse {
 /** Workspace 执行偏好（§6.2 GET/PUT execution-preferences 契约形状） */
 export interface ResearchExecutionPreferences {
   project_id: string
-  default_context_level: 'focused' | 'document' | 'workspace'
+  default_context_level: ResearchPreviewContextLevel
   preferred_model_id: string | null
   updated_by: number | null
   updated_at: string | null

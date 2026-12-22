@@ -1063,6 +1063,9 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
       'contextReport',
       // #1502 P6：submission_response 投影追加执行事实槽位（旧响应为 null）。
       'contextExecution',
+      // #1731 HIGH-1：submission_response 追加冻结档位/范围（旧响应为 null）。
+      'contextLevel',
+      'scopeSnapshot',
     ])
     expect(JSON.stringify(parsed.value)).toBe(
       JSON.stringify({
@@ -1083,6 +1086,8 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
         submittedDraftText: 'hello',
         contextReport: null,
         contextExecution: null,
+        contextLevel: null,
+        scopeSnapshot: null,
       }),
     )
     expect(parsed.value).not.toHaveProperty('noteContext')
@@ -1133,8 +1138,9 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
       estimatedCallsWindow: null,
       requiresConfirmation: false,
     })
-    // #1500 P10：11 键；#1502 P6：追加 contextExecution → 12 键。
-    expect(Object.keys(parsed.value)).toHaveLength(12)
+    // #1500 P10：11 键；#1502 P6：追加 contextExecution → 12 键；
+    // #1731 HIGH-1：追加 contextLevel/scopeSnapshot → 14 键。
+    expect(Object.keys(parsed.value)).toHaveLength(14)
     expect(parsed.value.generationId).toBe('gen_1')
     expect(parsed.value.draftToken).toBe('draft_initial')
   })
@@ -1146,8 +1152,8 @@ describe('#1500 P10 C3：submission_response 第 11 键 note_context_ref', () =>
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.value).not.toHaveProperty('noteContext')
-    // 10 个既有键 + P6 的 contextExecution = 11。
-    expect(Object.keys(parsed.value)).toHaveLength(11)
+    // 10 个既有键 + P6 的 contextExecution + #1731 的 contextLevel/scopeSnapshot = 13。
+    expect(Object.keys(parsed.value)).toHaveLength(13)
     expect(parsed.value.acceptanceState).toBe('accepted')
   })
 

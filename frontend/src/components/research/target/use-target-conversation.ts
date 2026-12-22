@@ -14,6 +14,7 @@ import {
   useResearchChat,
   deriveScopeSnapshot,
   type ResearchChatSelection,
+  type ResearchChatTurn,
 } from '@/lib/hooks/use-research-chat'
 import { newIdempotencyKey } from '@/lib/research/api'
 import { useResearchC05 } from '@/lib/hooks/use-research-c05'
@@ -289,10 +290,14 @@ export interface TargetConversationState {
     level: ResearchContextLevel | null,
   ) => Promise<boolean>
   /**
-   * #1731 HIGH-3：错误卡重试（走 controller.retryTerminal，沿用该 turn 冻结
-   * 的档位/范围/用途，不读当前选择）。
+   * #1731 HIGH-2/HIGH-3：错误卡重试——控制器内 turn 走 controller.retryTerminal；
+   * 历史/恢复轮按行冻结的 contextLevel/scopeSnapshot 显式重发（不读当前选择）。
    */
-  retryTurn: (retryText: string) => Promise<boolean>
+  retryTurn: (retryText: string, turn?: ResearchChatTurn | null) => Promise<boolean>
+  /** #1731 HIGH-2：该错误轮是否可真正重试（面板据此隐藏不可处理的 Retry）。 */
+  canRetryTurn: (turn: ResearchChatTurn) => boolean
+  /** #1731 HIGH-1：提交状态卡人工重试（outcome_unknown / terminal failed）。 */
+  retrySubmission: () => Promise<boolean>
   clearSendError: () => void
   /** 激活会话（不发送）；返回 false = 导航被拒绝（无 runtime/身份失效）。 */
   openSession: (ref: ResearchSessionRef) => boolean
@@ -1114,12 +1119,16 @@ export function useTargetConversation(options: {
   )
 
   /**
-   * #1731 HIGH-3：错误卡 Retry 走 controller.retryTerminal——沿用该 turn 已
-   * 冻结的档位/范围/用途（不读 composer 当前选择）；editor 侧仅取新的
-   * 身份（新 draft token / 新幂等键 / 新 operationId），与显式重发语义一致。
+   * #1731 HIGH-2：错误卡 Retry——优先按 turnId 走 controller.retryTerminal
+   * （沿用控制器内冻结档位/范围/用途）；历史/恢复轮（不在控制器）用行携带的
+   * 冻结 contextLevel/scopeSnapshot 显式重发（同一档位/范围，不读 composer
+   * 当前选择、不落 onSend stub）；两者都不可用时明确失败（面板不渲染按钮）。
    */
   const retryTurn = useCallback(
-    async (retryText: string): Promise<boolean> => {
+    async (
+      retryText: string,
+      turn?: ResearchChatTurn | null,
+    ): Promise<boolean> => {
       if (chatConversation === null || chatConversation === undefined) {
         setSendError(t('research.target.composer.noActiveSession'))
         return false
@@ -1144,7 +1153,38 @@ export function useTargetConversation(options: {
         setSendError(t('research.target.composer.modelUnavailable'))
         return false
       }
-      const scopeLabel = formatScopeLabel(scopeApi.getSnapshot(), t)
+      const targetTurn = turn ?? null
+      const targetScope: ResearchScopeSnapshot | null =
+        targetTurn?.scopeSnapshot === null || targetTurn?.scopeSnapshot === undefined
+          ? null
+          : {
+              mode: targetTurn.scopeSnapshot.mode,
+              sourceIds: [...targetTurn.scopeSnapshot.sourceIds],
+              noteIds: [...targetTurn.scopeSnapshot.noteIds],
+              singleSourceId: targetTurn.scopeSnapshot.singleSourceId,
+            }
+      const targetLevel: ResearchContextLevel =
+        targetTurn?.contextLevel === 'document' ? 'document' : 'focused'
+      const controllerSnapshot = chatConversation.getSnapshot()
+      const inController =
+        targetTurn !== null &&
+        (controllerSnapshot.turn?.identity.turnId === targetTurn.id ||
+          controllerSnapshot.history.some(
+            (candidate) => candidate.identity.turnId === targetTurn.id,
+          ))
+      const targetTurnId = inController ? targetTurn.id : undefined
+      const explicitFrozenResend = targetTurnId === undefined && targetScope !== null
+      if (targetTurn !== null && targetTurnId === undefined && !explicitFrozenResend) {
+        // 无法定位控制器 turn 且无冻结范围：不静默用当前选择兜底。
+        setSendError(t('research.target.composer.sendFailed'))
+        return false
+      }
+      const scopeLabel = formatScopeLabel(
+        explicitFrozenResend && targetScope !== null
+          ? targetScope
+          : scopeApi.getSnapshot(),
+        t,
+      )
       const sent = await runGuarded(
         async (modelId) => {
           const operationId =
@@ -1183,6 +1223,58 @@ export function useTargetConversation(options: {
           // query 时才可能成立（用户已输入新内容时不误清）。
           pendingSubmitTextRef.current = fresh.draftText === query ? query : null
           pendingClearControllersRef.current.set(operationId, chatConversation)
+          if (explicitFrozenResend && targetScope !== null) {
+            // #1731 HIGH-2：历史/恢复轮不在控制器——以行冻结的档位/范围
+            // 显式重发（与提交时 wire 同形；不改用当前 composer 选择）。
+            if (targetLevel === 'document' && targetScope.mode === 'all') {
+              editor.release(operationId)
+              setSendError(t('research.target.composer.contextLevel.allBlocked'))
+              return false
+            }
+            const wireSelection = normalizeSelectionForWire(
+              selectionFromSnapshot(targetScope),
+            )
+            const result = await chatConversation.send({
+              query,
+              modelId,
+              contextLevel: targetLevel,
+              sourceIds: [...wireSelection.sourceIds],
+              noteIds: [...wireSelection.noteIds],
+              scope: {
+                mode: wireSelection.mode,
+                sourceIds: [...wireSelection.sourceIds],
+                singleSourceId: wireSelection.singleSourceId,
+              },
+              editorRevision: fresh.revision,
+              draftToken: fresh.draftToken,
+              editorIntentHash: fresh.intentHash ?? '',
+              idempotencyKey,
+              operationId,
+              workPurpose:
+                purposeInferenceAvailable === true
+                  ? (targetTurn?.workPurpose ?? null)
+                  : null,
+            })
+            if (result.status !== 'ok') {
+              pendingSubmitTextRef.current = null
+              pendingClearControllersRef.current.delete(operationId)
+              editor.release(operationId)
+              const blockedCode =
+                result.status === 'blocked' ? result.error?.code ?? null : null
+              if (
+                blockedCode === 'replay_snapshot_unavailable'
+                || blockedCode === 'duplicate_execution_confirmation_required'
+                || blockedCode === 'clear_settlement_pending'
+              ) {
+                setSendError(t('research.submission.outcomeUnknownHint'))
+                void chatConversation.lookupSubmission()
+              } else {
+                setSendError(t('research.target.composer.sendFailed'))
+              }
+              return false
+            }
+            return true
+          }
           const result = await chatConversation.retryTerminal({
             query,
             modelId,
@@ -1191,6 +1283,7 @@ export function useTargetConversation(options: {
             editorIntentHash: fresh.intentHash ?? '',
             idempotencyKey,
             operationId,
+            ...(targetTurnId !== undefined ? { turnId: targetTurnId } : {}),
           })
           if (result.status !== 'ok') {
             pendingSubmitTextRef.current = null
@@ -1217,12 +1310,68 @@ export function useTargetConversation(options: {
       confirmedModelId,
       editor,
       projectId,
+      purposeInferenceAvailable,
       runGuarded,
       runtimeSnapshot.viewerUserId,
       scopeApi,
+      selectionFromSnapshot,
       t,
     ],
   )
+
+  /**
+   * #1731 HIGH-2：target 错误轮是否可真正重试——控制器内有该 turn，或行携带
+   * 冻结范围与档位（可显式重发）；否则面板隐藏 Retry，不落 onSend stub。
+   */
+  const canRetryTurn = useCallback(
+    (turn: ResearchChatTurn): boolean => {
+      if (turn.scopeSnapshot === null) return false
+      if (turn.contextLevel !== 'focused' && turn.contextLevel !== 'document') {
+        return false
+      }
+      return true
+    },
+    [],
+  )
+
+  /**
+   * #1731 HIGH-1：提交状态卡的人工重试（outcome_unknown / terminal failed）——
+   * 复用活动 turn 已冻结的档位/范围/正文，经 retryTurn 走 controller 通路
+   * （刷新/查回后仍带原档位，不降级 focused、不读当前选择）。
+   */
+  const retrySubmission = useCallback(async (): Promise<boolean> => {
+    const snapshot = chatConversation?.getSnapshot() ?? null
+    const live = snapshot?.turn ?? null
+    if (live === null) return false
+    if (live.state !== 'terminal' && live.state !== 'unknown') return false
+    const target: ResearchChatTurn = {
+      id: live.identity.turnId,
+      role: 'user',
+      content: live.query,
+      thinking: '',
+      citations: [],
+      usage: null,
+      resolvedMode: null,
+      status: 'error',
+      reconnectCount: 0,
+      errorCode: live.errorCode,
+      errorMessage: live.errorMessage,
+      coverageJobId: null,
+      scopeSnapshot:
+        live.scopeSnapshot === null
+          ? null
+          : {
+              mode: live.scopeSnapshot.mode,
+              sourceIds: [...live.scopeSnapshot.sourceIds],
+              noteIds: [...(live.scopeSnapshot.noteIds ?? [])],
+              singleSourceId: live.scopeSnapshot.singleSourceId,
+            },
+      serverMessageId: null,
+      generationId: live.identity.generationId,
+      contextLevel: live.contextLevel,
+    }
+    return retryTurn(live.query, target)
+  }, [chatConversation, retryTurn])
 
   const openSession = useCallback(
     (ref: ResearchSessionRef): boolean => activate(ref),
@@ -1282,6 +1431,9 @@ export function useTargetConversation(options: {
     allowedContextLevels,
     setContextLevel,
     contextLevelBlockedText,
+    canRetryTurn,
+    retryTurn,
+    retrySubmission,
     viewGeneration,
     followTailNotice,
     consumeFollowTailNotice,
@@ -1292,7 +1444,6 @@ export function useTargetConversation(options: {
     send,
     sendWithPurpose,
     sendWithContextLevel,
-    retryTurn,
     clearSendError,
     openSession,
     newSession,

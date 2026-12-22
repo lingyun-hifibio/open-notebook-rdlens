@@ -3859,7 +3859,9 @@ describe('ResearchChatPanel PR-13：not_accepted 类 503 不得静默', () => {
       scopeSnapshot: { mode: 'selected', sourceIds: ['src_1'], noteIds: [] },
       contextLevel: 'document',
     } as unknown as ConversationTurn
-    const onRetryTurn = vi.fn(async (_turn: ResearchChatTurn, _retryText: string) => true)
+    const onRetryTurn = vi.fn<(turn: ResearchChatTurn, retryText: string) => Promise<boolean>>(
+      async () => true,
+    )
     const onSend = vi.fn(async () => true)
     renderNa(live, { onRetryTurn, onSend })
     fireEvent.click(screen.getByRole('button', { name: 'research.chatRetry' }))
@@ -3868,7 +3870,7 @@ describe('ResearchChatPanel PR-13：not_accepted 类 503 不得静默', () => {
     expect(onSend).not.toHaveBeenCalled()
   })
 
-  it('#1731 HIGH-3：历史（非 live）错误卡 Retry 仍走 onSend 并复用该轮冻结范围', () => {
+  it('#1731 HIGH-2：历史（非 live）错误卡 Retry 走 onRetryTurn（带 turn 冻结档位/范围），不调 onSend', () => {
     const base = notAcceptedTurn('internal')
     const archived = {
       ...base,
@@ -3885,17 +3887,20 @@ describe('ResearchChatPanel PR-13：not_accepted 类 503 不得静默', () => {
       sse: { ...base.sse, answer: 'ok', terminal: 'done' },
       scopeSnapshot: null,
     } as unknown as ConversationTurn
-    const onRetryTurn = vi.fn(async () => true)
+    const onRetryTurn = vi.fn<(turn: ResearchChatTurn, retryText: string) => Promise<boolean>>(
+      async () => true,
+    )
     const onSend = vi.fn(async () => true)
     renderNa(liveDone, { onRetryTurn, onSend, history: [archived] })
     fireEvent.click(screen.getByRole('button', { name: 'research.chatRetry' }))
-    expect(onSend).toHaveBeenCalledTimes(1)
-    expect(onSend).toHaveBeenCalledWith('未受理的问题', {
-      mode: 'selected',
-      sourceIds: ['src_1'],
-      noteIds: ['note_1'],
+    expect(onRetryTurn).toHaveBeenCalledTimes(1)
+    expect(onRetryTurn.mock.calls[0][0]).toMatchObject({
+      id: 'turn-old',
+      contextLevel: 'document',
+      scopeSnapshot: { mode: 'selected', sourceIds: ['src_1'], noteIds: ['note_1'] },
     })
-    expect(onRetryTurn).not.toHaveBeenCalled()
+    expect(onRetryTurn.mock.calls[0][1]).toBe('未受理的问题')
+    expect(onSend).not.toHaveBeenCalled()
   })
 })
 

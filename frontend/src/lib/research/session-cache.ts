@@ -742,7 +742,8 @@ function isLosslessJsonBody(value: unknown): value is Record<string, unknown> {
 
 const SUBMISSION_SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
 const SUBMISSION_HASH_PATTERN = /^[a-f0-9]{64}$/
-const CONTEXT_LEVELS = new Set(['focused', 'document', 'workspace'])
+// #1731 LOW-3：Chat 入口契约只承认 focused/document；缓存中的越界值拒绝复用。
+const CONTEXT_LEVELS = new Set(['focused', 'document'])
 const RESPONSE_LANGUAGES = new Set(['zh', 'en'])
 const SCOPE_MODES = new Set(['all', 'selected', 'single'])
 /** #1106（W1 PR-B）：C-01 三个可写目的值；显式 null 不被接受（自动判断=省略）。 */

@@ -127,7 +127,12 @@ export function useResearchGlobalModel(): UseResearchGlobalModelResult {
       model_id: GLOBAL_MODEL_STUB_ID,
       display_name: 'Local M',
       data_egress: false,
-      interactive_context_levels: ['focused', 'document', 'workspace'],
+      // #1731 LOW-2：与真实契约一致——provider_is_external 三态（显式 false）、
+      // entry_context_levels.chat 仅 focused/document，不再用 data_egress 推断。
+      provider_is_external: false,
+      supports_document_context: true,
+      entry_context_levels: { chat: ['focused', 'document'] },
+      interactive_context_levels: ['focused', 'document'],
     },
   ]
   const confirmedModel = models.find((m) => m.model_id === confirmedModelId) ?? null
@@ -184,7 +189,8 @@ export function useResearchGlobalModel(): UseResearchGlobalModelResult {
     mindMapCreate: overrides.mindMapCreate ?? false,
     mindMapNodeChat: overrides.mindMapNodeChat ?? false,
     confirmedModel,
-    confirmedModelIsExternal: confirmedModel?.data_egress === true,
+    // LOW-2：外发只认显式 provider_is_external === true（不再用 data_egress 推断）。
+    confirmedModelIsExternal: confirmedModel?.provider_is_external === true,
     confirmedModelAvailability,
     canExecute,
     blockedReason,

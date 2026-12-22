@@ -19,6 +19,8 @@ import {
   type WorkPurposeReadProjection,
 } from './types'
 import type { ResearchNoteContextRefWire } from './types'
+import type { ResearchContextLevel } from './types'
+import type { ResearchScopeSnapshot } from './scope'
 import { parseContextExecution, type ContextExecution } from './execution-state'
 
 /** 新协议请求头（02 §2）。 */
@@ -1250,6 +1252,54 @@ export interface ResearchSubmissionResponseProjection {
    * acceptance_state 同一判定），对象内部畸形仍按 leg 全 unknown 宽松解析。
    */
   readonly contextExecution: ContextExecution | null
+  /**
+   * #1731 HIGH-1：服务端持久化的提交冻结事实（加性可选）。缺失/畸形 →
+   * null（沿用本地 marker 冻结值）；有效时以服务端为准。
+   */
+  readonly contextLevel: ResearchContextLevel | null
+  readonly scopeSnapshot: ResearchScopeSnapshot | null
+}
+
+/**
+ * #1731 HIGH-1：查回响应中的冻结档位/范围（加性可选；缺失/畸形按 null，
+ * 不反噬旧响应语义）。范围形状与 wire `source_scope` + `note_ids` 对齐。
+ */
+function parseSubmissionContextLevel(value: unknown): ResearchContextLevel | null {
+  return value === 'focused' || value === 'document' ? value : null
+}
+
+function parseSubmissionScopeSnapshot(value: unknown): ResearchScopeSnapshot | null {
+  if (!isRecord(value)) return null
+  const mode = value.mode
+  if (mode !== 'all' && mode !== 'selected' && mode !== 'single') return null
+  const rawSourceIds = value.source_ids
+  if (!Array.isArray(rawSourceIds)) return null
+  if (rawSourceIds.some((id) => !isNonEmptyString(id, 256))) return null
+  const sourceIds = rawSourceIds as string[]
+  const rawNoteIds = value.note_ids
+  let noteIds: string[] = []
+  if (rawNoteIds !== undefined && rawNoteIds !== null) {
+    if (!Array.isArray(rawNoteIds)) return null
+    if (rawNoteIds.some((id) => !isNonEmptyString(id, 256))) return null
+    noteIds = rawNoteIds as string[]
+  }
+  const rawSingle = value.single_source_id
+  const singleSourceId =
+    rawSingle === undefined || rawSingle === null
+      ? null
+      : isNonEmptyString(rawSingle, 256)
+        ? rawSingle
+        : null
+  if (rawSingle !== undefined && rawSingle !== null && singleSourceId === null) return null
+  if (mode === 'all' && (sourceIds.length !== 0 || singleSourceId !== null)) return null
+  if (mode === 'single' && (sourceIds.length !== 0 || singleSourceId === null)) return null
+  if (mode === 'selected' && singleSourceId !== null) return null
+  return {
+    mode,
+    sourceIds,
+    noteIds,
+    singleSourceId: mode === 'single' ? singleSourceId : null,
+  }
 }
 
 /**
@@ -1291,6 +1341,9 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     // 查回解析只消费既有 10 键，不得因这些可选扩展键拒收。
     'chunk_assembly',
     'context_assembly',
+    // #1731 HIGH-1：服务端可恢复的冻结提交事实（加性可选）。
+    'context_level',
+    'scope_snapshot',
   ] as const
   if (!hasOnlyKeys(value, keys)) return invalid('', 'submission response has unexpected fields')
   const ref = parseSessionRef(value.session_ref)
@@ -1322,6 +1375,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     // `parseContextExecutionSlot`）。
     const contextExecution = parseContextExecutionSlot(value.context_execution)
     if (!contextExecution.ok) return contextExecution
+    const contextLevel = parseSubmissionContextLevel(value.context_level)
+    const scopeSnapshot = parseSubmissionScopeSnapshot(value.scope_snapshot)
     const nullish = [
       value.generation_id,
       value.generation_state,
@@ -1345,6 +1400,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
       submittedDraftText: null,
       contextReport: null,
       contextExecution: contextExecution.value,
+      contextLevel,
+      scopeSnapshot,
     })
   }
   if (!isNonEmptyString(value.generation_id, 256)) {
@@ -1373,6 +1430,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
   // 给出不同结论）。
   const contextExecution = parseContextExecutionSlot(value.context_execution)
   if (!contextExecution.ok) return contextExecution
+  const contextLevel = parseSubmissionContextLevel(value.context_level)
+  const scopeSnapshot = parseSubmissionScopeSnapshot(value.scope_snapshot)
   return ok({
     ref: ref.value,
     draftToken: value.draft_token,
@@ -1385,6 +1444,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     submittedDraftText: value.submitted_draft_text,
     contextReport,
     contextExecution: contextExecution.value,
+    contextLevel,
+    scopeSnapshot,
     ...(noteContext !== null ? { noteContext } : {}),
   })
 }

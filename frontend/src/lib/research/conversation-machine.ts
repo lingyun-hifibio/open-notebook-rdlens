@@ -108,6 +108,9 @@ export interface ConversationSubmissionView {
   readonly noteContext?: ResearchNoteContextProjection | null
   /** #1502 P6：查回可携带的执行事实（缺省 = 未记录）。 */
   readonly contextExecution?: ContextExecution | null
+  /** #1731 HIGH-1：服务端可恢复的冻结执行事实（缺省 = 沿用本地冻结值）。 */
+  readonly contextLevel?: ResearchContextLevel | null
+  readonly scopeSnapshot?: ConversationScopeSnapshot | null
 }
 
 // ---------------------------------------------------------------------------
@@ -702,6 +705,16 @@ export type ConversationEvent =
       readonly type: 'external_lookup'
       readonly token: string
       readonly sessionId?: string
+      /** #1731 HIGH-1：提交时冻结的档位/范围（marker 恢复，刷新后仍可重试）。 */
+      readonly contextLevel?: ResearchContextLevel | null
+      readonly scopeSnapshot?: ConversationScopeSnapshot | null
+      readonly query?: string | null
+    }
+  | {
+      /** #1731 HIGH-2：用户显式重试一个 outcome_unknown 的活动 turn 时，
+       *  先把未知 turn 结算为已放弃（保留其冻结事实），允许新提交接管。 */
+      readonly type: 'abandon_unknown'
+      readonly turnId: string
     }
   | {
       readonly type: 'durable_restored'
@@ -1247,6 +1260,26 @@ export function reduceConversation(
         return unchanged
       }
       const view = event.view
+      // #1731 HIGH-1：服务端查回可恢复的冻结事实（档位/范围/已提交稿）优先于
+      // 本地 marker 冻结值；缺失时保留 turn 现有冻结值，不降级 focused。
+      const applyViewFrozenFacts = (base: ConversationTurn): ConversationTurn => {
+        let next = base
+        const viewContextLevel =
+          view.contextLevel === 'document' || view.contextLevel === 'focused'
+            ? view.contextLevel
+            : null
+        if (viewContextLevel !== null && viewContextLevel !== next.contextLevel) {
+          next = { ...next, contextLevel: viewContextLevel }
+        }
+        const viewScope = freezeScopeSnapshot(view.scopeSnapshot ?? null)
+        if (viewScope !== null) {
+          next = { ...next, scopeSnapshot: viewScope }
+        }
+        if (next.query === '' && view.submittedDraftText !== null && view.submittedDraftText !== '') {
+          next = { ...next, query: view.submittedDraftText }
+        }
+        return next
+      }
       // 集中校验完整身份：session_ref + draft_token + idempotency_key +
       // editor_intent_hash + 已绑定 generationId（review-1 P1-#6）。
       if (!submissionViewMatches(state.sessionKey, turn.identity, view, turn.external)) {
@@ -1274,14 +1307,14 @@ export function reduceConversation(
         }
       }
       if (view.acceptance === 'not_observed') {
-        const next: ConversationTurn = {
+        const next: ConversationTurn = applyViewFrozenFacts({
           ...turn,
           state: 'not_observed',
           // #1502 P6：not_observed 的查回仍可携带执行事实（被受理前阻止时的
           // 唯一持久痕迹）；缺失保持原值，不伪造。
           contextExecution: view.contextExecution ?? turn.contextExecution,
           lookup: { token: view.token, view, failures: 0, lastFailure: null },
-        }
+        })
         return {
           state: withTurn(state, next),
           effects: settleEffects(turn),
@@ -1296,7 +1329,9 @@ export function reduceConversation(
       // #1502 P6：查回携带的执行事实只增不减（缺失保持 turn 原值，不伪造）。
       const viewExecution = view.contextExecution ?? null
       const withViewFacts = (base: ConversationTurn): ConversationTurn =>
-        withViewNote(viewExecution !== null ? { ...base, contextExecution: viewExecution } : base)
+        applyViewFrozenFacts(
+          withViewNote(viewExecution !== null ? { ...base, contextExecution: viewExecution } : base),
+        )
       if (view.acceptance === 'accepted') {
         const matchesIdentity = turn.external
           ? false
@@ -1465,7 +1500,7 @@ export function reduceConversation(
         identity,
         state: 'lookup_pending',
         sse: createSseState(),
-        query: '',
+        query: typeof event.query === 'string' ? event.query : '',
         operationId: null,
         accepted: null,
         errorCode: null,
@@ -1477,14 +1512,27 @@ export function reduceConversation(
         external: true,
         noteContext: null,
         contextExecution: null,
-        contextLevel: 'focused',
-        scopeSnapshot: null,
+        contextLevel: normalizeFrozenContextLevel(event.contextLevel),
+        scopeSnapshot: freezeScopeSnapshot(event.scopeSnapshot),
       }
       const history = turn === null ? state.history : pushHistory(state, turn)
       return {
         state: { ...state, turn: nextTurn, history, sequence },
         effects: [{ type: 'lookup_submission', token: event.token, reason: 'cold_start' }],
       }
+    }
+
+    case 'abandon_unknown': {
+      if (turn === null || turn.identity.turnId !== event.turnId || turn.state !== 'unknown') {
+        return unchanged
+      }
+      const next: ConversationTurn = {
+        ...turn,
+        state: 'terminal',
+        identity: { ...turn.identity, terminal: turn.identity.terminal ?? 'error' },
+        errorCode: turn.errorCode ?? 'retry_after_unknown',
+      }
+      return { state: withTurn(state, next), effects: settleEffects(turn) }
     }
 
     case 'durable_restored': {

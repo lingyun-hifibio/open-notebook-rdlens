@@ -55,7 +55,7 @@ import {
   patchExecutionPreferences,
 } from '@/lib/research/api'
 import type {
-  ResearchContextLevel,
+  ResearchPreviewContextLevel,
   ResearchEgressConsentResponse,
   ResearchModelOption,
 } from '@/lib/research/types'
@@ -108,9 +108,9 @@ export interface UseResearchGlobalModelResult {
   draftModelId: string | null
   setDraftModelId: (modelId: string | null) => void
   /** 服务端 default_context_level（Search 初始档位） */
-  searchContextDefault: ResearchContextLevel
+  searchContextDefault: ResearchPreviewContextLevel
   /** Search 局部档位的已保存默认值持久化（只 PATCH context） */
-  saveSearchContext: (level: ResearchContextLevel) => Promise<void>
+  saveSearchContext: (level: ResearchPreviewContextLevel) => Promise<void>
   saveModel: () => Promise<void>
   clearModel: () => Promise<void>
   isSavingModel: boolean
@@ -319,8 +319,12 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
   }, [modelsQuery.isSuccess, scopeAllWithNote])
 
   const confirmedModelId = preferencesQuery.data?.preferred_model_id ?? null
-  const searchContextDefault =
-    preferencesQuery.data?.default_context_level ?? 'focused'
+  // LOW-3：服务端旧偏好可能仍带 workspace；Chat 入口只承认 focused/document。
+  const searchContextDefault: ResearchPreviewContextLevel =
+    preferencesQuery.data?.default_context_level === 'document' ||
+    preferencesQuery.data?.default_context_level === 'workspace'
+      ? preferencesQuery.data.default_context_level
+      : 'focused'
 
   // draft 初始为 null；首次拿到服务端偏好后镜像 confirmed（用户尚未操作）。
   // 之后 draft 完全由用户驱动；保存失败回滚到 confirmed（§6.1）。
@@ -427,7 +431,7 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
   }, [isAdminReadonly, isIdentityCurrent, modelPatch])
 
   const saveSearchContext = useCallback(
-    async (level: ResearchContextLevel): Promise<void> => {
+    async (level: ResearchPreviewContextLevel): Promise<void> => {
       if (isAdminReadonly) return
       // 只 PATCH default_context_level，不触碰模型（不变量 8）
       await contextPatch.mutateAsync({

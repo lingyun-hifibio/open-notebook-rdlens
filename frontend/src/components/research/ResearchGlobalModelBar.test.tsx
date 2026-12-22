@@ -15,6 +15,10 @@
  *
  * 控件级行为（不变量 2/3/7、Admin readonly、Consent 入口）由 use
  * global-model-stub 替身隔离，用例先打开 Popover 再断言。
+ *
+ * #1731 LOW-2：fixture 使用新契约——provider_is_external 三态
+ * （true/false/缺失=未知），不再用 data_egress 推断 external；
+ * interactive_context_levels 不再含 workspace（Chat 入口契约仅 focused/document）。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -39,14 +43,14 @@ const MODELS: ResearchModelOption[] = [
     display_name: 'Local M',
     data_egress: false,
     provider_is_external: false,
-    interactive_context_levels: ['focused', 'document', 'workspace'],
+    interactive_context_levels: ['focused', 'document'],
   },
   {
     model_id: 'm-other',
     display_name: 'Other M',
     data_egress: false,
     provider_is_external: false,
-    interactive_context_levels: ['focused', 'document', 'workspace'],
+    interactive_context_levels: ['focused', 'document'],
   },
 ]
 
@@ -111,7 +115,7 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
         display_name: 'Ext M',
         data_egress: true,
         provider_is_external: true,
-        interactive_context_levels: ['focused', 'document', 'workspace'],
+        interactive_context_levels: ['focused', 'document'],
       },
     ]
     setGlobalModelStub({

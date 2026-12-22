@@ -31,7 +31,7 @@ import { useResearchSearchHistoryCapability } from '@/lib/hooks/use-research-sea
 import { SearchHistoryDialog } from './SearchHistoryDialog'
 import type { ResearchSource } from '@/lib/types/research'
 import type {
-  ResearchContextLevel,
+  ResearchPreviewContextLevel,
   ResearchContextPreview,
   ResearchSearchResponse,
 } from '@/lib/research/types'
@@ -207,8 +207,8 @@ export function ResearchSearchPanel({
 
   // 局部档位：初始取服务端默认值；用户手动改过之后不再被服务端值覆盖
   const [selectedLevel, setSelectedLevel] =
-    useState<ResearchContextLevel>('focused')
-  const [adjustedFrom, setAdjustedFrom] = useState<ResearchContextLevel | null>(null)
+    useState<ResearchPreviewContextLevel>('focused')
+  const [adjustedFrom, setAdjustedFrom] = useState<ResearchPreviewContextLevel | null>(null)
   const interactedRef = useRef(false)
   // RWV2-23（R3-4）：Continue research 预填**派发时** query 快照——用户在
   // 结果返回后可能已改写输入框，不得用当前 composer 文本预填。
@@ -351,7 +351,7 @@ export function ResearchSearchPanel({
   }, [active, query, projectId, selectedLevel, selectedSourceIds, selectedNoteIds, mode, singlePin, searchReady, confirmedModelId, c05.previewSupported])
 
   const handleSaveContext = useCallback(
-    async (level: ResearchContextLevel) => {
+    async (level: ResearchPreviewContextLevel) => {
       setSavingContext(true)
       try {
         // 只 PATCH default_context_level——保存 Search 上下文不改顶层模型
@@ -384,7 +384,7 @@ export function ResearchSearchPanel({
     (
       trimmed: string,
       modelId: string,
-      level: ResearchContextLevel,
+      level: ResearchPreviewContextLevel,
       scopeSnapshot: ResearchScopeSnapshot,
     ): FrozenDispatch | { blocked: 'exhausted' } => {
       const now = monotonicNow()

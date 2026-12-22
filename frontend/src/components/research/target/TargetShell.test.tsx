@@ -725,6 +725,8 @@ vi.mock('./use-target-conversation', async () => {
         sendWithPurpose: vi.fn(async () => true),
         sendWithContextLevel: vi.fn(async () => true),
         retryTurn: vi.fn(async () => true),
+        canRetryTurn: vi.fn(() => true),
+        retrySubmission: vi.fn(async () => true),
         openSession: conversationFixture.openSession,
         newSession: conversationFixture.newSession,
         pinSingleSource: conversationFixture.pinSingleSource,

@@ -538,6 +538,8 @@ export function ResearchChatPanel({
   onRequestPurposeChange,
   onRetryWithPurpose,
   onRetryTurn,
+  canRetryTurn,
+  onRetrySubmission,
   onCitationReturn,
   scrollToMessage,
   onScrollToMessageResult,
@@ -617,6 +619,16 @@ export function ResearchChatPanel({
    * 范围/用途（不读 composer 当前选择）；未提供时回退旧 onSend 行为。
    */
   onRetryTurn?: (turn: ResearchChatTurn, retryText: string) => Promise<boolean>
+  /**
+   * #1731 HIGH-2：错误轮是否可由 onRetryTurn 真正重试（target 历史/恢复轮
+   * 无控制器记录且无冻结范围时隐藏 Retry，不落回 onSend stub）。
+   */
+  canRetryTurn?: (turn: ResearchChatTurn) => boolean
+  /**
+   * #1731 HIGH-1：提交状态卡显式人工重试（outcome_unknown / terminal failed），
+   * 由调用方走会话控制器冻结档位/范围；未提供时不渲染该按钮。
+   */
+  onRetrySubmission?: () => void | Promise<void>
   /**
    * Issue #1013 §2.10：assistant 消息 citation 点击 → 记录 return target
    * （citation 身份 + durable message_id）并打开来源。`messageId` 为
@@ -2008,6 +2020,15 @@ export function ResearchChatPanel({
             void navigator.clipboard.writeText(text)
           }
         }}
+        onRetryManually={
+          onRetrySubmission !== undefined &&
+          liveTurn !== null &&
+          (liveTurn.state === 'terminal' || liveTurn.state === 'unknown')
+            ? () => {
+                void onRetrySubmission()
+              }
+            : undefined
+        }
       />
     ) : null
 
@@ -2411,8 +2432,9 @@ export function ResearchChatPanel({
                         // PR-13：明确未受理（idle+code）轮只在 wire 动作为
                         // retry_same_key/reconcile_then_retry 时允许 Retry；
                         // show_unavailable（如 c05_entry_not_ready）不提供。
-                        allowsRetryAction(turn.errorCode)) &&
-                      turn.scopeSnapshot !== null && (
+                      allowsRetryAction(turn.errorCode)) &&
+                      turn.scopeSnapshot !== null &&
+                      (canRetryTurn === undefined || canRetryTurn(turn)) && (
                         <>
                           <Badge variant="secondary">{t('research.chatRetryable')}</Badge>
                           <Button
@@ -2422,12 +2444,7 @@ export function ResearchChatPanel({
                               const userTurn = turns[turns.indexOf(turn) - 1]
                               const retryText =
                                 turn.submittedQuery ?? userTurn?.content ?? ''
-                              if (
-                                onRetryTurn !== undefined &&
-                                liveSnapshot?.turn !== null &&
-                                liveSnapshot?.turn !== undefined &&
-                                turn.id === liveSnapshot.turn.identity.turnId
-                              ) {
+                              if (onRetryTurn !== undefined) {
                                 void onRetryTurn(turn, retryText)
                               } else {
                                 void onSend(retryText, {

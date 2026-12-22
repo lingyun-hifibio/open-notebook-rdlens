@@ -330,7 +330,11 @@ export function TargetConversation({
                 ? (query) => conversation.sendWithPurpose(query, 'exploration')
                 : undefined
             }
-            onRetryTurn={(_turn, retryText) => conversation.retryTurn(retryText)}
+            onRetryTurn={(turn, retryText) => conversation.retryTurn(retryText, turn)}
+            canRetryTurn={conversation.canRetryTurn}
+            onRetrySubmission={() => {
+              void conversation.retrySubmission()
+            }}
             prefill={purposePrefill}
             showCoverageScopeSelector={false}
             showSessionScopeBar={false}

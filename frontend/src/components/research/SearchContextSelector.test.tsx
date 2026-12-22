@@ -13,7 +13,7 @@ import {
   SearchContextSelector,
   CONTEXT_LEVELS,
 } from './SearchContextSelector'
-import type { ResearchContextLevel } from '@/lib/research/types'
+import type { ResearchPreviewContextLevel } from '@/lib/research/types'
 
 vi.mock('@/lib/hooks/use-translation', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -25,11 +25,11 @@ function Harness({
   supportedLevels = [...CONTEXT_LEVELS],
   onSaveContext = vi.fn(),
 }: {
-  contextDefault?: ResearchContextLevel
-  supportedLevels?: ResearchContextLevel[]
-  onSaveContext?: (level: ResearchContextLevel) => void
+  contextDefault?: ResearchPreviewContextLevel
+  supportedLevels?: ResearchPreviewContextLevel[]
+  onSaveContext?: (level: ResearchPreviewContextLevel) => void
 }) {
-  const [level, setLevel] = useState<ResearchContextLevel>(contextDefault)
+  const [level, setLevel] = useState<ResearchPreviewContextLevel>(contextDefault)
   return (
     <SearchContextSelector
       contextDefault={contextDefault}

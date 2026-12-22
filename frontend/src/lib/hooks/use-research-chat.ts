@@ -70,6 +70,7 @@ import {
 } from '@/lib/research/session-cache'
 import type {
   ConversationController,
+  ConversationLookupFrozen,
   ConversationSendInput,
   ConversationTransport,
   SessionRuntime,
@@ -508,6 +509,54 @@ function readRowContextLevel(row: DurableMessageRow): ResearchContextLevel | nul
   return raw === 'focused' || raw === 'document' ? raw : null
 }
 
+/**
+ * #1731 HIGH-1：读持久化行可选携带的冻结范围快照（服务端未下发 → null，
+ * 不伪造范围；有值时历史错误卡可安全重试同一范围）。
+ */
+function readRowScopeSnapshot(row: DurableMessageRow): ResearchScopeSnapshot | null {
+  const raw =
+    (row as { scope_snapshot?: unknown }).scope_snapshot ??
+    (row as { source_scope?: unknown }).source_scope
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  const rawMode = record.mode
+  if (rawMode !== 'all' && rawMode !== 'selected' && rawMode !== 'single') return null
+  const sourceIdsRaw = record.sourceIds ?? record.source_ids
+  const noteIdsRaw =
+    record.noteIds ?? record.note_ids ?? (row as { note_ids?: unknown }).note_ids
+  if (!Array.isArray(sourceIdsRaw)) return null
+  const sourceIds = sourceIdsRaw.filter((id): id is string => typeof id === 'string')
+  const noteIds = Array.isArray(noteIdsRaw)
+    ? noteIdsRaw.filter((id): id is string => typeof id === 'string')
+    : []
+  const singleRaw = record.singleSourceId ?? record.single_source_id
+  const singleSourceId =
+    rawMode === 'single' && typeof singleRaw === 'string' && singleRaw.length > 0
+      ? singleRaw
+      : null
+  // #1731 HIGH-1：与 wire 契约同形的互斥约束；畸形快照 fail-closed 为 null，
+  // 不把非法 mode/ids 组合当作可重试的冻结范围。
+  if (rawMode === 'all' && (sourceIds.length > 0 || singleSourceId !== null)) return null
+  if (rawMode === 'single' && (sourceIds.length > 0 || singleSourceId === null)) return null
+  if (rawMode === 'selected' && singleSourceId !== null) return null
+  return { mode: rawMode, sourceIds, noteIds, singleSourceId }
+}
+
+/** #1731 HIGH-1：读持久化行可选携带的错误码/诊断（缺失 → null，不伪造）。 */
+function readRowErrorCode(row: DurableMessageRow): string | null {
+  const raw =
+    (row as { error_code?: unknown }).error_code ??
+    (row as { failure_code?: unknown }).failure_code
+  return typeof raw === 'string' && raw.length > 0 ? raw : null
+}
+
+function readRowErrorMessage(row: DurableMessageRow): string | null {
+  const raw =
+    (row as { error_message?: unknown }).error_message ??
+    (row as { failure_message?: unknown }).failure_message
+  return typeof raw === 'string' && raw.length > 0 ? raw : null
+}
+
 /** 持久化消息行 + PR-5a 扩展（服务端可选下发；缺失按 null 处理）。 */
 type DurableMessageRow = ResearchGlobalChatMessage & {
   context_report?: unknown
@@ -518,6 +567,12 @@ type DurableMessageRow = ResearchGlobalChatMessage & {
   work_purpose_source?: unknown
   /** #1502 P6：执行事实（`context-execution-v1`，服务端可选下发）。 */
   context_execution?: unknown
+  /** #1731 HIGH-1：恢复轮错误码/诊断（服务端可选下发；缺失按 null）。 */
+  error_code?: unknown
+  error_message?: unknown
+  /** #1731 HIGH-1：恢复轮冻结档位/范围（服务端可选下发；缺失按 null）。 */
+  context_level?: unknown
+  scope_snapshot?: unknown
 }
 
 /**
@@ -565,6 +620,7 @@ export function messageRowToTurn(
   // §6.9：受限消息不得以任何形式显示正文/思考/引用（仅保留安全投影）。
   const restricted = row.record_visibility === 'restricted'
   const usage = row.usage
+  const rowErrorCode = row.role === 'assistant' ? readRowErrorCode(row) : null
   const base = {
     id: row.message_id,
     role: row.role,
@@ -573,13 +629,13 @@ export function messageRowToTurn(
     citations: [] as ResearchCitationDisplayItem[],
     usage: null as ResearchTokenUsage | null,
     resolvedMode: null as string | null,
-    status: 'done' as const,
+    status: (rowErrorCode !== null ? 'error' : 'done') as ResearchChatTurnStatus,
     reconnectCount: 0,
-    errorCode: null as string | null,
-    errorMessage: null as string | null,
+    errorCode: rowErrorCode,
+    errorMessage: rowErrorCode !== null ? readRowErrorMessage(row) : null,
     coverageJobId: null as string | null,
-    // RWV2-11：恢复行无法证明原始 Scope——如实置 null（K6/K12）
-    scopeSnapshot: null,
+    // RWV2-11：恢复行仅当服务端行携带冻结范围时才可重试；缺失保持 null。
+    scopeSnapshot: readRowScopeSnapshot(row),
     // RWV2-23：恢复行只有持久化 message_id；generation_id 由 id 形状解析
     serverMessageId: null,
     generationId: null,
@@ -1095,6 +1151,55 @@ function parseRecordVisibilityValue(value: unknown): ResearchSessionVisibility |
     (SESSION_VISIBILITIES as readonly string[]).includes(value)
     ? (value as ResearchSessionVisibility)
     : null
+}
+
+/**
+ * #1731 HIGH-1：从持久 marker 的冻结请求体恢复提交时冻结的档位/范围/正文。
+ * 缺失/畸形字段按 fail-closed（focused / 无范围）处理，绝不降级为当前选择。
+ */
+function frozenFactsFromSubmissionBody(body: unknown): ConversationLookupFrozen | null {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return null
+  const record = body as Record<string, unknown>
+  const contextLevel: ResearchContextLevel =
+    record.context_level === 'document' ? 'document' : 'focused'
+  const query =
+    typeof record.query === 'string' && record.query.length > 0 ? record.query : null
+  let scopeSnapshot: ResearchScopeSnapshot | null = null
+  const sourceScope = record.source_scope
+  if (
+    typeof sourceScope === 'object' &&
+    sourceScope !== null &&
+    !Array.isArray(sourceScope)
+  ) {
+    const scopeRecord = sourceScope as Record<string, unknown>
+    const rawMode = scopeRecord.mode
+    const mode = rawMode === 'selected' || rawMode === 'single' ? rawMode : 'all'
+    const sourceIds = Array.isArray(scopeRecord.source_ids)
+      ? scopeRecord.source_ids.filter((id): id is string => typeof id === 'string')
+      : []
+    const noteIds = Array.isArray(record.note_ids)
+      ? record.note_ids.filter((id): id is string => typeof id === 'string')
+      : []
+    const singleSourceId =
+      typeof scopeRecord.single_source_id === 'string'
+        ? scopeRecord.single_source_id
+        : null
+    scopeSnapshot = {
+      mode,
+      sourceIds,
+      noteIds,
+      singleSourceId: mode === 'single' ? singleSourceId : null,
+    }
+  }
+  return { contextLevel, scopeSnapshot, query }
+}
+
+function frozenFactsFromMarker(
+  marker: SessionSubmissionMarker | null | undefined,
+): ConversationLookupFrozen | null {
+  if (marker === null || marker === undefined) return null
+  if (marker.request === null) return null
+  return frozenFactsFromSubmissionBody(marker.request.body)
 }
 
 export function useResearchChat({ projectId, c05DispatchReady, onBindSession, session }: {
@@ -1892,11 +1997,26 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
       for (const marker of markers) {
         if (marker.acceptanceState !== 'terminal') addToken(marker.draftToken)
       }
+      const markerForToken = (token: string): SessionSubmissionMarker | null => {
+        const fromList = markers.find((marker) => marker.draftToken === token) ?? null
+        if (fromList !== null) return fromList
+        if (markerRef.current !== null && markerRef.current.draftToken === token) {
+          return markerRef.current
+        }
+        try {
+          return readSubmissionMarker(scope, authority, ref, token)
+        } catch {
+          return null
+        }
+      }
       if (controller.hasActiveTurn()) {
         // 活动 turn 占用：只允许查回其当前 token（controller 内部 manual_lookup）。
         const activeToken = currentDraftToken ?? markerRef.current?.draftToken ?? ordered[0] ?? null
         if (activeToken === null) return 0
-        const result = await controller.lookupSubmission(activeToken)
+        const result = await controller.lookupSubmission(
+          activeToken,
+          frozenFactsFromMarker(markerForToken(activeToken)),
+        )
         if (result.status !== 'ok') return 0
         await waitForLookup(activeToken)
         settleMarkerForToken(activeToken)
@@ -1905,7 +2025,10 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
       let dispatched = 0
       for (const token of ordered) {
         if (cancelled) break
-        const result = await controller.lookupSubmission(token)
+        const result = await controller.lookupSubmission(
+          token,
+          frozenFactsFromMarker(markerForToken(token)),
+        )
         if (result.status === 'blocked') break
         if (result.status !== 'ok') continue
         dispatched += 1

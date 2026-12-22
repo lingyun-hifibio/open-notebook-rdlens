@@ -941,3 +941,115 @@ describe('#1731 HIGH-3/MEDIUM-2：档位与范围冻结（controller）', () => 
     expect(h.streams[0].scope?.noteIds).toEqual(['note_1'])
   })
 })
+
+describe('#1731 HIGH-1：刷新查回后冻结事实保留与重试', () => {
+  const FROZEN_SCOPE = {
+    mode: 'selected' as const,
+    sourceIds: ['src_1'],
+    noteIds: ['note_1'],
+    singleSourceId: null,
+  }
+
+  it('external 查回保留 marker 冻结档位/范围/正文，终态错误后 retryTerminal 仍带 document/原范围', async () => {
+    const h = harness({
+      submission: () => submissionResponse({
+        acceptance_state: 'terminal',
+        generation_id: GEN,
+        generation_state: 'failed',
+        accepted_editor_revision: 3,
+        editor_intent_hash: HASH,
+        submitted_draft_text: 'q1',
+      }),
+    })
+    await h.controller.lookupSubmission(TOKEN, {
+      contextLevel: 'document',
+      scopeSnapshot: FROZEN_SCOPE,
+      query: 'q1',
+    })
+    await flush()
+    await flush()
+    const turn = h.controller.getSnapshot().turn
+    expect(turn?.external).toBe(true)
+    expect(turn?.contextLevel).toBe('document')
+    expect(turn?.scopeSnapshot).toEqual(FROZEN_SCOPE)
+    expect(turn?.query).toBe('q1')
+    expect(turn?.state).toBe('terminal')
+
+    const retry = await h.controller.retryTerminal({
+      query: 'q1',
+      modelId: 'model-1',
+      editorRevision: 4,
+      draftToken: 'draft_2',
+      editorIntentHash: HASH,
+      idempotencyKey: `s1_${'c'.repeat(64)}`,
+      operationId: 'op-2',
+      turnId: turn!.identity.turnId,
+    })
+    expect(retry.status).toBe('ok')
+    expect(h.streams).toHaveLength(1)
+    expect(h.streams[0].contextLevel).toBe('document')
+    expect(h.streams[0].scope).toEqual(FROZEN_SCOPE)
+    expect(h.streams[0].noteIds).toEqual(['note_1'])
+  })
+
+  it('服务端查回携带的冻结事实优先于本地 marker（context_level/scope_snapshot）', async () => {
+    const serverScope = {
+      mode: 'selected',
+      source_ids: ['src_server'],
+      note_ids: ['note_server'],
+      single_source_id: null,
+    }
+    const h = harness({
+      submission: () => submissionResponse({
+        acceptance_state: 'terminal',
+        generation_id: GEN,
+        generation_state: 'failed',
+        accepted_editor_revision: 3,
+        editor_intent_hash: HASH,
+        submitted_draft_text: 'q1',
+        context_level: 'focused',
+        scope_snapshot: serverScope,
+      }),
+    })
+    await h.controller.lookupSubmission(TOKEN, {
+      contextLevel: 'document',
+      scopeSnapshot: FROZEN_SCOPE,
+      query: 'q1',
+    })
+    await flush()
+    await flush()
+    const turn = h.controller.getSnapshot().turn
+    expect(turn?.contextLevel).toBe('focused')
+    expect(turn?.scopeSnapshot).toEqual({
+      mode: 'selected',
+      sourceIds: ['src_server'],
+      noteIds: ['note_server'],
+      singleSourceId: null,
+    })
+  })
+
+  it('查回不返回冻结事实时保留 marker 冻结值（不降级 focused/null）', async () => {
+    const h = harness({
+      submission: () => submissionResponse({
+        acceptance_state: 'outcome_unknown',
+        generation_id: GEN,
+        generation_state: 'outcome_unknown',
+        accepted_editor_revision: 3,
+        editor_intent_hash: HASH,
+        submitted_draft_text: 'q1',
+      }),
+    })
+    await h.controller.lookupSubmission(TOKEN, {
+      contextLevel: 'document',
+      scopeSnapshot: FROZEN_SCOPE,
+      query: 'q1',
+    })
+    await flush()
+    await flush()
+    const turn = h.controller.getSnapshot().turn
+    expect(turn?.state).toBe('unknown')
+    expect(turn?.contextLevel).toBe('document')
+    expect(turn?.scopeSnapshot).toEqual(FROZEN_SCOPE)
+    expect(turn?.query).toBe('q1')
+  })
+})

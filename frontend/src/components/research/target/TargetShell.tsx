@@ -919,9 +919,7 @@ function TargetShellBody({
         contextLevelSummary={
           conversation.contextLevel === 'document'
             ? t('research.target.composer.contextLevel.summaryDocument')
-            : conversation.contextLevel === 'workspace'
-              ? t('research.target.composer.contextLevel.summaryWorkspace')
-              : t('research.target.composer.contextLevel.summaryFocused')
+            : t('research.target.composer.contextLevel.summaryFocused')
         }
       />
 

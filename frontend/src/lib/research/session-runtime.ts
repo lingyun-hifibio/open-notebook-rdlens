@@ -1266,6 +1266,15 @@ export interface ConversationRetryInput {
   readonly workPurpose?: ResearchWorkPurpose | null
   /** #1731 R12：省略时沿用该 turn 已冻结的档位，不得悄悄回退 focused。 */
   readonly contextLevel?: ResearchContextLevel
+  /** #1731 HIGH-2：目标 turn 的 id（历史/恢复 turn 重试）；省略 = 当前活动 turn。 */
+  readonly turnId?: string
+}
+
+/** #1731 HIGH-1：冷启动查回时从持久 marker 恢复的冻结提交事实。 */
+export interface ConversationLookupFrozen {
+  readonly contextLevel?: ResearchContextLevel | null
+  readonly scopeSnapshot?: ConversationScopeSnapshot | null
+  readonly query?: string | null
 }
 
 export interface ConversationSnapshot {
@@ -1289,7 +1298,10 @@ export interface ConversationController {
   readonly retryTerminal: (
     input: ConversationRetryInput,
   ) => Promise<ConversationHandleResult<{ readonly turnId: string }>>
-  readonly lookupSubmission: (token?: string) => Promise<ConversationHandleResult>
+  readonly lookupSubmission: (
+    token?: string,
+    frozen?: ConversationLookupFrozen | null,
+  ) => Promise<ConversationHandleResult>
   readonly refreshStatus: () => Promise<ConversationHandleResult>
   /** not_observed 后的显式重发入口（同 send；改意图需 confirmDuplicateExecution）。 */
   readonly retrySubmission: (
@@ -1845,6 +1857,9 @@ export function createConversationController(input: {
       submittedDraftText: value.submittedDraftText,
       noteContext: value.noteContext ?? null,
       contextExecution: value.contextExecution,
+      // #1731 HIGH-1：服务端持久化冻结事实透传（缺省 null → reducer 保留本地冻结）。
+      contextLevel: value.contextLevel,
+      scopeSnapshot: value.scopeSnapshot,
     }
   }
 
@@ -2186,9 +2201,28 @@ export function createConversationController(input: {
   function retryTerminal(
     input: ConversationRetryInput,
   ): Promise<ConversationHandleResult<{ turnId: string }>> {
-    const turn = state.turn
     if (isDisposed()) return Promise.resolve({ status: 'stale' })
-    if (turn !== null && turn.state === 'not_observed') {
+    const liveTurn = state.turn
+    const requestedTurnId = input.turnId
+    let target: ConversationTurn | null = null
+    let targetIsLive = false
+    if (requestedTurnId === undefined || requestedTurnId === '') {
+      target = liveTurn
+      targetIsLive = true
+    } else if (liveTurn !== null && liveTurn.identity.turnId === requestedTurnId) {
+      target = liveTurn
+      targetIsLive = true
+    } else {
+      target = state.history.find((entry) => entry.identity.turnId === requestedTurnId) ?? null
+      targetIsLive = false
+    }
+    if (requestedTurnId !== undefined && requestedTurnId !== '' && target === null) {
+      return Promise.resolve({
+        status: 'blocked',
+        error: { code: 'turn_not_found', message: 'Retry target turn was not found' },
+      })
+    }
+    if (target !== null && target.state === 'not_observed') {
       return Promise.resolve({
         status: 'blocked',
         error: {
@@ -2197,20 +2231,34 @@ export function createConversationController(input: {
         },
       })
     }
-    if (!isTerminalTurn(turn)) {
+    if (targetIsLive && target !== null && target.state === 'unknown') {
+      // #1731 HIGH-2：用户显式重试未结算（outcome_unknown）的活动 turn：
+      // 先把未知 turn 结算为已放弃（保留冻结事实），允许新提交接管。
+      dispatch({ type: 'abandon_unknown', turnId: target.identity.turnId })
+    } else if (!isTerminalTurn(target)) {
       return Promise.resolve({
         status: 'blocked',
         error: { code: 'turn_not_terminal', message: 'Retry requires a terminal turn' },
       })
     }
+    if (liveTurn !== null && !isTerminalTurn(liveTurn) && liveTurn.state !== 'unknown') {
+      return Promise.resolve({
+        status: 'blocked',
+        error: { code: 'session_busy', message: 'Active turn is not terminal' },
+      })
+    }
+    const frozenScope = target?.scopeSnapshot ?? null
+    const frozenLevel = target === null
+      ? normalizeContextLevel(input.contextLevel)
+      : target.contextLevel
     return send({
       query: input.query,
       modelId: input.modelId,
       // #1731 HIGH-3/MEDIUM-2：重试沿用该 turn 冻结的范围/档位（不依赖内存
       // requests map，刷新后同样成立）；调用方显式给出的值只作补充。
-      sourceIds: input.sourceIds ?? turn?.scopeSnapshot?.sourceIds,
-      noteIds: input.noteIds ?? turn?.scopeSnapshot?.noteIds,
-      scope: input.scope ?? turn?.scopeSnapshot ?? null,
+      sourceIds: input.sourceIds ?? frozenScope?.sourceIds,
+      noteIds: input.noteIds ?? frozenScope?.noteIds,
+      scope: input.scope ?? frozenScope,
       editorRevision: input.editorRevision,
       draftToken: input.draftToken,
       editorIntentHash: input.editorIntentHash,
@@ -2219,9 +2267,7 @@ export function createConversationController(input: {
       // #1106：retry/resend 沿用同一显式 purpose（改用途重发必须走新 token/key）。
       workPurpose: input.workPurpose ?? null,
       // #1731 HIGH-3：重试沿用该 turn 冻结的档位（绝不回退当前选择/默认 focused）。
-      contextLevel: turn === null
-        ? normalizeContextLevel(input.contextLevel)
-        : turn.contextLevel,
+      contextLevel: frozenLevel,
     })
   }
 
@@ -2231,7 +2277,10 @@ export function createConversationController(input: {
     return send(input)
   }
 
-  function lookupSubmission(token?: string): Promise<ConversationHandleResult> {
+  function lookupSubmission(
+    token?: string,
+    frozen?: ConversationLookupFrozen | null,
+  ): Promise<ConversationHandleResult> {
     if (isDisposed()) return Promise.resolve({ status: 'stale' })
     const turn = state.turn
     if (turn === null || isTerminalTurn(turn)) {
@@ -2247,7 +2296,14 @@ export function createConversationController(input: {
       }
       if (token !== undefined && token.length > 0) {
         // 冷启动/无 turn：仍可对持久 draft_token 做一次查回（DESIGN §6.5/§6.7）。
-        dispatch({ type: 'external_lookup', token, sessionId: ref.sessionId })
+        dispatch({
+          type: 'external_lookup',
+          token,
+          sessionId: ref.sessionId,
+          contextLevel: frozen?.contextLevel ?? null,
+          scopeSnapshot: frozen?.scopeSnapshot ?? null,
+          query: frozen?.query ?? null,
+        })
         return Promise.resolve({ status: 'ok' })
       }
       return Promise.resolve({

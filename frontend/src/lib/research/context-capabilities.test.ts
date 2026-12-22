@@ -130,7 +130,7 @@ describe('context-capabilities: normalizeChatContextLevel', () => {
   it('不在允许集合内的档位回退 focused', () => {
     expect(normalizeChatContextLevel('document', ['focused'])).toBe('focused')
     expect(normalizeChatContextLevel('document', ['focused', 'document'])).toBe('document')
-    expect(normalizeChatContextLevel('workspace', ['focused', 'document'])).toBe('focused')
+    expect(normalizeChatContextLevel('workspace' as never, ['focused', 'document'])).toBe('focused')
     expect(normalizeChatContextLevel(null, ['focused', 'document'])).toBe('focused')
     expect(normalizeChatContextLevel(undefined, ['focused'])).toBe('focused')
   })
