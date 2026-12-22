@@ -1649,7 +1649,9 @@ describe('#1731 3b/U1：source 会话 v6 版本协商字段', () => {
     vi.useRealTimers()
   })
 
-  function renderSourceSession() {
+  function renderSourceSession(
+    getSelectionContext?: () => WireSelectionContext | null,
+  ) {
     let captured: ConversationTransport | null = null
     const controller = {
       detach: vi.fn(),
@@ -1678,7 +1680,7 @@ describe('#1731 3b/U1：source 会话 v6 版本协商字段', () => {
         useResearchSourceChat({
           projectId: 'proj_1',
           sourceId: 'src_1',
-          session: { runtime, ref },
+          session: { runtime, ref, getSelectionContext },
         }),
       { wrapper: makeHookWrapper() },
     )
@@ -1791,5 +1793,72 @@ describe('#1731 3b/U1：source 会话 v6 版本协商字段', () => {
     const third = streams[2].opts.request as unknown as Record<string, unknown>
     expect('request_budget_policy_version' in third).toBe(false)
     expect('scope_policy_version' in third).toBe(false)
+  })
+
+  it('all_with_note=true 且有选段：抑制版本字段回退 V3 legacy，仅多 selection_context', () => {
+    setResearchScopeCapabilities({ allWithNote: true, known: true })
+    const { transport, ref } = renderSourceSession(() => SOURCE_SELECTION)
+    const streams = openSessionStream(
+      transport() as ConversationTransport,
+      ref,
+      `s1_${'a'.repeat(64)}`,
+    )
+    const request = streams[0].opts.request as unknown as Record<string, unknown>
+    expect(request.selection_context).toMatchObject({
+      source_id: 'src_1',
+      document_id: 'doc_1',
+      quote: 'world',
+    })
+    expect(Object.keys(request).sort()).toEqual([
+      'model_id',
+      'query',
+      'selection_context',
+    ])
+  })
+
+  it('同一 idempotencyKey 首次有选段冻结 legacy；清空选段重试仍不发版本，新 key 恢复 v6', () => {
+    setResearchScopeCapabilities({ allWithNote: true, known: true })
+    let selection: WireSelectionContext | null = SOURCE_SELECTION
+    const { transport, ref } = renderSourceSession(() => selection)
+    const transportValue = transport() as ConversationTransport
+    const streams = openCapture()
+    const open = (idempotencyKey: string) => {
+      act(() => {
+        transportValue.openStream({
+          sessionRef: ref,
+          editorRevision: 0,
+          draftToken: 'draft_v6',
+          editorIntentHash: 'a'.repeat(64),
+          idempotencyKey,
+          lastEventId: 0,
+          query: 'q-src',
+          modelId: 'm-a',
+          sourceIds: [],
+          noteIds: [],
+          scope: null,
+          onEvent: () => {},
+          onEnd: () => {},
+          onHttpError: () => {},
+          onNetworkError: () => {},
+          onProtocolError: () => {},
+        })
+      })
+    }
+    const firstKey = `s1_${'a'.repeat(64)}`
+    const secondKey = `s1_${'b'.repeat(64)}`
+    open(firstKey)
+    expect('request_budget_policy_version' in (streams[0].opts.request as object)).toBe(false)
+    selection = null
+    setResearchScopeCapabilities({ allWithNote: false, known: true })
+    open(firstKey)
+    const retried = streams[1].opts.request as unknown as Record<string, unknown>
+    expect('selection_context' in retried).toBe(false)
+    expect('request_budget_policy_version' in retried).toBe(false)
+    expect('scope_policy_version' in retried).toBe(false)
+    setResearchScopeCapabilities({ allWithNote: true, known: true })
+    open(secondKey)
+    const next = streams[2].opts.request as unknown as Record<string, unknown>
+    expect(next).toMatchObject(V6_REQUEST)
+    expect('selection_context' in next).toBe(false)
   })
 })

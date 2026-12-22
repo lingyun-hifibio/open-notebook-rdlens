@@ -37,7 +37,10 @@ import {
   type ResearchSourceChatSessionSummary,
 } from '@/lib/research/api'
 import { noteContextExchangeInputFromBody } from '@/lib/research/note-context-handoff'
-import { negotiatedRequestVersionsFromSnapshot } from '@/lib/research/request-negotiation'
+import {
+  frozenNegotiatedRequestVersions,
+  type NegotiatedRequestVersions,
+} from '@/lib/research/request-negotiation'
 import {
   applySseEvent,
   createSseState,
@@ -498,17 +501,15 @@ export function useResearchSourceChat({
     // 出站 v6 版本字段，能力翻转只影响新键。
     const frozenNegotiatedVersions = new Map<
       string,
-      ReturnType<typeof negotiatedRequestVersionsFromSnapshot>
+      Partial<NegotiatedRequestVersions>
     >()
     const negotiatedVersionsFor = (
       idempotencyKey: string,
-    ): ReturnType<typeof negotiatedRequestVersionsFromSnapshot> => {
-      const frozen = frozenNegotiatedVersions.get(idempotencyKey)
-      if (frozen !== undefined) return frozen
-      const negotiated = negotiatedRequestVersionsFromSnapshot()
-      frozenNegotiatedVersions.set(idempotencyKey, negotiated)
-      return negotiated
-    }
+      hasSelectionContext: boolean,
+    ): Partial<NegotiatedRequestVersions> =>
+      frozenNegotiatedRequestVersions(frozenNegotiatedVersions, idempotencyKey, {
+        hasSelectionContext,
+      })
     // RDLens #892 审查 F6：详情请求单调序号（迟到旧响应整体丢弃）。
     let detailRequestSeq = 0
     let detailAppliedSeq = 0
@@ -519,6 +520,12 @@ export function useResearchSourceChat({
         // 顶层 `source_ids` 会 422 `extra_forbidden`；wire 只写 query/model_id
         // （Issue #1013 起可选多一个 `selection_context`，仍是显式允许字段）。
         const selectionContext = selectionContextGetterRef.current?.() ?? null
+        // #1731 3b/U1：v6 与选段互斥（后端 v6 禁止 selection_context），
+        // 带选段时抑制版本字段回退 legacy，并按 key 冻结该决定。
+        const negotiatedVersions = negotiatedVersionsFor(
+          input.idempotencyKey,
+          selectionContext !== null,
+        )
         const abort = openResearchChatStream({
           protocol: 'research-session-v1',
           projectId: projectIdRef.current,
@@ -533,7 +540,7 @@ export function useResearchSourceChat({
           request: {
             query: input.query,
             model_id: input.modelId,
-            ...negotiatedVersionsFor(input.idempotencyKey),
+            ...negotiatedVersions,
             ...(selectionContext === null
               ? {}
               : { selection_context: selectionContextToWire(selectionContext) }),
