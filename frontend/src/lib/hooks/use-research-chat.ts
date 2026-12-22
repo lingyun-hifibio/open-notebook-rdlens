@@ -80,6 +80,10 @@ import type {
   NoteContextHandoffState,
 } from '@/lib/research/conversation-machine'
 import { buildSourceScope } from '@/lib/research/c05-request'
+import {
+  frozenNegotiatedRequestVersions,
+  type NegotiatedRequestVersions,
+} from '@/lib/research/request-negotiation'
 import type {
   ResearchChatRequest,
   ResearchContextLevel,
@@ -1321,6 +1325,20 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
     const clearAfterSubmission = options.onClearAfterSubmission
     const runtime = options.runtime
     let cancelled = false
+    // #1731 3b/U1：v6 策略版本字段按 idempotencyKey 冻结——同一提交的
+    // 重连/重试必须复用同一份出站字段与 marker 快照（服务端幂等重放按
+    // 规范化请求体比对）；能力翻转只影响新的幂等键。
+    const frozenNegotiatedVersions = new Map<
+      string,
+      Partial<NegotiatedRequestVersions>
+    >()
+    const negotiatedVersionsFor = (
+      idempotencyKey: string,
+      hasSelectionContext: boolean,
+    ): Partial<NegotiatedRequestVersions> =>
+      frozenNegotiatedRequestVersions(frozenNegotiatedVersions, idempotencyKey, {
+        hasSelectionContext,
+      })
     // PR-5b（Lead 核对 P2-1）：markerRef 必须随会话/认证代次重置，避免上一
     // 会话的 marker 被用于结算当前会话（会话切换后 settle 守卫会因 token 不
     // 匹配而静默跳过，看起来像“永不结算”）。
@@ -1735,6 +1753,17 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
           // 请求 wire 必须是 snake_case 11 键（服务端 extra=forbid/严格键集）。
           request.selection_context = selectionContextToWire(selectionContext)
         }
+        // #1731 3b/U1：能力确认新后端支持 v6 时成对附加版本字段；旧/未知
+        // 能力不发送（旧后端 extra=forbid 422），首页面版本与 marker 一致。
+        // 选段与 v6 互斥（后端 v6 payload 禁止 selection_context，仅 V3 可
+        // 携带）：带选段时抑制版本字段回退 legacy，并按 idempotencyKey 冻结。
+        Object.assign(
+          request,
+          negotiatedVersionsFor(
+            input.idempotencyKey,
+            selectionContext !== null,
+          ),
+        )
         // DESIGN §6.7 / 裁决 D3：marker 必须在开流**之前**落盘（身份完整
         // 先于写入）；写失败不阻断发送，但 panel 需如实提示可查回。
         persistMarker(

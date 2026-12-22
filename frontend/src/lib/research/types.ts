@@ -689,6 +689,13 @@ export interface ResearchChatRequest {
    * 仅 headed 入口接受；缺省 focused（旧客户端兼容）。
    */
   context_level?: ResearchContextLevel
+  /**
+   * #1731 3b/U1：v6 策略版本协商字段（仅 headed global/source 会话提交）。
+   * 仅当 `/models` 明确声明 `scope_capabilities.all_with_note === true` 时
+   * 成对发送；能力未知/旧后端必须省略（旧后端对未知字段 extra=forbid 422）。
+   */
+  request_budget_policy_version?: 'research-budget-v2'
+  scope_policy_version?: 'research-scope-v2'
 }
 
 /** COV-08 §12.1：调用方显式选择相关证据回答或覆盖全部所选来源 */

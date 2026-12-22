@@ -20,9 +20,10 @@
  *   且本地版本对应的记录；旧分支作恢复候选，不自动删除。
  */
 
-import { SESSION_CONTRACT_VERSION } from './session-contract'
+import { SESSION_CONTRACT_VERSION, parseSelectionContext } from './session-contract'
 import type { ResearchAcceptanceState, ResearchSessionRef } from './session-contract'
 import { buildSubmissionKey, canonicalJson, type CanonicalJsonValue } from './session-idempotency'
+import { hasValidRequestVersionFields } from './request-negotiation'
 
 /** 缓存键前缀（02 §6）。 */
 export const SESSION_CACHE_PREFIX = 'rdlens.research.session.v1' as const
@@ -757,6 +758,13 @@ const SUBMISSION_BASE_KEYS = new Set([
   'model_id',
   'context_level',
   'response_language',
+  // #1731 3b/U1：v6 策略版本字段（成对校验；global/source 会话提交均允许，
+  // 旧能力/未协商时省略）。
+  'request_budget_policy_version',
+  'scope_policy_version',
+  // Issue #1013 选段请求字段（wire snake_case 11 键）。与 v6 版本字段互斥：
+  // 携带选段时只能走 legacy（无版本字段），见 hasValidRequestVersionFields。
+  'selection_context',
 ])
 // #1106：work_purpose 只允许 global（source chat 永不发送；D2 边界）。
 const GLOBAL_ONLY_KEYS = new Set(['source_scope', 'note_ids', 'work_purpose'])
@@ -809,6 +817,12 @@ function isCompleteSubmissionBody(
   const allowed = allowedSubmissionKeys(ref.kind)
   for (const key of Object.keys(body)) {
     if (!allowed.has(key)) return false
+  }
+  if (!hasValidRequestVersionFields(body)) return false
+  if ('selection_context' in body) {
+    // 选段 body 必须通过 11 键严格解析（与 wire/后端 additionalProperties
+    // 同形）；frontend 只在非 null 时写入，故显式 null 也不接受。
+    if (!parseSelectionContext(body.selection_context).ok) return false
   }
   if (!isBoundedString(body.session_id, 1, 128) || !SUBMISSION_SESSION_ID_PATTERN.test(body.session_id)) {
     return false

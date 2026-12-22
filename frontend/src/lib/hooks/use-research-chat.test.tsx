@@ -37,6 +37,10 @@ import {
   type ReturnTargetStorage,
 } from '@/lib/research/conversation-machine'
 import type { WireSelectionContext } from '@/lib/research/session-contract'
+import {
+  resetResearchScopeCapabilities,
+  setResearchScopeCapabilities,
+} from '@/lib/research/scope-capabilities'
 
 // UI-03 Red：Chat SSE 流状态机（契约 v0 §9）——乱序/重复事件经由 reducer
 // 去重排序、断线自动按 event_id 重连（Last-Event-ID）、终态恰好一次、
@@ -3230,6 +3234,217 @@ describe('PR-5b（D2/D3）：会话元数据、submission marker 与未结算查
       const user = result.current.turns.find((turn) => turn.role === 'user')
       expect(user?.selectionContext).toMatchObject({ quote: 'world', visibility: 'visible' })
       expect(user?.selectionContextInvalid).toBeUndefined()
+    })
+  })
+
+  describe('#1731 3b/U1：v6 版本协商字段', () => {
+    const V6_REQUEST = {
+      request_budget_policy_version: 'research-budget-v2',
+      scope_policy_version: 'research-scope-v2',
+    }
+
+    beforeEach(() => {
+      resetResearchScopeCapabilities()
+    })
+    afterEach(() => {
+      resetResearchScopeCapabilities()
+    })
+
+    it('能力确认 all_with_note=true：全局会话提交与 marker 持久化体同时携带两个版本字段', () => {
+      setResearchScopeCapabilities({ allWithNote: true, known: true })
+      const streams = openCapture()
+      const h = harness()
+      renderHook(() =>
+        useResearchChat({ projectId: 'proj_1', session: { runtime: h.runtime, ref } }),
+      )
+      act(() => {
+        h.transport.openStream(streamInput)
+      })
+      expect(streams).toHaveLength(1)
+      const request = streams[0].opts.request as unknown as Record<string, unknown>
+      expect(request.request_budget_policy_version).toBe('research-budget-v2')
+      expect(request.scope_policy_version).toBe('research-scope-v2')
+      // 只发一次：每个字段恰好一个键，不做 header/env 旁路。
+      expect(
+        Object.keys(request).filter((key) => key === 'request_budget_policy_version'),
+      ).toHaveLength(1)
+      expect(
+        Object.keys(request).filter((key) => key === 'scope_policy_version'),
+      ).toHaveLength(1)
+      const marker = readSubmissionMarker(scope, authority, ref, 'draft_1')
+      expect(marker?.exactRequestAvailable).toBe(true)
+      const body = marker?.request?.body as Record<string, unknown>
+      expect(body).toMatchObject({
+        ...V6_REQUEST,
+        session_id: 'sess_1',
+        draft_token: 'draft_1',
+        query: 'q1',
+        model_id: 'm-1',
+      })
+    })
+
+    it.each([
+      ['旧后端 all_with_note=false', { allWithNote: false, known: true }],
+      ['能力未知 known=false', { allWithNote: false, known: false }],
+    ] as const)('%s：不发送版本字段且 marker 仍完整持久化', (_label, snapshot) => {
+      setResearchScopeCapabilities(snapshot)
+      const streams = openCapture()
+      const h = harness()
+      renderHook(() =>
+        useResearchChat({ projectId: 'proj_1', session: { runtime: h.runtime, ref } }),
+      )
+      act(() => {
+        h.transport.openStream(streamInput)
+      })
+      expect(streams).toHaveLength(1)
+      const request = streams[0].opts.request as unknown as Record<string, unknown>
+      expect('request_budget_policy_version' in request).toBe(false)
+      expect('scope_policy_version' in request).toBe(false)
+      const marker = readSubmissionMarker(scope, authority, ref, 'draft_1')
+      expect(marker).not.toBeNull()
+      expect(marker?.exactRequestAvailable).toBe(true)
+      const body = marker?.request?.body as Record<string, unknown>
+      expect('request_budget_policy_version' in body).toBe(false)
+      expect('scope_policy_version' in body).toBe(false)
+    })
+
+    it('同一 idempotencyKey 重试/重连冻结协商结果；新 key 重新按当前能力协商', () => {
+      setResearchScopeCapabilities({ allWithNote: true, known: true })
+      const streams = openCapture()
+      const h = harness()
+      renderHook(() =>
+        useResearchChat({ projectId: 'proj_1', session: { runtime: h.runtime, ref } }),
+      )
+      act(() => {
+        h.transport.openStream(streamInput)
+      })
+      expect(streams[0].opts.request).toMatchObject(V6_REQUEST)
+      // 能力翻转后同键重发（重连/重试）：已冻结请求不改写。
+      setResearchScopeCapabilities({ allWithNote: false, known: true })
+      act(() => {
+        h.transport.openStream(streamInput)
+      })
+      expect(streams[1].opts.request).toMatchObject(V6_REQUEST)
+      const markerBody = readSubmissionMarker(scope, authority, ref, 'draft_1')?.request
+        ?.body as Record<string, unknown>
+      expect(markerBody).toMatchObject(V6_REQUEST)
+      // 新 draft/new idempotency key 重新协商：当前为旧能力 → 不带版本字段。
+      act(() => {
+        h.transport.openStream({
+          ...streamInput,
+          draftToken: 'draft_2',
+          idempotencyKey: submissionKeyFor('draft_2'),
+        })
+      })
+      const next = streams[2].opts.request as unknown as Record<string, unknown>
+      expect('request_budget_policy_version' in next).toBe(false)
+      expect('scope_policy_version' in next).toBe(false)
+    })
+
+    it('all_with_note=true 且携带选段：抑制版本字段回退 legacy；marker 与 wire 一致', () => {
+      setResearchScopeCapabilities({ allWithNote: true, known: true })
+      const streams = openCapture()
+      const h = harness()
+      renderHook(() =>
+        useResearchChat({
+          projectId: 'proj_1',
+          session: {
+            runtime: h.runtime,
+            ref,
+            getSelectionContext: () => SELECTION_CAMEL,
+          },
+        }),
+      )
+      act(() => {
+        h.transport.openStream(streamInput)
+      })
+      const request = streams[0].opts.request as unknown as Record<string, unknown>
+      expect(request.selection_context).toEqual(SELECTION_WIRE)
+      expect('request_budget_policy_version' in request).toBe(false)
+      expect('scope_policy_version' in request).toBe(false)
+      const marker = readSubmissionMarker(scope, authority, ref, 'draft_1')
+      expect(marker?.exactRequestAvailable).toBe(true)
+      const body = marker?.request?.body as Record<string, unknown>
+      expect(body.selection_context).toEqual(SELECTION_WIRE)
+      expect('request_budget_policy_version' in body).toBe(false)
+      expect('scope_policy_version' in body).toBe(false)
+    })
+
+    it('同一 idempotencyKey 首次有选段的 legacy 决定被冻结；新 key 无选段恢复 v6', () => {
+      setResearchScopeCapabilities({ allWithNote: true, known: true })
+      const streams = openCapture()
+      const h = harness()
+      let selection: WireSelectionContext | null = SELECTION_CAMEL
+      renderHook(() =>
+        useResearchChat({
+          projectId: 'proj_1',
+          session: {
+            runtime: h.runtime,
+            ref,
+            getSelectionContext: () => selection,
+          },
+        }),
+      )
+      act(() => {
+        h.transport.openStream(streamInput)
+      })
+      expect(streams[0].opts.request).toMatchObject({ selection_context: SELECTION_WIRE })
+      expect('request_budget_policy_version' in (streams[0].opts.request as unknown as Record<string, unknown>)).toBe(false)
+      // 重试时选段消失 + 能力翻转：同键仍复用首次 legacy 决定。
+      selection = null
+      setResearchScopeCapabilities({ allWithNote: false, known: true })
+      act(() => {
+        h.transport.openStream(streamInput)
+      })
+      const retried = streams[1].opts.request as unknown as Record<string, unknown>
+      expect('selection_context' in retried).toBe(false)
+      expect('request_budget_policy_version' in retried).toBe(false)
+      expect('scope_policy_version' in retried).toBe(false)
+      // 新 key、无选段、能力恢复 true → v6。
+      setResearchScopeCapabilities({ allWithNote: true, known: true })
+      act(() => {
+        h.transport.openStream({
+          ...streamInput,
+          draftToken: 'draft_2',
+          idempotencyKey: submissionKeyFor('draft_2'),
+        })
+      })
+      const newKey = streams[2].opts.request as unknown as Record<string, unknown>
+      expect(newKey).toMatchObject(V6_REQUEST)
+      expect('selection_context' in newKey).toBe(false)
+    })
+
+    it('首次无选段冻结 v6 后，同键重试若意外携带选段也不发送 v6 字段', () => {
+      setResearchScopeCapabilities({ allWithNote: true, known: true })
+      const streams = openCapture()
+      const h = harness()
+      let selection: WireSelectionContext | null = null
+      renderHook(() =>
+        useResearchChat({
+          projectId: 'proj_1',
+          session: {
+            runtime: h.runtime,
+            ref,
+            getSelectionContext: () => selection,
+          },
+        }),
+      )
+      act(() => {
+        h.transport.openStream(streamInput)
+      })
+      expect(streams[0].opts.request).toMatchObject(V6_REQUEST)
+      selection = SELECTION_CAMEL
+      act(() => {
+        h.transport.openStream(streamInput)
+      })
+      const replay = streams[1].opts.request as unknown as Record<string, unknown>
+      expect(replay.selection_context).toEqual(SELECTION_WIRE)
+      expect('request_budget_policy_version' in replay).toBe(false)
+      expect('scope_policy_version' in replay).toBe(false)
+      const markerBody = readSubmissionMarker(scope, authority, ref, 'draft_1')?.request
+        ?.body as Record<string, unknown>
+      expect(markerBody.selection_context).toEqual(SELECTION_WIRE)
+      expect('request_budget_policy_version' in markerBody).toBe(false)
     })
   })
 })

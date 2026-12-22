@@ -570,6 +570,75 @@ describe('session-cache: review 补证（编码分区 / quota 优先级 / 写入
         { storage },
       ).ok,
     ).toBe(true)
+    // #1731 3b/U1：v6 版本字段必须成对且字面值正确（缺一/错值不得复用）。
+    reject(withBody({ request_budget_policy_version: 'research-budget-v2' }))
+    reject(withBody({ scope_policy_version: 'research-scope-v2' }))
+    reject(
+      withBody({
+        request_budget_policy_version: 'research-budget-v1',
+        scope_policy_version: 'research-scope-v2',
+      }),
+    )
+    reject(
+      withBody({
+        request_budget_policy_version: 'research-budget-v2',
+        scope_policy_version: 'research-scope-v1',
+      }),
+    )
+    expect(
+      writeSubmissionMarker(
+        scope,
+        globalRef,
+        withBody({
+          request_budget_policy_version: 'research-budget-v2',
+          scope_policy_version: 'research-scope-v2',
+        }),
+        { storage },
+      ).ok,
+    ).toBe(true)
+    // Issue #1013 选段字段：无版本字段的合法旧路径允许持久化（与 wire 同形）。
+    const selectionBody = {
+      source_id: 'src_1',
+      document_id: 'doc_1',
+      document_version: 'v3',
+      chunk_id: 'chunk_1',
+      chunk_ordinal: 2,
+      page_idx: 0,
+      start_offset: 6,
+      end_offset: 11,
+      quote: 'world',
+      quote_hash:
+        '486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7',
+      content_hash: 'a'.repeat(64),
+    }
+    expect(
+      writeSubmissionMarker(
+        scope,
+        globalRef,
+        withBody({ selection_context: selectionBody }),
+        { storage },
+      ).ok,
+    ).toBe(true)
+    // 坏形状/显式 null 选段体拒绝复用。
+    reject(withBody({ selection_context: null }))
+    reject(
+      withBody({
+        selection_context: { ...selectionBody, extra_field: true },
+      }),
+    )
+    reject(
+      withBody({
+        selection_context: { ...selectionBody, end_offset: 12 },
+      }),
+    )
+    // v6 版本字段与选段互斥（后端 v6 禁止 selection_context）。
+    reject(
+      withBody({
+        selection_context: selectionBody,
+        request_budget_policy_version: 'research-budget-v2',
+        scope_policy_version: 'research-scope-v2',
+      }),
+    )
     // 不完整的 wire body：缺必填字段即不得声明 exactRequestAvailable
     reject(
       withRequest({
