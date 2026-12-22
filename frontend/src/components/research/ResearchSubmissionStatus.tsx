@@ -193,7 +193,9 @@ export function ResearchSubmissionStatus({
         <button type="button" className="underline" onClick={onLookup}>
           {t('research.submission.lookup')}
         </button>
-        {submissionView.kind === 'outcome_unknown' && onRetryManually ? (
+        {(submissionView.kind === 'outcome_unknown'
+          || (submissionView.kind === 'terminal' && submissionView.outcome === 'failed'))
+          && onRetryManually ? (
           <button type="button" className="underline" onClick={onRetryManually}>
             {t('research.submission.manualRetry')}
           </button>

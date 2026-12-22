@@ -513,6 +513,7 @@ export function useResearchSourceChat({
           editorIntentHash: input.editorIntentHash,
           idempotencyKey: input.idempotencyKey,
           lastEventId: input.lastEventId,
+          contextLevel: input.contextLevel ?? 'focused',
           request: {
             query: input.query,
             model_id: input.modelId,

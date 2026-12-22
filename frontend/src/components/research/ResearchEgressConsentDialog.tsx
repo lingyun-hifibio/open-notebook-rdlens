@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { useResearchGlobalModel } from '@/lib/hooks/use-research-global-model'
+import { modelProviderIsExternal } from '@/lib/research/context-capabilities'
 
 /**
  * Research 根级外发确认弹窗（Issue #243 GMOD-FE-01，计划 §6.8）。
@@ -49,17 +50,24 @@ export function ResearchEgressConsentDialog() {
 
   // RWV2-42：Model 行文案。目录命中 → 名称(+provider) + Local/External
   // 身份；目录缺失/查询失败 → 仅 id + unavailable 标记（不猜测身份）。
+  // LOW-4：身份三态只认 provider_is_external（R17）；未知不标 Local/External。
+  // R18 下 Research 入口不再打开本弹窗（needsConsent 恒 false），此渲染仅保留
+  // 旧入口兼容，不因旧 data_egress 语义阻断。
+  const pendingModelExternal =
+    pendingModel === null ? null : modelProviderIsExternal(pendingModel)
+  const pendingModelIdentity =
+    pendingModelExternal === true
+      ? ` (${t('research.globalModel.external')})`
+      : pendingModelExternal === false
+        ? ` (${t('research.globalModel.local')})`
+        : ''
   const modelLabel =
     pendingModelId === null
       ? null
       : pendingModel !== null
         ? `${pendingModel.display_name || pendingModel.model_id}${
             pendingModel.provider_id ? ` · ${pendingModel.provider_id}` : ''
-          } (${t(
-            pendingModel.data_egress === true
-              ? 'research.globalModel.external'
-              : 'research.globalModel.local',
-          )})`
+          }${pendingModelIdentity}`
         : `${pendingModelId} (${t('research.globalModel.unavailable')})`
 
   return (

@@ -315,6 +315,7 @@ export function TargetConversation({
             refreshMarkerLookups={conversation.refreshMarkerLookups}
             onSendSession={async () => false}
             onNewSession={onNewConversation}
+            onAdjustScope={onCompactScopeChipActivate}
             onDraftChange={(text) => conversation.editor.setDraftText(text)}
             onRetrySave={() => void conversation.editor.retrySave()}
             hideComposer
@@ -329,6 +330,11 @@ export function TargetConversation({
                 ? (query) => conversation.sendWithPurpose(query, 'exploration')
                 : undefined
             }
+            onRetryTurn={(turn, retryText) => conversation.retryTurn(retryText, turn)}
+            canRetryTurn={conversation.canRetryTurn}
+            onRetrySubmission={() => {
+              void conversation.retrySubmission()
+            }}
             prefill={purposePrefill}
             showCoverageScopeSelector={false}
             showSessionScopeBar={false}
@@ -338,7 +344,10 @@ export function TargetConversation({
             confirmedModelId={conversation.confirmedModelId}
             onNoteContextResubmit={(turn) => {
               const query = noteContextResubmitQuery(turn)
-              if (query.trim() !== '') void conversation.send(query)
+              // #1731 HIGH-3：交接重提沿用该轮冻结档位（不读当前 composer 选择）。
+              if (query.trim() !== '') {
+                void conversation.sendWithContextLevel(query, turn.contextLevel ?? null)
+              }
             }}
             onOpenNoteContextJob={(_jobId, trigger) => {
               onOpenRightPane('tasks', trigger)
@@ -399,6 +408,14 @@ export function TargetConversation({
             purposeInferenceAvailable={conversation.purposeInferenceAvailable}
             purposeMenuOpen={purposeMenuOpen}
             onPurposeMenuOpenChange={setPurposeMenuOpen}
+            contextLevel={conversation.contextLevel}
+            allowedContextLevels={conversation.allowedContextLevels}
+            onContextLevelChange={conversation.setContextLevel}
+            contextLevelBlockedText={conversation.contextLevelBlockedText}
+            confirmedModel={conversation.confirmedModel}
+            historyTurnCount={
+              conversation.turns.filter((turn) => turn.role === 'user').length
+            }
           />
         </div>
       </div>

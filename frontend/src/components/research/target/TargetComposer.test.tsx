@@ -15,7 +15,12 @@ import { ResearchScopeProvider, useResearchScope } from '@/lib/research/scope'
 import { createEditorState } from '@/lib/research/editor-machine'
 import { TargetComposer } from './TargetComposer'
 import type { UseResearchEditorResult } from '@/lib/hooks/use-research-editor'
-import type { EditorSnapshot, ResearchWorkPurpose } from '@/lib/research/types'
+import type {
+  EditorSnapshot,
+  ResearchContextLevel,
+  ResearchModelOption,
+  ResearchWorkPurpose,
+} from '@/lib/research/types'
 import { deriveResearchDraftGate } from '../ResearchDraftComposer'
 
 // W1 #1106 PR-B（UI-11）：composer「本次用途」专属测试——
@@ -59,6 +64,12 @@ function Harness({
   secondaryBlockedReason = null,
   mindMapAvailable = false,
   mindMapBlockedReason = null,
+  contextLevel = 'focused',
+  allowedContextLevels = ['focused'],
+  onContextLevelChange = vi.fn(),
+  contextLevelBlockedText = null,
+  confirmedModel = null,
+  historyTurnCount = 0,
 }: {
   capability?: boolean
   initialPurpose?: ResearchWorkPurpose | null
@@ -78,6 +89,12 @@ function Harness({
   secondaryBlockedReason?: string | null
   mindMapAvailable?: boolean
   mindMapBlockedReason?: string | null
+  contextLevel?: ResearchContextLevel
+  allowedContextLevels?: readonly ResearchContextLevel[]
+  onContextLevelChange?: (level: ResearchContextLevel) => void
+  contextLevelBlockedText?: string | null
+  confirmedModel?: ResearchModelOption | null
+  historyTurnCount?: number
 }) {
   const [purpose, setPurpose] = useState<ResearchWorkPurpose | null>(initialPurpose)
   const [open, setOpen] = useState(initialMenuOpen)
@@ -121,6 +138,12 @@ function Harness({
       purposeInferenceAvailable={capability}
       purposeMenuOpen={open}
       onPurposeMenuOpenChange={setOpen}
+      contextLevel={contextLevel}
+      allowedContextLevels={allowedContextLevels}
+      onContextLevelChange={onContextLevelChange}
+      contextLevelBlockedText={contextLevelBlockedText}
+      confirmedModel={confirmedModel}
+      historyTurnCount={historyTurnCount}
       compact={compact}
     />
     </>
@@ -725,5 +748,110 @@ describe('TargetComposer · T5 次级操作可访问原因', () => {
     expect(mindMap).toBeEnabled()
     expect(mindMap).not.toHaveAttribute('aria-describedby')
     expect(mindMap).not.toHaveAttribute('title')
+  })
+})
+
+describe('TargetComposer · #1731 R12 上下文档位', () => {
+  it('旧契约仅 focused：只显示一个档位按钮且选中', () => {
+    renderComposer()
+    const group = screen.getByTestId('rdlens-target-context-level')
+    expect(group).toHaveAttribute('data-context-level', 'focused')
+    expect(screen.getByTestId('rdlens-target-context-level-focused')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByTestId('rdlens-target-context-level-document')).toBeNull()
+    expect(screen.getByTestId('rdlens-target-context-level-summary')).toHaveTextContent(
+      'research.target.composer.contextLevel.summaryFocused',
+    )
+  })
+
+  it('后端声明 document：点击切换并回调 onContextLevelChange', () => {
+    const onChange = vi.fn()
+    renderComposer({
+      contextLevel: 'focused',
+      allowedContextLevels: ['focused', 'document'],
+      onContextLevelChange: onChange,
+    })
+    // #1731 LOW-4：all 范围下 Document 禁用；先选定单篇（非 all）再切换。
+    fireEvent.click(screen.getByTestId('harness-pin-single'))
+    const doc = screen.getByTestId('rdlens-target-context-level-document')
+    expect(doc).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(doc)
+    expect(onChange).toHaveBeenCalledWith('document')
+  })
+
+  it('#1731 LOW-4：all 范围下 Document 按钮禁用并给出原因；选定具体文献后启用', () => {
+    renderComposer({
+      contextLevel: 'focused',
+      allowedContextLevels: ['focused', 'document'],
+    })
+    const doc = screen.getByTestId('rdlens-target-context-level-document')
+    expect(doc).toBeDisabled()
+    expect(doc).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByTestId('rdlens-target-context-level-blocked')).toHaveTextContent(
+      'research.target.composer.contextLevel.allDisabledHint',
+    )
+    fireEvent.click(screen.getByTestId('harness-pin-single'))
+    expect(screen.getByTestId('rdlens-target-context-level-document')).toBeEnabled()
+    expect(screen.queryByTestId('rdlens-target-context-level-blocked')).toBeNull()
+  })
+
+  it('#1731 MEDIUM-1：提交前显示当前模型窗口与预算方式（随档位更新）', () => {
+    renderComposer({
+      contextLevel: 'focused',
+      allowedContextLevels: ['focused', 'document'],
+      confirmedModel: { model_id: 'm1', context_window: 128000, interactive_input_cap: 0 },
+      historyTurnCount: 3,
+    })
+    const plan = screen.getByTestId('rdlens-target-context-plan')
+    expect(plan).toHaveAttribute('data-plan-level', 'focused')
+    expect(plan).toHaveAttribute('data-plan-window', '128000')
+    expect(plan).toHaveAttribute('data-plan-budget', 'research.target.composer.contextLevel.plan.budgetAutomatic')
+    expect(plan.getAttribute('data-plan-context')).toContain(
+      'research.target.composer.contextLevel.plan.snippets',
+    )
+    expect(plan.getAttribute('data-plan-context')).toContain(
+      'research.target.composer.contextLevel.plan.history',
+    )
+  })
+
+  it('#1731 MEDIUM-1：显式预算上限与 document 档位计划上下文', () => {
+    renderComposer({
+      contextLevel: 'document',
+      allowedContextLevels: ['focused', 'document'],
+      confirmedModel: { model_id: 'm1', context_window: 128000, interactive_input_cap: 32000 },
+      historyTurnCount: 3,
+    })
+    const plan = screen.getByTestId('rdlens-target-context-plan')
+    expect(plan).toHaveAttribute(
+      'data-plan-budget',
+      'research.target.composer.contextLevel.plan.budgetExplicit',
+    )
+    expect(plan).toHaveAttribute('data-plan-level', 'document')
+    expect(plan.getAttribute('data-plan-context')).toContain(
+      'research.target.composer.contextLevel.plan.fullDocument',
+    )
+    expect(plan.getAttribute('data-plan-context')).toContain(
+      'research.target.composer.contextLevel.plan.notes',
+    )
+    expect(plan.getAttribute('data-plan-context')).toContain(
+      'research.target.composer.contextLevel.plan.history',
+    )
+  })
+
+  it('document 选中时摘要显示 document；阻断提示单独渲染', () => {
+    renderComposer({
+      contextLevel: 'document',
+      allowedContextLevels: ['focused', 'document'],
+      contextLevelBlockedText: 'all+document 不可用',
+    })
+    expect(screen.getByTestId('rdlens-target-context-level-summary')).toHaveTextContent(
+      'research.target.composer.contextLevel.summaryDocument',
+    )
+    expect(screen.getByTestId('rdlens-target-context-level-blocked')).toHaveTextContent(
+      'all+document 不可用',
+    )
+    expect(screen.getByTestId('rdlens-target-context-level-document')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
   })
 })

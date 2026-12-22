@@ -135,6 +135,9 @@ describe('ResearchSubmissionStatus（§6.7 提交状态与恢复）', () => {
         reasonCodes: ['context_limit_exceeded'],
         requiredContextMissing: true,
         measurementScope: 'unknown',
+        budget: null,
+        usage: null,
+        verifiedRoute: null,
       },
     })
     expect(screen.getByTestId('research-context-report')).toBeInTheDocument()

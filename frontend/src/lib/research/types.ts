@@ -446,13 +446,30 @@ export interface ResearchModelOption {
   display_name?: string | null
   provider_id?: string | null
   context_window?: number | null
+  /**
+   * #1731 MEDIUM-1：Direct 输入预算上限（0 = 未声明上限/自动；缺失/null =
+   * 未知）。提交前预算方式展示只读此事实，不自行猜测。
+   */
+  interactive_input_cap?: number | null
   /** Issue #202 Phase 3b：data_egress=true 表示外部模型（本地恒 false） */
   data_egress?: boolean | null
   /**
    * #243 GMOD §5.2：Search 交互式上下文档位（服务端真实能力，前端不得
    * 按 provider/data_egress 自行猜测）。外部模型恒 ['focused']。
    */
-  interactive_context_levels?: ResearchContextLevel[]
+  interactive_context_levels?: ResearchPreviewContextLevel[]
+  /**
+   * #1731 R17（加性）：外部 provider 事实（唯一依据；禁止用 data_egress 推断）。
+   * 缺失/畸形按 false（fail-closed）。
+   */
+  provider_is_external?: boolean | null
+  /** #1731 R14（加性）：后端是否声明支持 Chat document 档位；缺失按 false。 */
+  supports_document_context?: boolean | null
+  /**
+   * #1731 R14（加性）：按入口声明的已接通上下文档位。
+   * `chat` 缺失/畸形按 ['focused']（fail-closed）。
+   */
+  entry_context_levels?: { chat?: unknown } | null
 }
 
 /**
@@ -464,6 +481,11 @@ export interface ResearchModelOption {
 export interface ResearchCapabilities {
   /** 后端 research_coverage_enabled 真值；仅 true 允许提交 all_selected */
   coverage_all_selected?: unknown
+  /**
+   * #1731 R12（加性）：范围能力协商。仅
+   * `scope_capabilities.all_with_note === true` 允许 all+Note 组合。
+   */
+  scope_capabilities?: unknown
   /** PR5（B1）：C-05 能力块（加性；缺失/畸形按不可用处理，不降级） */
   c05?: unknown
   /**
@@ -571,8 +593,14 @@ export function localModelCapabilityFrom(
   }
 }
 
-/** Search 交互式上下文档位（服务端能力声明子集） */
-export type ResearchContextLevel = 'focused' | 'document' | 'workspace'
+/**
+ * #1731 LOW-3：headed Chat 入口契约只承认 focused/document（workspace 越界）。
+ * 预览/偏好等旧服务端字段仍可能下发 workspace，见 `ResearchPreviewContextLevel`。
+ */
+export type ResearchContextLevel = 'focused' | 'document'
+
+/** 旧服务端能力/偏好枚举（含 workspace）；不得用于 Chat 提交/冻结。 */
+export type ResearchPreviewContextLevel = ResearchContextLevel | 'workspace'
 
 /** Issue #202 Phase 3b：Workspace 外发确认（§6.3 GET 契约形状） */
 export interface ResearchEgressConsent {
@@ -605,7 +633,7 @@ export interface ResearchEgressConsentResponse {
 /** Workspace 执行偏好（§6.2 GET/PUT execution-preferences 契约形状） */
 export interface ResearchExecutionPreferences {
   project_id: string
-  default_context_level: 'focused' | 'document' | 'workspace'
+  default_context_level: ResearchPreviewContextLevel
   preferred_model_id: string | null
   updated_by: number | null
   updated_at: string | null
@@ -656,6 +684,11 @@ export interface ResearchChatRequest {
    * 成功后后续轮省略（服务端以会话绑定行判定首轮是否已受理）。
    */
   first_turn_idempotency_key?: string
+  /**
+   * #1731 HIGH-3：legacy 提交冻结的 Chat 上下文档位（focused/document）。
+   * 仅 headed 入口接受；缺省 focused（旧客户端兼容）。
+   */
+  context_level?: ResearchContextLevel
 }
 
 /** COV-08 §12.1：调用方显式选择相关证据回答或覆盖全部所选来源 */
@@ -1278,8 +1311,41 @@ export interface ResearchAcceptedReceiptWire {
  * `context_report` wire 形状（第一批 v1；第三批 §6.9/§9.5）。投影与渲染分别归
  * `session-contract.parse*` 与 PR-5b；本文件只声明 wire 字段，便于 SSE 解析。
  */
+export interface ResearchContextBudgetWire {
+  budget_version: string
+  effective_window_tokens: number
+  declared_max_completion_tokens: number
+  interactive_input_cap: number
+  output_target_tokens: number
+  effective_output_tokens: number
+  required_input_estimate: number
+  frozen_history_tokens: number
+  evidence_budget: number
+  effective_input_cap_static_reference: number | null
+}
+
+export interface ResearchContextUsageWire {
+  observed_model_calls: number
+  measured_input_tokens: number | null
+  measured_output_tokens: number | null
+  estimated: boolean
+}
+
+export interface ResearchVerifiedRouteWire {
+  route_id: string
+  config_revision: string
+  config_fingerprint: string
+  verified_window_tokens: number
+  bound_model_revision: string
+  bound_provider_revision: string
+  tokenizer_profile: string
+  estimate_rule: string
+  verified_at: string
+  evidence_ref: string
+}
+
 export interface ResearchContextReportWire {
-  version: 1
+  version: 1 | 2
   status: 'complete' | 'trimmed' | 'blocked' | 'unknown'
   history: {
     available_turns: number | null
@@ -1296,6 +1362,10 @@ export interface ResearchContextReportWire {
   reason_codes: string[]
   required_context_missing: boolean
   measurement_scope: 'final_reasoning_call' | 'unknown'
+  /** v2（#1731 R14）：v1 报告无这些键；缺失按 null 投影。 */
+  budget?: ResearchContextBudgetWire | null
+  usage?: ResearchContextUsageWire | null
+  verified_route?: ResearchVerifiedRouteWire | null
 }
 
 // ── 搜索记录回访 wire（Issue #1014；D1-F 主单 §2.4/§2.6） ──

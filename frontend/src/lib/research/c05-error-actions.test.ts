@@ -52,6 +52,31 @@ describe('classifyC05Error（对象 detail）', () => {
     expect(d.action).toBe('reselect_sources')
   })
 
+  it('#1731：新版档位/预算/Note 交接码按本地动作表分类', () => {
+    const d = classifyC05Error(axiosError(422, { detail: {
+      code: 'research_context_level_not_enabled', message: 'x',
+    } }))
+    expect(d.acceptance).toBe('not_accepted')
+    expect(d.action).toBe('show_unavailable')
+    expect(d.retryable).toBe(false)
+
+    const notes = classifyC05Error(axiosError(422, { detail: {
+      code: 'scope_all_with_notes', message: 'x',
+    } }))
+    expect(notes.action).toBe('reselect_sources')
+
+    const budget = classifyC05Error(axiosError(422, { detail: {
+      code: 'research_output_budget_insufficient', message: 'x',
+    } }))
+    expect(budget.action).toBe('show_validation')
+
+    const handoff = classifyC05Error(axiosError(409, { detail: {
+      code: 'note_context_model_mismatch', message: 'x',
+    } }))
+    expect(handoff.acceptance).toBe('not_accepted')
+    expect(handoff.action).toBe('show_conflict')
+  })
+
   it('未登记的对象码 → unknown + stop_and_confirm + recognised=false', () => {
     const d = classifyC05Error(axiosError(503, { detail: {
       code: 'quota_unavailable', message: 'x', retryable: false,

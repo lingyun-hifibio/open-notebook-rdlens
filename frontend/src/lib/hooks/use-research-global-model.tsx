@@ -31,6 +31,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -42,21 +43,19 @@ import {
   RESEARCH_MUTATION_OPTIONS,
   adminReadonlyResearchIdentity,
   ownerResearchIdentity,
-  researchEgressConsentIdentityKey,
   researchExecutionPreferencesIdentityKey,
   researchIdentityEquals,
   researchModelCatalogIdentityKey,
   type ResearchQueryIdentity,
 } from '@/lib/api/query-client'
 import {
-  acknowledgeExternalEgressConsent,
   getExecutionPreferences,
   getExternalEgressConsent,
   listModels,
   patchExecutionPreferences,
 } from '@/lib/research/api'
 import type {
-  ResearchContextLevel,
+  ResearchPreviewContextLevel,
   ResearchEgressConsentResponse,
   ResearchModelOption,
 } from '@/lib/research/types'
@@ -65,6 +64,11 @@ import {
   localModelCapabilityFrom,
 } from '@/lib/research/types'
 import { readMindMapCapabilities } from '@/lib/research/mind-map'
+import { allWithNoteAllowed, modelProviderIsExternal } from '@/lib/research/context-capabilities'
+import {
+  acquireResearchScopeCapabilities,
+  setResearchScopeCapabilities,
+} from '@/lib/research/scope-capabilities'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 
 export type ResearchModelAvailability = 'available' | 'unavailable' | 'none'
@@ -104,9 +108,9 @@ export interface UseResearchGlobalModelResult {
   draftModelId: string | null
   setDraftModelId: (modelId: string | null) => void
   /** 服务端 default_context_level（Search 初始档位） */
-  searchContextDefault: ResearchContextLevel
+  searchContextDefault: ResearchPreviewContextLevel
   /** Search 局部档位的已保存默认值持久化（只 PATCH context） */
-  saveSearchContext: (level: ResearchContextLevel) => Promise<void>
+  saveSearchContext: (level: ResearchPreviewContextLevel) => Promise<void>
   saveModel: () => Promise<void>
   clearModel: () => Promise<void>
   isSavingModel: boolean
@@ -130,7 +134,11 @@ export interface UseResearchGlobalModelResult {
   mindMapNodeChat: boolean
   /** confirmed 模型条目；unavailable（目录中消失）时为 null */
   confirmedModel: ResearchModelOption | null
-  confirmedModelIsExternal: boolean
+  /**
+   * R17/HIGH-5：外部模型三态事实——true 外部 / false 本地 / null 未知
+   * （旧 payload 缺 `provider_is_external`）。未知不得误拦也不得标为 Local。
+   */
+  confirmedModelIsExternal: boolean | null
   confirmedModelAvailability: ResearchModelAvailability
   /** 所有新生成入口的统一闸门：有可用模型、非保存中、非 Admin 只读 */
   canExecute: boolean
@@ -234,44 +242,11 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
   const preferencesKey = researchIdentity
     ? researchExecutionPreferencesIdentityKey(researchIdentity)
     : QUERY_KEYS.researchExecutionPreferences(projectId)
-  const consentKey = researchIdentity
-    ? researchEgressConsentIdentityKey(researchIdentity)
-    : QUERY_KEYS.researchEgressConsent(projectId)
 
   const [draftModelId, setDraftModelId] = useState<string | null>(null)
   const [saveModelError, setSaveModelError] = useState<string | null>(null)
-  const [consentError, setConsentError] = useState<string | null>(null)
-  const [isConsentPromptOpen, setIsConsentPromptOpen] = useState(false)
-  const [isConsentInFlight, setIsConsentInFlight] = useState(false)
-  /** §6.8 single-flight：同一时刻只允许一个确认流程在途 */
-  const consentInFlightRef = useRef(false)
-  /**
-   * RWV2-11（K10）：确认前登记的「执行体 + 模型快照 + 派发 Scope 摘要」单
-   * 记录——三者同生共死，取消/确认成功时整体丢弃，杜绝 Scope 摘要陈标
-   * 泄漏到下一次未登记派发（SourceChat/Insights/Transformation 等）。
-   */
-  interface PendingConsentRegistration {
-    operation: GuardedOperation<unknown>
-    modelId: string
-    scopeLabel: string | null
-    /**
-     * PR5（D-22）：登记必须冻结**完整派发意图**，不只是模型快照 + Scope 摘要。
-     * 若请求信封与幂等键在确认之后才构造，取消/重试就会换键——而 D-13 表①
-     * 要求"未完成发出"时保留原键，同意流程会因此成为幂等漏洞。
-     */
-    contract: 'v1' | 'c05-v1' | null
-    /** 冻结的请求信封（确认后**只用它**派发） */
-    envelope: Readonly<Record<string, unknown>> | null
-    /** 冻结的幂等键（确认后**只用它**派发；取消不得清除） */
-    idempotencyKey: string | null
-    /** 登记时捕获的认证身份（ACK 后/派发前复核；变化即不派发） */
-    identity: ResearchQueryIdentity | null
-    /** 未派发/已派发通知（释放 submit hold 用） */
-    onCompletion?: (completion: GuardedOperationCompletion) => void
-  }
-  const pendingRegistrationRef = useRef<PendingConsentRegistration | null>(null)
 
-  // Provider 卸载（登出/会话结束）后，迟到的 ACK/执行不得再触发执行体。
+  // Provider 卸载（登出/会话结束）后，迟到的异步结果不得再触发执行体。
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -326,16 +301,30 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
     refetchOnWindowFocus: true,
   })
 
-  const consentQuery = useQuery({
-    queryKey: consentKey,
-    queryFn: () => getExternalEgressConsent(projectId),
-    enabled: !!projectId,
-    refetchOnWindowFocus: true,
-  })
+  // R17：scope_capabilities 随模型目录同一次 GET models 下发；同步到模块级
+  // 快照供 Scope 组件读取（Scope 不在 Provider React 子树内或独立渲染时
+  // 也能拿到同一份能力；缺失/非法 fail-closed false）。
+  const scopeAllWithNote = useMemo(
+    () => allWithNoteAllowed(modelsQuery.data?.capabilities),
+    [modelsQuery.data],
+  )
+  // HIGH-2：多实例安全——任一 model hook 卸载不得清空其它实例提供的能力；
+  // 只有最后一个发布者释放才回到未知态。能力未成功返回前保持未知（不归一
+  // 已持久化的 all+Note）。
+  const capabilityOwnerId = useId()
+  useEffect(() => acquireResearchScopeCapabilities(capabilityOwnerId), [capabilityOwnerId])
+  useEffect(() => {
+    if (!modelsQuery.isSuccess) return
+    setResearchScopeCapabilities({ allWithNote: scopeAllWithNote, known: true })
+  }, [modelsQuery.isSuccess, scopeAllWithNote])
 
   const confirmedModelId = preferencesQuery.data?.preferred_model_id ?? null
-  const searchContextDefault =
-    preferencesQuery.data?.default_context_level ?? 'focused'
+  // LOW-3：服务端旧偏好可能仍带 workspace；Chat 入口只承认 focused/document。
+  const searchContextDefault: ResearchPreviewContextLevel =
+    preferencesQuery.data?.default_context_level === 'document' ||
+    preferencesQuery.data?.default_context_level === 'workspace'
+      ? preferencesQuery.data.default_context_level
+      : 'focused'
 
   // draft 初始为 null；首次拿到服务端偏好后镜像 confirmed（用户尚未操作）。
   // 之后 draft 完全由用户驱动；保存失败回滚到 confirmed（§6.1）。
@@ -345,20 +334,12 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
     setDraftModelId(preferencesQuery.data?.preferred_model_id ?? null)
   }, [draftTouched, preferencesQuery.data, preferencesQuery.isSuccess])
 
-  // §6.8 第 6 步：切换 model/provider 时 refetch consent，不复用旧 destination
-  const refetchConsent = useCallback(() => {
-    void queryClient.invalidateQueries({
-      queryKey: consentKey,
-    })
-  }, [projectId, queryClient])
-
   const setDraft = useCallback(
     (modelId: string | null) => {
       setDraftTouched(true)
       setDraftModelId(modelId)
-      refetchConsent()
     },
-    [refetchConsent],
+    [],
   )
 
   // 模型保存与 Search 上下文保存是两个独立 mutation：isSavingModel 只反映
@@ -450,7 +431,7 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
   }, [isAdminReadonly, isIdentityCurrent, modelPatch])
 
   const saveSearchContext = useCallback(
-    async (level: ResearchContextLevel): Promise<void> => {
+    async (level: ResearchPreviewContextLevel): Promise<void> => {
       if (isAdminReadonly) return
       // 只 PATCH default_context_level，不触碰模型（不变量 8）
       await contextPatch.mutateAsync({
@@ -463,7 +444,9 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
 
   const confirmedModel =
     models.find((model) => model.model_id === confirmedModelId) ?? null
-  const confirmedModelIsExternal = confirmedModel?.data_egress === true
+  // R17：外发判定只看 provider_is_external（data_egress 只表达模型数据属性，
+  // 不再用于 UI 的「外部 Provider」语义）。
+  const confirmedModelIsExternal = modelProviderIsExternal(confirmedModel)
 
   const confirmedModelAvailability: ResearchModelAvailability =
     confirmedModelId === null
@@ -473,8 +456,9 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
         : 'available'
 
   const isSavingModel = modelPatch.isPending
-  const isLoadingModel =
-    modelsQuery.isLoading || preferencesQuery.isLoading || consentQuery.isLoading
+  // R18：等待态只看模型目录与执行偏好；不再等待/请求 consent（已解除外发
+  // 确认阻断，Research workspace 不限制外发范围）。
+  const isLoadingModel = modelsQuery.isLoading || preferencesQuery.isLoading
 
   const blockedReason: ResearchModelBlockedReason = isAdminReadonly
     ? 'admin-readonly'
@@ -487,126 +471,25 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
           : confirmedModelAvailability === 'unavailable'
             ? 'unavailable'
             // #813：shared 下已确认本地模型 → 禁用且展示后端文案；外部模型
-            // 在 shared 下仍可用（产品目标），不得误拦。
-            : localModelUnavailable && !confirmedModelIsExternal
+            // 在 shared 下仍可用（产品目标），不得误拦。HIGH-5：身份未知
+            // （旧 payload 无 provider_is_external）不得据此误拦。
+            : localModelUnavailable && confirmedModelIsExternal === false
               ? 'local-unavailable-shared-gpu'
               : 'none'
   const canExecute = blockedReason === 'none'
 
-  // Research workspace 不限制数据外发范围，也不再要求外发确认。
-  // 后端只保留外部调用能力与模型/Provider 可用性检查。
+  // R18：Research workspace 不限制数据外发范围，不再要求外发确认；以下
+  // consent 字段仅为消费方兼容保留（恒 false / null / no-op）。
   const needsConsent = false
 
-  const cancelConsent = useCallback(() => {
-    // 已在途的确认不可取消（避免半执行），只丢弃尚未开始的登记
-    if (isConsentInFlight) return
-    // 不变量 9：取消不创建/不改变任何执行状态；单记录整体丢弃（K10）。
-    // PR-1：显式通知「执行未发生」（DESIGN L200/L1120），调用方释放 hold。
-    const discarded = pendingRegistrationRef.current
-    pendingRegistrationRef.current = null
-    setIsConsentPromptOpen(false)
-    setConsentError(null)
-    discarded?.onCompletion?.({
-      dispatched: false,
-      reason: 'cancelled',
-      modelId: discarded.modelId,
-    })
-  }, [isConsentInFlight])
-
-  // RWV2-42（评审 R7-1）：登记后当前权威模型被改变（跨标签页 / focus
-  // refetch）时，弹窗行与最终派发将不一致（Model 行=登记模型，目的地/
-  // 类别=新模型 scope）→ 自动取消本次登记（零副作用，用户重试重新走
-  // 确认）。ack 在途时跳过（cancelConsent 本身 no-op）。服务端 dispatch
-  // gate（consent_scope_changed 403）仍是最终安全网。
-  useEffect(() => {
-    if (!isConsentPromptOpen || isConsentInFlight) return
-    const registration = pendingRegistrationRef.current
-    if (!registration) return
-    // PR-1：登记身份随 token refresh/viewer 变化失效——确认后不得用新 token
-    // 派发旧意图；显式通知「执行未发生」，不依赖 confirmConsent 的 ACK 后复核。
-    if (!researchIdentityEquals(registration.identity, identityRef.current)) {
-      pendingRegistrationRef.current = null
-      setIsConsentPromptOpen(false)
-      setConsentError(null)
-      registration.onCompletion?.({
-        dispatched: false,
-        reason: 'identity-changed',
-        modelId: registration.modelId,
-      })
-      return
-    }
-    if (confirmedModelId !== registration.modelId) {
-      cancelConsent()
-    }
-  }, [cancelConsent, confirmedModelId, isConsentInFlight, isConsentPromptOpen])
-
-  const confirmConsent = useCallback(async (): Promise<void> => {
-    if (!isConsentPromptOpen || consentInFlightRef.current) return
-    consentInFlightRef.current = true
-    setIsConsentInFlight(true)
-    // ACK 派发时捕获身份：ACK 在途换代时结果不得写进新代 consent 缓存。
-    const ackIdentity = identityRef.current
-    let acknowledged = false
-    try {
-      // acknowledge 的响应即服务端权威 consent 状态（§6.8 第 4 步）
-      const updated = await acknowledgeExternalEgressConsent(projectId)
-      if (isIdentityCurrent(ackIdentity)) {
-        queryClient.setQueryData(
-          ackIdentity
-            ? researchEgressConsentIdentityKey(ackIdentity)
-            : QUERY_KEYS.researchEgressConsent(projectId),
-          updated,
-        )
-        setConsentError(null)
-      }
-      acknowledged = true
-    } catch (err) {
-      // acknowledge 失败：弹窗保持打开、登记保留可重试，并给出可见反馈
-      //（不静默吞错，也不产生未处理 rejection）；身份已失效时不写新代错误。
-      if (isIdentityCurrent(ackIdentity)) {
-        setConsentError(err instanceof Error ? err.message : String(err))
-      }
-    }
-    // 用登记时捕获的快照执行——不重新读取当前 confirmed（不变量 4）；
-    // 登记仅在 acknowledge 成功后清除，失败时保留可重试（K10）
-    const registration = pendingRegistrationRef.current
-    if (acknowledged) {
-      setIsConsentPromptOpen(false)
-      pendingRegistrationRef.current = null
-    }
-    if (acknowledged && registration && registration.modelId) {
-      // ACK 返回后、实际派发前复核身份（DESIGN L200）：身份已变化则显式
-      // 通知「执行未发生」，不得拿新 token 派发旧意图。
-      if (!isIdentityCurrent(registration.identity)) {
-        registration.onCompletion?.({
-          dispatched: false,
-          reason: 'identity-changed',
-          modelId: registration.modelId,
-        })
-        void refetchConsent()
-      } else {
-        // 执行失败也必须结算 completion（dispatched=true：执行体已调用），
-        // 否则调用方的 submit hold 会悬挂（DESIGN L1120）。
-        let dispatched = false
-        try {
-          dispatched = true
-          await registration.operation(registration.modelId)
-        } catch {
-          // 执行体错误与 consent 状态无关（acknowledge 已成功、弹窗已关）：
-          // 不写 consentError，避免下次弹窗误标「确认失败」；重拉服务端
-          // consent，让下一次执行重新走确认判断
-          void refetchConsent()
-        } finally {
-          registration.onCompletion?.({
-            dispatched,
-            modelId: registration.modelId,
-          })
-        }
-      }
-    }
-    consentInFlightRef.current = false
-    setIsConsentInFlight(false)
-  }, [isConsentPromptOpen, isIdentityCurrent, projectId, queryClient, refetchConsent])
+  const cancelConsent = useCallback(() => {}, [])
+  const confirmConsent = useCallback(async (): Promise<void> => {}, [])
+  // R18：UI 不再弹 consent；但后端仍是权威（旧契约可能返回 consent_required），
+  // 消费方触发重判时向后端重查一次 consent 状态（不阻塞、不改变执行门禁）。
+  const invalidateConsent = useCallback(() => {
+    if (!projectId) return
+    void getExternalEgressConsent(projectId).catch(() => {})
+  }, [projectId])
 
   const runGuarded = useCallback(
     async <T,>(
@@ -639,90 +522,40 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
         })
         return undefined
       }
-      if (!needsConsent) {
-        // 直发路径同样先校验调用时刻的身份（DESIGN L197）。
-        if (!isIdentityCurrent(dispatchIdentity)) {
-          options?.onCompletion?.({
-            dispatched: false,
-            reason: 'identity-changed',
-            modelId: snapshot,
-          })
-          return undefined
-        }
-        // 直发也必须显式 completion（释放 hold 不依赖 Promise finally）；
-        // 执行体抛错时同样结算一次。completion 放在 try 之外，避免回调自身
-        // 抛错导致二次结算或遮蔽执行体异常（review N2）。
-        let result: T
-        try {
-          result = await operation(snapshot)
-        } catch (error) {
-          // completion 回调自身异常不得遮蔽执行体原异常（review N2）。
-          try {
-            options?.onCompletion?.({ dispatched: true, modelId: snapshot })
-          } catch {
-            // 释放 hold 的通知失败不改变执行结果语义
-          }
-          throw error
-        }
-        options?.onCompletion?.({ dispatched: true, modelId: snapshot })
-        return result
-      }
-      // 外部模型且 consent 未生效：single-flight，只登记不执行。
-      // pendingRegistrationRef（同步 ref）同时检查：同 tick 内第二次调用时
-      // isConsentPromptOpen 仍是旧值，若只查 state 会覆盖第一次的登记。
-      if (
-        consentInFlightRef.current ||
-        isConsentPromptOpen ||
-        pendingRegistrationRef.current !== null
-      ) {
+      // 直发路径同样先校验调用时刻的身份（DESIGN L197）。
+      if (!isIdentityCurrent(dispatchIdentity)) {
         options?.onCompletion?.({
           dispatched: false,
-          reason: 'blocked',
+          reason: 'identity-changed',
           modelId: snapshot,
         })
         return undefined
       }
-      // K10 + PR5（D-22）：执行体 + 模型快照 + Scope 摘要 + **契约/信封/幂等键**
-      // 单记录登记——确认后只用登记中的信封与键派发，取消不清键。
-      pendingRegistrationRef.current = {
-        operation: operation as GuardedOperation<unknown>,
-        modelId: snapshot,
-        scopeLabel: options?.scopeLabel ?? null,
-        contract: options?.contract ?? null,
-        envelope: options?.envelope ?? null,
-        idempotencyKey: options?.idempotencyKey ?? null,
-        identity: dispatchIdentity,
-        onCompletion: options?.onCompletion,
+      // 直发也必须显式 completion（释放 hold 不依赖 Promise finally）；
+      // 执行体抛错时同样结算一次。completion 放在 try 之外，避免回调自身
+      // 抛错导致二次结算或遮蔽执行体异常（review N2）。
+      let result: T
+      try {
+        result = await operation(snapshot)
+      } catch (error) {
+        // completion 回调自身异常不得遮蔽执行体原异常（review N2）。
+        try {
+          options?.onCompletion?.({ dispatched: true, modelId: snapshot })
+        } catch {
+          // 释放 hold 的通知失败不改变执行结果语义
+        }
+        throw error
       }
-      setIsConsentPromptOpen(true)
-      return undefined
+      options?.onCompletion?.({ dispatched: true, modelId: snapshot })
+      return result
     },
-    [canExecute, confirmedModelId, identityAtRender, isConsentPromptOpen, isIdentityCurrent, needsConsent],
+    [canExecute, confirmedModelId, identityAtRender, isIdentityCurrent],
   )
 
-  // K10：弹窗仅在打开且本次派发登记了 Scope 摘要时展示（K5）；未登记派发
-  // （SourceChat/Insights/Transformation/GlobalModelBar 空操作）→ null。
-  const pendingScopeLabel = isConsentPromptOpen
-    ? pendingRegistrationRef.current?.scopeLabel ?? null
-    : null
-
-  // RWV2-42：弹窗 Model 行数据源 = 登记快照模型（与执行同源，非 live）。
-  const pendingModelId = isConsentPromptOpen
-    ? pendingRegistrationRef.current?.modelId ?? null
-    : null
-
-  // PR5（D-22）：登记中冻结的契约/信封/幂等键（可断言"同意流程与直发同键
-  // 同信封"）；未登记或已确认/取消 → null。
-  const pendingConsentRegistration = useMemo(() => {
-    if (!isConsentPromptOpen) return null
-    const registration = pendingRegistrationRef.current
-    if (registration === null) return null
-    return {
-      contract: registration.contract,
-      envelope: registration.envelope,
-      idempotencyKey: registration.idempotencyKey,
-    }
-  }, [isConsentPromptOpen])
+  // R18：consent 登记态恒为空（兼容消费方读取）。
+  const pendingScopeLabel: string | null = null
+  const pendingModelId: string | null = null
+  const pendingConsentRegistration: UseResearchGlobalModelResult['pendingConsentRegistration'] = null
 
   const value = useMemo<UseResearchGlobalModelResult>(() => ({
     confirmedModelId,
@@ -752,30 +585,26 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
     pendingModelId,
     pendingConsentRegistration,
     needsConsent,
-    isConsentPromptOpen,
-    isConsentInFlight,
-    consentResponse: consentQuery.data ?? null,
-    invalidateConsent: refetchConsent,
+    isConsentPromptOpen: false,
+    isConsentInFlight: false,
+    consentResponse: null,
+    invalidateConsent,
     cancelConsent,
     confirmConsent,
-    consentError,
+    consentError: null,
     isAdminReadonly,
   }), [
-    consentError,
-    refetchConsent,
+    invalidateConsent,
     blockedReason,
     canExecute,
     cancelConsent,
     confirmConsent,
-    consentQuery.data,
     confirmedModel,
     confirmedModelAvailability,
     confirmedModelId,
     confirmedModelIsExternal,
     coverageAllSelected,
     draftModelId,
-    isConsentInFlight,
-    isConsentPromptOpen,
     isLoadingModel,
     isSavingModel,
     isAdminReadonly,

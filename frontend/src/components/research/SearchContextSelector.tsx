@@ -2,7 +2,7 @@
 
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import type { ResearchContextLevel } from '@/lib/research/types'
+import type { ResearchPreviewContextLevel } from '@/lib/research/types'
 
 /**
  * Search 局部上下文选择器（Issue #243 GMOD-FE-01，计划 §6.3）。
@@ -18,7 +18,11 @@ import type { ResearchContextLevel } from '@/lib/research/types'
  * - 档位候选来自当前模型的 `interactive_context_levels`（服务端能力），
  *   不按 provider 名或 data_egress 猜测。
  */
-export const CONTEXT_LEVELS = ['focused', 'document', 'workspace'] as const
+export const CONTEXT_LEVELS: readonly ResearchPreviewContextLevel[] = [
+  'focused',
+  'document',
+  'workspace',
+]
 
 export function SearchContextSelector({
   contextDefault,
@@ -30,13 +34,13 @@ export function SearchContextSelector({
   disabled = false,
 }: {
   /** 服务端已保存的默认档位（用于判断是否 dirty） */
-  contextDefault: ResearchContextLevel
+  contextDefault: ResearchPreviewContextLevel
   /** 当前模型支持的交互式档位；缺省时按全档位呈现 */
-  supportedLevels: ResearchContextLevel[]
-  selectedLevel: ResearchContextLevel
-  onSelectLevel: (level: ResearchContextLevel) => void
+  supportedLevels: ResearchPreviewContextLevel[]
+  selectedLevel: ResearchPreviewContextLevel
+  onSelectLevel: (level: ResearchPreviewContextLevel) => void
   /** 只保存档位，不触碰模型 */
-  onSaveContext: (level: ResearchContextLevel) => void
+  onSaveContext: (level: ResearchPreviewContextLevel) => void
   saving?: boolean
   disabled?: boolean
 }) {
@@ -58,7 +62,7 @@ export function SearchContextSelector({
           aria-label={t('research.searchContext.label')}
           value={selectedLevel}
           disabled={disabled}
-          onChange={(event) => onSelectLevel(event.target.value as ResearchContextLevel)}
+          onChange={(event) => onSelectLevel(event.target.value as ResearchPreviewContextLevel)}
         >
           {CONTEXT_LEVELS.map((level) => (
             <option key={level} value={level} disabled={!supportedLevels.includes(level)}>

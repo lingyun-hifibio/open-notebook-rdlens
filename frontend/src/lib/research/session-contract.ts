@@ -19,6 +19,8 @@ import {
   type WorkPurposeReadProjection,
 } from './types'
 import type { ResearchNoteContextRefWire } from './types'
+import type { ResearchContextLevel } from './types'
+import type { ResearchScopeSnapshot } from './scope'
 import { parseContextExecution, type ContextExecution } from './execution-state'
 
 /** 新协议请求头（02 §2）。 */
@@ -841,9 +843,45 @@ export function parseSaveResponse(value: unknown): ParseResult<ResearchSaveRespo
   })
 }
 
-/** `context_report` 投影（PR-1 只校验/透传，渲染归 PR-5b）。 */
+/** `context_report` v2 的 `budget` 投影（#1731 R14；v1 报告为 null）。 */
+export interface ResearchContextBudgetProjection {
+  readonly budgetVersion: string
+  readonly effectiveWindowTokens: number
+  readonly declaredMaxCompletionTokens: number
+  readonly interactiveInputCap: number
+  readonly outputTargetTokens: number
+  readonly effectiveOutputTokens: number
+  readonly requiredInputEstimate: number
+  readonly frozenHistoryTokens: number
+  readonly evidenceBudget: number
+  readonly effectiveInputCapStaticReference: number | null
+}
+
+/** `context_report` v2 的 `usage` 投影（#1731 R14；v1 报告为 null）。 */
+export interface ResearchContextUsageProjection {
+  readonly observedModelCalls: number
+  readonly measuredInputTokens: number | null
+  readonly measuredOutputTokens: number | null
+  readonly estimated: boolean
+}
+
+/** `context_report` v2 的 `verified_route` 投影（#1731 R14；v1 报告为 null）。 */
+export interface ResearchVerifiedRouteProjection {
+  readonly routeId: string
+  readonly configRevision: string
+  readonly configFingerprint: string
+  readonly verifiedWindowTokens: number
+  readonly boundModelRevision: string
+  readonly boundProviderRevision: string
+  readonly tokenizerProfile: string
+  readonly estimateRule: string
+  readonly verifiedAt: string
+  readonly evidenceRef: string
+}
+
+/** `context_report` 投影（PR-1 只校验/透传，渲染归 PR-5b；#1731 R14 扩 v2）。 */
 export interface ResearchContextReportProjection {
-  readonly version: 1
+  readonly version: 1 | 2
   readonly status: 'complete' | 'trimmed' | 'blocked' | 'unknown'
   readonly history: {
     readonly availableTurns: number | null
@@ -860,6 +898,10 @@ export interface ResearchContextReportProjection {
   readonly reasonCodes: readonly string[]
   readonly requiredContextMissing: boolean
   readonly measurementScope: 'final_reasoning_call' | 'unknown'
+  /** v2 键；v1 报告恒为 null（绝不伪造）。 */
+  readonly budget: ResearchContextBudgetProjection | null
+  readonly usage: ResearchContextUsageProjection | null
+  readonly verifiedRoute: ResearchVerifiedRouteProjection | null
 }
 
 function parseCount(value: unknown, field: string): ParseResult<number | null> {
@@ -870,9 +912,225 @@ function parseCount(value: unknown, field: string): ParseResult<number | null> {
   return ok(value)
 }
 
+function parseRequiredInt(
+  value: unknown,
+  field: string,
+  min = 0,
+): ParseResult<number> {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > 2_147_483_647) {
+    return invalid(field, `must be an integer in [${min}, 2147483647]`)
+  }
+  return ok(value)
+}
+
+function parseContextBudget(value: unknown): ParseResult<ResearchContextBudgetProjection> {
+  if (!isRecord(value)) return invalid('context_report.budget', 'budget must be an object')
+  if (
+    !hasOnlyKeys(value, [
+      'budget_version',
+      'effective_window_tokens',
+      'declared_max_completion_tokens',
+      'interactive_input_cap',
+      'output_target_tokens',
+      'effective_output_tokens',
+      'required_input_estimate',
+      'frozen_history_tokens',
+      'evidence_budget',
+      'effective_input_cap_static_reference',
+    ])
+  ) {
+    return invalid('context_report.budget', 'budget has unexpected fields')
+  }
+  if (!isNonEmptyString(value.budget_version, 256)) {
+    return invalid('context_report.budget.budget_version', 'budget_version must be 1..256 characters')
+  }
+  const effectiveWindowTokens = parseRequiredInt(
+    value.effective_window_tokens,
+    'context_report.budget.effective_window_tokens',
+    1,
+  )
+  if (!effectiveWindowTokens.ok) return effectiveWindowTokens
+  const declaredMaxCompletionTokens = parseRequiredInt(
+    value.declared_max_completion_tokens,
+    'context_report.budget.declared_max_completion_tokens',
+  )
+  if (!declaredMaxCompletionTokens.ok) return declaredMaxCompletionTokens
+  const interactiveInputCap = parseRequiredInt(
+    value.interactive_input_cap,
+    'context_report.budget.interactive_input_cap',
+  )
+  if (!interactiveInputCap.ok) return interactiveInputCap
+  const outputTargetTokens = parseRequiredInt(
+    value.output_target_tokens,
+    'context_report.budget.output_target_tokens',
+  )
+  if (!outputTargetTokens.ok) return outputTargetTokens
+  const effectiveOutputTokens = parseRequiredInt(
+    value.effective_output_tokens,
+    'context_report.budget.effective_output_tokens',
+  )
+  if (!effectiveOutputTokens.ok) return effectiveOutputTokens
+  const requiredInputEstimate = parseRequiredInt(
+    value.required_input_estimate,
+    'context_report.budget.required_input_estimate',
+  )
+  if (!requiredInputEstimate.ok) return requiredInputEstimate
+  const frozenHistoryTokens = parseRequiredInt(
+    value.frozen_history_tokens,
+    'context_report.budget.frozen_history_tokens',
+  )
+  if (!frozenHistoryTokens.ok) return frozenHistoryTokens
+  const evidenceBudget = parseRequiredInt(value.evidence_budget, 'context_report.budget.evidence_budget')
+  if (!evidenceBudget.ok) return evidenceBudget
+  const staticReference = parseCount(
+    value.effective_input_cap_static_reference,
+    'context_report.budget.effective_input_cap_static_reference',
+  )
+  if (!staticReference.ok) return staticReference
+  return ok({
+    budgetVersion: value.budget_version,
+    effectiveWindowTokens: effectiveWindowTokens.value,
+    declaredMaxCompletionTokens: declaredMaxCompletionTokens.value,
+    interactiveInputCap: interactiveInputCap.value,
+    outputTargetTokens: outputTargetTokens.value,
+    effectiveOutputTokens: effectiveOutputTokens.value,
+    requiredInputEstimate: requiredInputEstimate.value,
+    frozenHistoryTokens: frozenHistoryTokens.value,
+    evidenceBudget: evidenceBudget.value,
+    effectiveInputCapStaticReference: staticReference.value,
+  })
+}
+
+function parseContextUsage(value: unknown): ParseResult<ResearchContextUsageProjection> {
+  if (!isRecord(value)) return invalid('context_report.usage', 'usage must be an object')
+  if (
+    !hasOnlyKeys(value, [
+      'observed_model_calls',
+      'measured_input_tokens',
+      'measured_output_tokens',
+      'estimated',
+    ])
+  ) {
+    return invalid('context_report.usage', 'usage has unexpected fields')
+  }
+  const observedModelCalls = parseRequiredInt(
+    value.observed_model_calls,
+    'context_report.usage.observed_model_calls',
+  )
+  if (!observedModelCalls.ok) return observedModelCalls
+  const measuredInput = parseCount(
+    value.measured_input_tokens,
+    'context_report.usage.measured_input_tokens',
+  )
+  if (!measuredInput.ok) return measuredInput
+  const measuredOutput = parseCount(
+    value.measured_output_tokens,
+    'context_report.usage.measured_output_tokens',
+  )
+  if (!measuredOutput.ok) return measuredOutput
+  if (typeof value.estimated !== 'boolean') {
+    return invalid('context_report.usage.estimated', 'estimated must be a boolean')
+  }
+  return ok({
+    observedModelCalls: observedModelCalls.value,
+    measuredInputTokens: measuredInput.value,
+    measuredOutputTokens: measuredOutput.value,
+    estimated: value.estimated,
+  })
+}
+
+function parseVerifiedRoute(value: unknown): ParseResult<ResearchVerifiedRouteProjection | null> {
+  if (value === null) return ok(null)
+  if (!isRecord(value)) {
+    return invalid('context_report.verified_route', 'verified_route must be null or an object')
+  }
+  if (
+    !hasOnlyKeys(value, [
+      'route_id',
+      'config_revision',
+      'config_fingerprint',
+      'verified_window_tokens',
+      'bound_model_revision',
+      'bound_provider_revision',
+      'tokenizer_profile',
+      'estimate_rule',
+      'verified_at',
+      'evidence_ref',
+    ])
+  ) {
+    return invalid('context_report.verified_route', 'verified_route has unexpected fields')
+  }
+  if (!isNonEmptyString(value.route_id, 256)) {
+    return invalid('context_report.verified_route.route_id', 'route_id must be 1..256 characters')
+  }
+  if (!isNonEmptyString(value.config_revision, 256)) {
+    return invalid(
+      'context_report.verified_route.config_revision',
+      'config_revision must be 1..256 characters',
+    )
+  }
+  if (!isNonEmptyString(value.bound_model_revision, 256)) {
+    return invalid(
+      'context_report.verified_route.bound_model_revision',
+      'bound_model_revision must be 1..256 characters',
+    )
+  }
+  if (!isNonEmptyString(value.bound_provider_revision, 256)) {
+    return invalid(
+      'context_report.verified_route.bound_provider_revision',
+      'bound_provider_revision must be 1..256 characters',
+    )
+  }
+  if (!isNonEmptyString(value.tokenizer_profile, 256)) {
+    return invalid(
+      'context_report.verified_route.tokenizer_profile',
+      'tokenizer_profile must be 1..256 characters',
+    )
+  }
+  if (!isNonEmptyString(value.estimate_rule, 256)) {
+    return invalid(
+      'context_report.verified_route.estimate_rule',
+      'estimate_rule must be 1..256 characters',
+    )
+  }
+  if (!isNonEmptyString(value.evidence_ref, 256)) {
+    return invalid(
+      'context_report.verified_route.evidence_ref',
+      'evidence_ref must be 1..256 characters',
+    )
+  }
+  if (!isHash(value.config_fingerprint)) {
+    return invalid(
+      'context_report.verified_route.config_fingerprint',
+      'config_fingerprint must be 64 lowercase hex characters',
+    )
+  }
+  if (!isDateTime(value.verified_at)) {
+    return invalid('context_report.verified_route.verified_at', 'verified_at must be a date-time string')
+  }
+  const verifiedWindowTokens = parseRequiredInt(
+    value.verified_window_tokens,
+    'context_report.verified_route.verified_window_tokens',
+    1,
+  )
+  if (!verifiedWindowTokens.ok) return verifiedWindowTokens
+  return ok({
+    routeId: value.route_id,
+    configRevision: value.config_revision,
+    configFingerprint: value.config_fingerprint,
+    verifiedWindowTokens: verifiedWindowTokens.value,
+    boundModelRevision: value.bound_model_revision,
+    boundProviderRevision: value.bound_provider_revision,
+    tokenizerProfile: value.tokenizer_profile,
+    estimateRule: value.estimate_rule,
+    verifiedAt: value.verified_at,
+    evidenceRef: value.evidence_ref,
+  })
+}
+
 function parseContextReport(value: unknown): ParseResult<ResearchContextReportProjection> {
   if (!isRecord(value)) return invalid('context_report', 'context_report must be an object')
-  const keys = [
+  const keysV1 = [
     'version',
     'status',
     'history',
@@ -884,8 +1142,18 @@ function parseContextReport(value: unknown): ParseResult<ResearchContextReportPr
     'required_context_missing',
     'measurement_scope',
   ] as const
-  if (!hasOnlyKeys(value, keys)) return invalid('context_report', 'context_report has unexpected fields')
-  if (value.version !== 1) return invalid('context_report.version', 'version must be 1')
+  const keysV2 = [...keysV1, 'budget', 'usage', 'verified_route'] as const
+  if (value.version === 1) {
+    if (!hasOnlyKeys(value, keysV1)) {
+      return invalid('context_report', 'context_report has unexpected fields')
+    }
+  } else if (value.version === 2) {
+    if (!hasOnlyKeys(value, keysV2)) {
+      return invalid('context_report', 'context_report has unexpected fields')
+    }
+  } else {
+    return invalid('context_report.version', 'version must be 1 or 2')
+  }
   if (!['complete', 'trimmed', 'blocked', 'unknown'].includes(value.status as string)) {
     return invalid('context_report.status', 'status must be complete|trimmed|blocked|unknown')
   }
@@ -926,8 +1194,22 @@ function parseContextReport(value: unknown): ParseResult<ResearchContextReportPr
   if (value.measurement_scope !== 'final_reasoning_call' && value.measurement_scope !== 'unknown') {
     return invalid('context_report.measurement_scope', 'measurement_scope must be final_reasoning_call|unknown')
   }
+  let budget: ResearchContextBudgetProjection | null = null
+  let usage: ResearchContextUsageProjection | null = null
+  let verifiedRoute: ResearchVerifiedRouteProjection | null = null
+  if (value.version === 2) {
+    const parsedBudget = parseContextBudget(value.budget)
+    if (!parsedBudget.ok) return parsedBudget
+    budget = parsedBudget.value
+    const parsedUsage = parseContextUsage(value.usage)
+    if (!parsedUsage.ok) return parsedUsage
+    usage = parsedUsage.value
+    const parsedRoute = parseVerifiedRoute(value.verified_route)
+    if (!parsedRoute.ok) return parsedRoute
+    verifiedRoute = parsedRoute.value
+  }
   return ok({
-    version: 1,
+    version: value.version,
     status: value.status as ResearchContextReportProjection['status'],
     history: {
       availableTurns: availableTurns.value,
@@ -944,6 +1226,9 @@ function parseContextReport(value: unknown): ParseResult<ResearchContextReportPr
     reasonCodes: value.reason_codes,
     requiredContextMissing: value.required_context_missing,
     measurementScope: value.measurement_scope,
+    budget,
+    usage,
+    verifiedRoute,
   })
 }
 
@@ -967,6 +1252,54 @@ export interface ResearchSubmissionResponseProjection {
    * acceptance_state 同一判定），对象内部畸形仍按 leg 全 unknown 宽松解析。
    */
   readonly contextExecution: ContextExecution | null
+  /**
+   * #1731 HIGH-1：服务端持久化的提交冻结事实（加性可选）。缺失/畸形 →
+   * null（沿用本地 marker 冻结值）；有效时以服务端为准。
+   */
+  readonly contextLevel: ResearchContextLevel | null
+  readonly scopeSnapshot: ResearchScopeSnapshot | null
+}
+
+/**
+ * #1731 HIGH-1：查回响应中的冻结档位/范围（加性可选；缺失/畸形按 null，
+ * 不反噬旧响应语义）。范围形状与 wire `source_scope` + `note_ids` 对齐。
+ */
+function parseSubmissionContextLevel(value: unknown): ResearchContextLevel | null {
+  return value === 'focused' || value === 'document' ? value : null
+}
+
+function parseSubmissionScopeSnapshot(value: unknown): ResearchScopeSnapshot | null {
+  if (!isRecord(value)) return null
+  const mode = value.mode
+  if (mode !== 'all' && mode !== 'selected' && mode !== 'single') return null
+  const rawSourceIds = value.source_ids
+  if (!Array.isArray(rawSourceIds)) return null
+  if (rawSourceIds.some((id) => !isNonEmptyString(id, 256))) return null
+  const sourceIds = rawSourceIds as string[]
+  const rawNoteIds = value.note_ids
+  let noteIds: string[] = []
+  if (rawNoteIds !== undefined && rawNoteIds !== null) {
+    if (!Array.isArray(rawNoteIds)) return null
+    if (rawNoteIds.some((id) => !isNonEmptyString(id, 256))) return null
+    noteIds = rawNoteIds as string[]
+  }
+  const rawSingle = value.single_source_id
+  const singleSourceId =
+    rawSingle === undefined || rawSingle === null
+      ? null
+      : isNonEmptyString(rawSingle, 256)
+        ? rawSingle
+        : null
+  if (rawSingle !== undefined && rawSingle !== null && singleSourceId === null) return null
+  if (mode === 'all' && (sourceIds.length !== 0 || singleSourceId !== null)) return null
+  if (mode === 'single' && (sourceIds.length !== 0 || singleSourceId === null)) return null
+  if (mode === 'selected' && singleSourceId !== null) return null
+  return {
+    mode,
+    sourceIds,
+    noteIds,
+    singleSourceId: mode === 'single' ? singleSourceId : null,
+  }
 }
 
 /**
@@ -1008,6 +1341,9 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     // 查回解析只消费既有 10 键，不得因这些可选扩展键拒收。
     'chunk_assembly',
     'context_assembly',
+    // #1731 HIGH-1：服务端可恢复的冻结提交事实（加性可选）。
+    'context_level',
+    'scope_snapshot',
   ] as const
   if (!hasOnlyKeys(value, keys)) return invalid('', 'submission response has unexpected fields')
   const ref = parseSessionRef(value.session_ref)
@@ -1039,6 +1375,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     // `parseContextExecutionSlot`）。
     const contextExecution = parseContextExecutionSlot(value.context_execution)
     if (!contextExecution.ok) return contextExecution
+    const contextLevel = parseSubmissionContextLevel(value.context_level)
+    const scopeSnapshot = parseSubmissionScopeSnapshot(value.scope_snapshot)
     const nullish = [
       value.generation_id,
       value.generation_state,
@@ -1062,6 +1400,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
       submittedDraftText: null,
       contextReport: null,
       contextExecution: contextExecution.value,
+      contextLevel,
+      scopeSnapshot,
     })
   }
   if (!isNonEmptyString(value.generation_id, 256)) {
@@ -1090,6 +1430,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
   // 给出不同结论）。
   const contextExecution = parseContextExecutionSlot(value.context_execution)
   if (!contextExecution.ok) return contextExecution
+  const contextLevel = parseSubmissionContextLevel(value.context_level)
+  const scopeSnapshot = parseSubmissionScopeSnapshot(value.scope_snapshot)
   return ok({
     ref: ref.value,
     draftToken: value.draft_token,
@@ -1102,6 +1444,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     submittedDraftText: value.submitted_draft_text,
     contextReport,
     contextExecution: contextExecution.value,
+    contextLevel,
+    scopeSnapshot,
     ...(noteContext !== null ? { noteContext } : {}),
   })
 }

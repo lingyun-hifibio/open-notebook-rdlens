@@ -31,10 +31,7 @@ import { useResearchNotes, useResearchSources } from '@/lib/hooks/use-research'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 import { useResearchJobsController } from './ResearchJobsProvider'
 import { ResearchSearchPanel } from './ResearchSearchPanel'
-import {
-  ResearchChatPanel,
-  type BackgroundJobSubmitResult,
-} from './ResearchChatPanel'
+import { ResearchChatPanel } from './ResearchChatPanel'
 // Issue #1016（D1-G）§2.9：research-chat 分支项目开始位置的轻量入口卡 +
 // 回访/生成 Dialog（独立兄弟节点；不触碰 ChatPanel 内部与主区动作枚举）。
 import { TopicOverviewEntry } from './TopicOverviewEntry'
@@ -456,70 +453,6 @@ export function ResearchWorkspace({
   // 经 v1 Search 端点重跑为持久化 Job；经 runGuarded（consent/执行守卫）与
   // 组合根一致，受理后刷新 Jobs 控制器。
   // 幂等键按 turnKey 复用：同一次点击重放（含守卫重试）不产生第二个 Job。
-  const backgroundJobKeys = useRef<Map<string, string>>(new Map())
-
-  const runChatAsBackgroundJob = useCallback(
-    async (
-      query: string,
-      snapshot: ResearchScopeSnapshot,
-      turnKey: string,
-    ): Promise<BackgroundJobSubmitResult> => {
-      // PR5（D-26）：CTA 属 Search 端点的另一派发点，纳入 D-11 矩阵——
-      // `all` 在旧 v1 契约下无法表达 → 阻断（不发空 ID 集）；C-05 就绪时
-      // 走 source_scope 分支。
-      const useC05 = c05.dispatchReady('search')
-      if (snapshot.mode !== 'selected' && !useC05) {
-        // D-26/D-11：区分"被范围语义阻断"与"提交失败"——否则 UI 只能给
-        // 通用失败文案，而 D-11 明确要求"请先选择资料"。
-        return { status: 'blocked_scope' }
-      }
-      let idempotencyKey = backgroundJobKeys.current.get(turnKey)
-      if (idempotencyKey === undefined) {
-        idempotencyKey = newIdempotencyKey()
-        backgroundJobKeys.current.set(turnKey, idempotencyKey)
-      }
-      const outcome = await runGuarded(
-        async (modelId) => {
-          const response = useC05
-            ? await searchV1(
-                projectId ?? '',
-                buildC05GeneratedRequest(
-                  {
-                    mode: snapshot.mode,
-                    sourceIds: snapshot.sourceIds,
-                    noteIds: snapshot.noteIds,
-                    singleSourceId: snapshot.singleSourceId,
-                  },
-                  { query, model_id: modelId, mode: 'auto', context_level: 'focused' },
-                ),
-                { idempotencyKey, contract: 'c05-v1' },
-              )
-            : await searchV1(
-                projectId ?? '',
-                {
-                  query,
-                  source_ids: [...snapshot.sourceIds],
-                  note_ids: [...snapshot.noteIds],
-                  mode: 'auto',
-                  model_id: modelId,
-                  context_level: 'focused',
-                },
-                { idempotencyKey },
-              )
-          // 202 = 已受理（job_id 缺失只提示刷新，不得报失败——否则重复提交）
-          return response.kind === 'background'
-            ? ({ status: 'queued', jobId: response.job_id ?? null } as const)
-            : ({ status: 'failed' } as const)
-        },
-        { scopeLabel: formatScopeLabel(snapshot, t) },
-      )
-      // undefined = 守卫未执行（确认被取消等）：不算失败，交由用户再次点击
-      if (outcome === undefined) return { status: 'not_dispatched' }
-      if (outcome.status === 'queued') refreshActivity()
-      return outcome
-    },
-    [c05, projectId, runGuarded, refreshActivity, t],
-  )
 
   const createCompare = useCallback(
     async (
@@ -934,7 +867,7 @@ export function ResearchWorkspace({
               canExecute={canExecute}
               blockedHint={blockedHint}
               isAdminReadonly={isAdminReadonly}
-              confirmedModelIsExternal={confirmedModelIsExternal}
+              confirmedModelIsExternal={confirmedModelIsExternal === true}
             />
             <div className="min-h-0 flex-1">
               <ResearchChatPanel
@@ -951,8 +884,6 @@ export function ResearchWorkspace({
                 }
                 onCitationJump={handleCitationJump}
                 backgroundNotice={backgroundNotice}
-                onRunAsBackgroundJob={runChatAsBackgroundJob}
-                backgroundJobRequiresSelection={!c05.dispatchReady('search')}
                 resolveChatOrigin={resolveChatOrigin}
                 prefill={chatPrefill}
                 editorSnapshot={chatEditorSnapshot}

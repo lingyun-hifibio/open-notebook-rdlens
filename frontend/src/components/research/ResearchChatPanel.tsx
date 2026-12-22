@@ -30,7 +30,10 @@ import type {
   ConversationController,
   ConversationSnapshot,
 } from '@/lib/research/session-runtime'
-import type { ConversationTurn } from '@/lib/research/conversation-machine'
+import type {
+  ConversationScopeSnapshot,
+  ConversationTurn,
+} from '@/lib/research/conversation-machine'
 import type { ResearchCitation } from '@/lib/research/types'
 import {
   backfillUserTurnExecution,
@@ -64,6 +67,7 @@ import {
   deriveResearchDraftGate,
   researchDraftGateReasonKey,
 } from './ResearchDraftComposer'
+import { useResearchScopeCapabilities } from '@/lib/research/scope-capabilities'
 import {
   measureChatAnchorCandidates,
   restoreScrollTop,
@@ -133,19 +137,6 @@ const EMPTY_COVERAGE_EDITOR_SNAPSHOT: EditorSnapshot = {
   oversize: false,
 }
 
-/** Issue #439：后台任务 CTA 的提交结果（区分"未派发"与"失败"，避免误报）。 */
-export type BackgroundJobSubmitResult =
-  /** 已受理（jobId 缺失时只提示刷新，不得当失败——否则用户会重复提交） */
-  | { status: 'queued'; jobId: string | null }
-  /** 守卫未执行（如外部模型确认被取消）：不算失败，保持可再次点击 */
-  | { status: 'not_dispatched' }
-  /**
-   * PR5（D-26）：`all` 在本入口的契约下**无法表达** → 显式阻断（D-11）。
-   * 与 `failed` 分开，UI 才能给"请先选择资料"而不是通用提交失败。
-   */
-  | { status: 'blocked_scope' }
-  | { status: 'failed' }
-
 /** PR-4：由会话 editor 快照派生 legacy `ResearchChatSelection`（§5.3 执行范围编码）。 */
 function selectionFromEditorSnapshot(snapshot: EditorSnapshot): ResearchChatSelection {
   if (snapshot.singleSourceId !== null) {
@@ -171,6 +162,22 @@ function selectionFromEditorSnapshot(snapshot: EditorSnapshot): ResearchChatSele
  * 同一个投影同时用于 `history`（已被新轮归档的旧轮）与 live turn，保证新一轮
  * 开始后上一轮问答不会从界面消失。
  */
+/**
+ * #1731 MEDIUM-2：controller 轮已冻结实际派发范围，投影到报告/重试所需的
+ * 不可变快照（noteIds 缺失按 [] 归一；single 保留 singleSourceId）。
+ */
+function frozenScopeSnapshot(
+  snapshot: ConversationScopeSnapshot | null | undefined,
+): ResearchScopeSnapshot | null {
+  if (snapshot === null || snapshot === undefined) return null
+  return {
+    mode: snapshot.mode,
+    sourceIds: [...snapshot.sourceIds],
+    noteIds: [...(snapshot.noteIds ?? [])],
+    singleSourceId: snapshot.singleSourceId,
+  }
+}
+
 export function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTurn[] {
   // Lead 定向复核 P1：external（冷启动查回）turn 不在消息流投影——历史问答
   // 由 durable detail 行原样呈现（保留 message_id 与旧问答配对）；外部 turn
@@ -210,9 +217,10 @@ export function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTur
     errorCode: null,
     errorMessage: null,
     coverageJobId: null,
-    scopeSnapshot: null,
+    scopeSnapshot: frozenScopeSnapshot(turn.scopeSnapshot),
     serverMessageId: null,
     generationId,
+    contextLevel: turn.contextLevel,
     // #1502 P6：执行事实旁挂 user 行（「本轮是否真的发给模型」），
     // 与 assistant 行同源；缺失 = 未知（未记录）。
     contextExecution: turn.contextExecution ?? null,
@@ -251,12 +259,13 @@ export function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTur
     errorCode: notAcceptedCode ?? turn.sse.errorCode ?? turn.errorCode,
     errorMessage: turn.sse.errorMessage ?? turn.errorMessage,
     coverageJobId: null,
-    // PR-13：controller 投影轮不带派发快照（controller 不保留 scope），因此
-    // 沿用既有规则「无原快照不显示 Retry」——不得用当前选择冒充派发范围。
-    // 错误卡仍照常渲染稳定码与恢复动作说明。
-    scopeSnapshot: null,
+    // #1731 MEDIUM-2：controller 投影轮冻结了实际派发范围/档位（turn 上
+    // scopeSnapshot/contextLevel），历史与报告按真实值呈现；缺失（旧
+    // controller 轮）仍为 null → 不显示 Retry，不用当前选择冒充。
+    scopeSnapshot: frozenScopeSnapshot(turn.scopeSnapshot),
     serverMessageId: null,
     generationId,
+    contextLevel: turn.contextLevel,
     contextReport: turn.sse.contextReport,
     contextCoverage: turn.sse.contextCoverage,
     recordVisibility: null,
@@ -463,6 +472,22 @@ function PurposeFootnote({
   )
 }
 
+/**
+ * #1731 R9/R11：这些稳定错误码需要「有效恢复入口」而不只是文案。
+ * 恢复动作只做本地面板导航（调整范围/新建会话），绝不自动重发或
+ * 把失败 Chat 重新提交为 Focused Search。
+ */
+const CONTEXT_RECOVERY_ERROR_CODES = new Set<string>([
+  'persistent_job_required',
+  'context_limit_exceeded',
+  'scope_requires_specific_source',
+  'scope_all_with_notes',
+  'engine_window_unavailable',
+  'research_output_budget_insufficient',
+  'research_context_level_not_enabled',
+  'note_context_note_budget_exceeded',
+])
+
 export function ResearchChatPanel({
   turns,
   isStreaming,
@@ -475,8 +500,6 @@ export function ResearchChatPanel({
   onCoverageRetry,
   onCitationJump,
   backgroundNotice,
-  onRunAsBackgroundJob,
-  backgroundJobRequiresSelection = false,
   resolveChatOrigin,
   onViewInsight,
   onViewNote,
@@ -510,9 +533,13 @@ export function ResearchChatPanel({
   refreshMarkerLookups,
   onSendSession,
   onNewSession,
+  onAdjustScope,
   selectionChip = null,
   onRequestPurposeChange,
   onRetryWithPurpose,
+  onRetryTurn,
+  canRetryTurn,
+  onRetrySubmission,
   onCitationReturn,
   scrollToMessage,
   onScrollToMessageResult,
@@ -588,6 +615,21 @@ export function ResearchChatPanel({
    */
   onRetryWithPurpose?: (query: string) => Promise<boolean>
   /**
+   * #1731 HIGH-3：错误卡 Retry（会话控制器通路）。沿用该 turn 冻结的档位/
+   * 范围/用途（不读 composer 当前选择）；未提供时回退旧 onSend 行为。
+   */
+  onRetryTurn?: (turn: ResearchChatTurn, retryText: string) => Promise<boolean>
+  /**
+   * #1731 HIGH-2：错误轮是否可由 onRetryTurn 真正重试（target 历史/恢复轮
+   * 无控制器记录且无冻结范围时隐藏 Retry，不落回 onSend stub）。
+   */
+  canRetryTurn?: (turn: ResearchChatTurn) => boolean
+  /**
+   * #1731 HIGH-1：提交状态卡显式人工重试（outcome_unknown / terminal failed），
+   * 由调用方走会话控制器冻结档位/范围；未提供时不渲染该按钮。
+   */
+  onRetrySubmission?: () => void | Promise<void>
+  /**
    * Issue #1013 §2.10：assistant 消息 citation 点击 → 记录 return target
    * （citation 身份 + durable message_id）并打开来源。`messageId` 为
    * service message id；缺失（旧行/未解析）时调用方不记录返回目标。
@@ -612,23 +654,6 @@ export function ResearchChatPanel({
    * 如实呈现（绝不渲染为假「进行中」流式态）。
    */
   backgroundNotice?: ResearchBackgroundNotice | null
-  /**
-   * Issue #439：`persistent_job_required` 的出口——以该 turn 冻结的
-   * Scope 经 v1 search 端点重跑为持久化 Job（重试同一请求恒徒劳）。
-   * 返回 job id 表示已受理；null/异常表示提交失败。
-   */
-  onRunAsBackgroundJob?: (
-    query: string,
-    snapshot: ResearchScopeSnapshot,
-    /** 该 turn 的稳定键：调用方据此复用幂等键（重复点击不产生第二个 Job） */
-    turnKey: string,
-  ) => Promise<BackgroundJobSubmitResult>
-  /**
-   * PR5（D-26/D-11）：后台 CTA 所在入口的契约**需要显式资料集合**（C-05 未
-   * 就绪 / 旧 v1 端点）。为 true 时 `all` 的快照无法表达 → CTA 就近说明并
-   * 禁用（不派发空 ID 集）；为 false（C-05 已就绪）时 `all` 走 source_scope。
-   */
-  backgroundJobRequiresSelection?: boolean
   /** RWV2-23（D2）：live 轮 Save 的惰性 chat origin 解析（generation_id） */
   resolveChatOrigin?: (turnId: string) => Promise<ResearchChatSaveOrigin | null>
   /** RWV2-23（AC3）：保存成功后跳转 Results/Insights 或 Materials/Notes */
@@ -703,6 +728,11 @@ export function ResearchChatPanel({
   /** §7.3：用户在新会话保护本机稿（调整范围/缩短问题/新建会话动作）。 */
   onNewSession?: () => void
   /**
+   * #1731 R9/R11：错误卡的可读恢复入口——调整范围（目标壳聚焦左栏范围控件）。
+   * 不传时错误卡只展示稳定码文案与既有重试/purpose 动作。
+   */
+  onAdjustScope?: () => void
+  /**
    * W1 #1104（目标壳）：隐藏面板内部 composer——目标壳在中央列底部固定渲染
    * composer（UI-10），面板只承担消息内容面。默认 false：旧壳行为不变。
    */
@@ -752,6 +782,7 @@ export function ResearchChatPanel({
   /** 非 editor 接线模式的输入变化（宿主可持久化；发送成功会收到空串）。 */
   onQueryChange?: (text: string) => void
 }) {
+  const scopeCapabilities = useResearchScopeCapabilities()
   const { t, language } = useTranslation()
   const [query, setQuery] = useState(initialQuery)
   const [scope, setScope] = useState<ResearchSynthesisScope>('relevant')
@@ -1451,6 +1482,7 @@ export function ResearchChatPanel({
       editorSnapshot: editorSnapshot ?? null,
       conversationSnapshot: effectiveConversation,
       submissionReady,
+      allWithNote: scopeCapabilities.allWithNote,
     })
     if (derived.allowed && generationBlocked) {
       return { allowed: false, reason: 'turn_active' }
@@ -1492,14 +1524,6 @@ export function ResearchChatPanel({
     return t(researchDraftGateReasonKey(activeComposerGate.reason ?? 'runtime_unavailable'))
   })()
 
-  // Issue #439：persistent_job_required 的提交态与结果（一律按 turn 记录，
-  // 避免跨 turn 泄漏；成功后按钮常驻禁用 → 重复点击不产生第二个 Job）
-  const [jobSubmittingTurn, setJobSubmittingTurn] = useState<string | null>(null)
-  const [jobQueuedByTurn, setJobQueuedByTurn] = useState<
-    Record<string, string | null>
-  >({})
-  const [jobErrorByTurn, setJobErrorByTurn] = useState<Record<string, string>>({})
-
   /** 该 error turn 对应的提问：向前找最近一条 user turn（不假设紧邻）。 */
   const queryForTurn = (target: ResearchChatTurn): string => {
     const index = turns.indexOf(target)
@@ -1515,64 +1539,6 @@ export function ResearchChatPanel({
     // `submittedQuery`（conversationTurnToTurns 固定写入 `turn.query`），
     // 用它回落；durable 行无该字段时仍返回空，不猜测、不读取当前 draft。
     return target.submittedQuery ?? ''
-  }
-
-  /**
-   * PR5（D-26/D-11）：该 turn 的后台 CTA 是否被范围语义阻断。
-   * `backgroundJobRequiresSelection` 由组合根给出（C-05 是否已就绪）；
-   * `all` 在需要显式 ID 集合的契约下无法表达 → 阻断，绝不发空 ID 集。
-   */
-  const scopeUnavailableFor = (target: ResearchChatTurn): boolean =>
-    backgroundJobRequiresSelection && target.scopeSnapshot?.mode !== 'selected'
-
-  const runBackgroundJob = async (target: ResearchChatTurn) => {
-    if (!onRunAsBackgroundJob || target.scopeSnapshot === null) return
-    if (jobQueuedByTurn[target.id] !== undefined) return // 已受理，禁止重复提交
-    // D-26：就近阻断也已生效，这里再兜一层——绝不把 `all` 发成空 ID 集
-    if (scopeUnavailableFor(target)) {
-      setJobErrorByTurn((prev) => ({
-        ...prev,
-        [target.id]: t('research.errors.backgroundJobBlockedScope'),
-      }))
-      return
-    }
-    const query = queryForTurn(target)
-    if (!query.trim()) return
-    setJobSubmittingTurn(target.id)
-    setJobErrorByTurn((prev) => {
-      const next = { ...prev }
-      delete next[target.id]
-      return next
-    })
-    try {
-      const result = await onRunAsBackgroundJob(
-        query,
-        target.scopeSnapshot,
-        target.id,
-      )
-      if (result.status === 'queued') {
-        setJobQueuedByTurn((prev) => ({ ...prev, [target.id]: result.jobId }))
-      } else if (result.status === 'blocked_scope') {
-        // D-26：阻断文案必须与 D-11 一致（"请先选择资料"），不得写成通用失败
-        setJobErrorByTurn((prev) => ({
-          ...prev,
-          [target.id]: t('research.errors.backgroundJobBlockedScope'),
-        }))
-      } else if (result.status === 'failed') {
-        setJobErrorByTurn((prev) => ({
-          ...prev,
-          [target.id]: t('research.errors.persistentJobSubmitFailed'),
-        }))
-      }
-      // not_dispatched（确认弹窗被取消等）：保持无错误、可再次点击
-    } catch {
-      setJobErrorByTurn((prev) => ({
-        ...prev,
-        [target.id]: t('research.errors.persistentJobSubmitFailed'),
-      }))
-    } finally {
-      setJobSubmittingTurn(null)
-    }
   }
 
   /** 最近一条具备稳定服务端 message_id 的 turn（live 轮可能尚无）。 */
@@ -2054,6 +2020,15 @@ export function ResearchChatPanel({
             void navigator.clipboard.writeText(text)
           }
         }}
+        onRetryManually={
+          onRetrySubmission !== undefined &&
+          liveTurn !== null &&
+          (liveTurn.state === 'terminal' || liveTurn.state === 'unknown')
+            ? () => {
+                void onRetrySubmission()
+              }
+            : undefined
+        }
       />
     ) : null
 
@@ -2340,6 +2315,9 @@ export function ResearchChatPanel({
                       (turn.contextReport as ResearchContextReportProjection | undefined) ??
                       null
                     }
+                    scopeSnapshot={turn.scopeSnapshot ?? null}
+                    contextLevel={turn.contextLevel ?? null}
+                    onAdjustScope={onAdjustScope}
                     onNewSession={onNewSession}
                   />
 
@@ -2454,8 +2432,9 @@ export function ResearchChatPanel({
                         // PR-13：明确未受理（idle+code）轮只在 wire 动作为
                         // retry_same_key/reconcile_then_retry 时允许 Retry；
                         // show_unavailable（如 c05_entry_not_ready）不提供。
-                        allowsRetryAction(turn.errorCode)) &&
-                      turn.scopeSnapshot !== null && (
+                      allowsRetryAction(turn.errorCode)) &&
+                      turn.scopeSnapshot !== null &&
+                      (canRetryTurn === undefined || canRetryTurn(turn)) && (
                         <>
                           <Badge variant="secondary">{t('research.chatRetryable')}</Badge>
                           <Button
@@ -2465,11 +2444,15 @@ export function ResearchChatPanel({
                               const userTurn = turns[turns.indexOf(turn) - 1]
                               const retryText =
                                 turn.submittedQuery ?? userTurn?.content ?? ''
-                              void onSend(retryText, {
-                                mode: turn.scopeSnapshot!.mode,
-                                sourceIds: [...turn.scopeSnapshot!.sourceIds],
-                                noteIds: [...turn.scopeSnapshot!.noteIds],
-                              })
+                              if (onRetryTurn !== undefined) {
+                                void onRetryTurn(turn, retryText)
+                              } else {
+                                void onSend(retryText, {
+                                  mode: turn.scopeSnapshot!.mode,
+                                  sourceIds: [...turn.scopeSnapshot!.sourceIds],
+                                  noteIds: [...turn.scopeSnapshot!.noteIds],
+                                })
+                              }
                             }}
                           >
                             {t('research.chatRetry')}
@@ -2480,6 +2463,42 @@ export function ResearchChatPanel({
                   {/* #1106/D6：空 selected 的 422 不静默换目的——显式提供
                       「改为探索讨论并重发」纠正动作（真实 purpose=explicit，
                       同一 query 的新请求；旧回答不重写）。 */}
+                  {turn.errorCode !== null &&
+                    CONTEXT_RECOVERY_ERROR_CODES.has(turn.errorCode) &&
+                    (onAdjustScope !== undefined || onNewSession !== undefined) && (
+                      <div
+                        className="space-y-1 rounded border px-2 py-1.5"
+                        data-testid="chat-error-recovery"
+                      >
+                        {turn.errorCode === 'persistent_job_required' && (
+                          <p className="text-muted-foreground">
+                            {t('research.errors.persistentJobHint')}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {onAdjustScope !== undefined && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={onAdjustScope}
+                              data-testid="chat-error-adjust-scope"
+                            >
+                              {t('research.capacity.action.adjustScope')}
+                            </Button>
+                          )}
+                          {onNewSession !== undefined && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={onNewSession}
+                              data-testid="chat-error-new-session"
+                            >
+                              {t('research.capacity.action.newSession')}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   {turn.errorCode === 'scope_selected_empty' &&
                     onRetryWithPurpose !== undefined && (
                       <div
@@ -2501,63 +2520,6 @@ export function ResearchChatPanel({
                         >
                           {t('research.target.composer.purpose.scopeEmptyAction')}
                         </Button>
-                      </div>
-                    )}
-                  {/* Issue #439：必须转持久化 Job → 不可重试，改走后端任务 */}
-                  {turn.errorCode === 'persistent_job_required' &&
-                    turn.scopeSnapshot !== null &&
-                    onRunAsBackgroundJob !== undefined && (
-                      <div className="space-y-1" data-testid="chat-persistent-job">
-                        <p className="text-muted-foreground">
-                          {t('research.errors.persistentJobHint')}
-                        </p>
-                        {/* PR5（D-26/D-11）：该入口契约需要显式资料集合，而
-                            该 turn 冻结的是 `all`（无法表达）→ 就近说明并禁用，
-                            不发空 ID 集、也不误导成"提交失败"。 */}
-                        {scopeUnavailableFor(turn) && (
-                          <p
-                            className="text-destructive"
-                            data-testid="chat-persistent-job-blocked-scope"
-                            role="alert"
-                          >
-                            {t('research.errors.backgroundJobBlockedScope')}
-                          </p>
-                        )}
-                        <Button
-                          size="sm"
-                          disabled={
-                            generationBlocked ||
-                            scopeUnavailableFor(turn) ||
-                            jobSubmittingTurn === turn.id ||
-                            jobQueuedByTurn[turn.id] !== undefined ||
-                            queryForTurn(turn).trim() === ''
-                          }
-                          onClick={() => {
-                            void runBackgroundJob(turn)
-                          }}
-                          data-testid="chat-persistent-job-submit"
-                        >
-                          {t('research.errors.persistentJobSubmit')}
-                        </Button>
-                        {jobQueuedByTurn[turn.id] !== undefined && (
-                          <p
-                            className="text-muted-foreground"
-                            data-testid="chat-persistent-job-queued"
-                          >
-                            {t('research.backgroundQueued')}
-                            {jobQueuedByTurn[turn.id] && (
-                              <>
-                                {' '}
-                                <code>{jobQueuedByTurn[turn.id]}</code>
-                              </>
-                            )}
-                          </p>
-                        )}
-                        {jobErrorByTurn[turn.id] && (
-                          <p className="text-destructive" data-testid="chat-persistent-job-error">
-                            {jobErrorByTurn[turn.id]}
-                          </p>
-                        )}
                       </div>
                     )}
                 </div>

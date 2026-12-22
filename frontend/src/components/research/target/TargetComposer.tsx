@@ -14,12 +14,17 @@ import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 import { useResearchScope } from '@/lib/research/scope'
+import { useResearchScopeCapabilities } from '@/lib/research/scope-capabilities'
 import {
   ResearchDraftComposer,
   deriveResearchDraftGate,
   researchDraftGateReasonKey,
 } from '../ResearchDraftComposer'
-import type { ResearchDraftGate } from '@/lib/research/types'
+import type {
+  ResearchContextLevel,
+  ResearchDraftGate,
+  ResearchModelOption,
+} from '@/lib/research/types'
 import {
   RESEARCH_WORK_PURPOSES,
   workPurposeLabelKey,
@@ -73,6 +78,12 @@ export function TargetComposer({
   purposeInferenceAvailable,
   purposeMenuOpen,
   onPurposeMenuOpenChange,
+  contextLevel = 'focused',
+  allowedContextLevels = ['focused'],
+  onContextLevelChange = () => {},
+  contextLevelBlockedText = null,
+  confirmedModel = null,
+  historyTurnCount = 0,
   compact = false,
 }: {
   sessionWired: boolean
@@ -121,12 +132,27 @@ export function TargetComposer({
   /** 展开态由父层拥有（回答脚注「改用途」入口也能打开） */
   purposeMenuOpen: boolean
   onPurposeMenuOpenChange: (open: boolean) => void
+  /** #1731 R12：当前上下文档位（默认 focused；仅后端协商时可选 document）。 */
+  contextLevel?: ResearchContextLevel
+  /** #1731 R12：后端协商的可用档位（focused 恒在首位）。 */
+  allowedContextLevels?: readonly ResearchContextLevel[]
+  onContextLevelChange?: (level: ResearchContextLevel) => void
+  /** #1731 R12：all+document 的阻断提示（null = 未阻断）。 */
+  contextLevelBlockedText?: string | null
+  /**
+   * #1731 MEDIUM-1：当前已确认模型（提交前展示窗口/预算方式与计划上下文）。
+   * 缺失/旧 payload → 未知（不伪造已验证窗口）。
+   */
+  confirmedModel?: ResearchModelOption | null
+  /** #1731 MEDIUM-1：当前会话历史轮数（计划上下文的「历史」部分）。 */
+  historyTurnCount?: number
   /** #1718 §3.3：目标壳一体式输入区的紧凑布局（加性；默认 false 保持旧行为）。 */
   compact?: boolean
 }) {
   const { t } = useTranslation()
   const { isAdminReadonly } = useResearchWorkspace()
-  const { mode, singlePin, clearSingle } = useResearchScope()
+  const { mode, singlePin, clearSingle, selectedSourceIds, selectedNoteIds } = useResearchScope()
+  const { allWithNote } = useResearchScopeCapabilities()
   // legacy（未装配会话）路径没有 editor 快照：本地草稿由 composer 内部维护，
   // 父层镜像一份用于发送（不改变既有输入行为）。
   const [localDraft, setLocalDraft] = useState('')
@@ -193,6 +219,7 @@ export function TargetComposer({
         submissionReady,
         kind: 'global',
         allowEmptySelectedScope,
+        allWithNote,
       })
     : {
         allowed: draftText.trim().length > 0 && !isStreaming && !isAdminReadonly,
@@ -206,6 +233,7 @@ export function TargetComposer({
   //   已由 deriveResearchDraftGate 阻断（hook 侧把 undefined 归一为 false）。
   const blockingReason =
     scopeBlockedText ??
+    contextLevelBlockedText ??
     (noActiveSession ? t('research.target.composer.noActiveSession') : null) ??
     (!canExecute ? (blockedHint.length > 0 ? blockedHint : t('research.target.composer.modelUnavailable')) : null)
   const gate: ResearchDraftGate =
@@ -258,6 +286,157 @@ export function TargetComposer({
     workPurpose === null
       ? t('research.target.composer.purpose.auto')
       : t(workPurposeLabelKey(workPurpose))
+
+  const contextLevelLabelKey = (level: ResearchContextLevel): string =>
+    level === 'document'
+      ? 'research.target.composer.contextLevel.document'
+      : 'research.target.composer.contextLevel.focused'
+  const contextLevelSummary =
+    contextLevel === 'document'
+      ? t('research.target.composer.contextLevel.summaryDocument')
+      : t('research.target.composer.contextLevel.summaryFocused')
+  // LOW-1：入口契约只承认 focused/document（workspace 越界）；旧服务端若
+  // 仍下发 workspace 按 focused 处理（allowedContextLevels 已由 capability
+  // 归一过滤）。
+  const normalizedContextLevel: ResearchContextLevel =
+    contextLevel === 'document' && allowedContextLevels.includes('document')
+      ? 'document'
+      : 'focused'
+  // LOW-4：all 下没有具体文献可读，Document 档位直接禁用并给出原因（不靠
+  // 发送时静默失败/阻断）。显式阻断文案优先于通用禁用原因。
+  const documentDisabled = mode === 'all' && allowedContextLevels.includes('document')
+  const contextLevelHint =
+    contextLevelBlockedText ??
+    (documentDisabled ? t('research.target.composer.contextLevel.allDisabledHint') : null)
+  // MEDIUM-1：提交前上下文计划（随模型/档位/范围变化更新）。
+  const modelWindow =
+    typeof confirmedModel?.context_window === 'number' && confirmedModel.context_window > 0
+      ? String(confirmedModel.context_window)
+      : t('research.target.composer.contextLevel.plan.unknown')
+  // 已验证窗口来自服务端生成后核验（verified_route）；提交前不可知，绝不用
+  // 目录窗口冒充。
+  const verifiedWindowText = t('research.target.composer.contextLevel.plan.unknown')
+  const budgetCap = confirmedModel?.interactive_input_cap
+  const budgetMethodText =
+    typeof budgetCap !== 'number'
+      ? t('research.target.composer.contextLevel.plan.unknown')
+      : budgetCap === 0
+        ? t('research.target.composer.contextLevel.plan.budgetAutomatic')
+        : t('research.target.composer.contextLevel.plan.budgetExplicit', {
+            cap: String(budgetCap),
+          })
+  const plannedDocumentSources =
+    mode === 'single' ? 1 : mode === 'selected' ? selectedSourceIds.length : null
+  const plannedContextParts = [
+    normalizedContextLevel === 'document'
+      ? t('research.target.composer.contextLevel.plan.fullDocument', {
+          count: plannedDocumentSources ?? 0,
+        })
+      : t('research.target.composer.contextLevel.plan.snippets'),
+    t('research.target.composer.contextLevel.plan.notes', {
+      count: selectedNoteIds.length,
+    }),
+    t('research.target.composer.contextLevel.plan.history', {
+      count: historyTurnCount,
+    }),
+  ]
+  const plannedContextText = plannedContextParts.join(' · ')
+  // #1731 R12：档位选择（默认 focused；仅后端声明时显示 document），并展示
+  // 当前档位与实际计划上下文摘要（all+document 由阻断提示要求改选具体文献）。
+  const contextLevelControl = (
+    <div
+      className={
+        compact
+          ? 'flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5'
+          : 'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-1 pb-1'
+      }
+      data-testid="rdlens-target-context-level"
+      data-context-level={normalizedContextLevel}
+    >
+      <span
+        className="text-[11px]"
+        style={{ color: 'var(--rdlens-ink-muted)' }}
+        data-testid="rdlens-target-context-level-label"
+      >
+        {t('research.target.composer.contextLevel.label')}
+      </span>
+      <div
+        role="group"
+        aria-label={t('research.target.composer.contextLevel.aria')}
+        className="inline-flex min-w-0 items-center gap-0.5"
+      >
+        {allowedContextLevels.map((level) => {
+          const selected = normalizedContextLevel === level
+          const disabled = level === 'document' && mode === 'all'
+          return (
+            <button
+              key={level}
+              type="button"
+              aria-pressed={selected}
+              disabled={disabled}
+              aria-disabled={disabled ? 'true' : undefined}
+              className="inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-xs"
+              style={{
+                color: disabled ? 'var(--rdlens-ink-muted)' : 'var(--rdlens-ink)',
+                backgroundColor: selected ? 'var(--rdlens-cite-field)' : 'transparent',
+                opacity: disabled ? 0.6 : 1,
+              }}
+              onClick={() => {
+                if (!disabled) onContextLevelChange(level)
+              }}
+              data-testid={`rdlens-target-context-level-${level}`}
+              data-selected={selected ? 'true' : 'false'}
+              data-disabled={disabled ? 'true' : 'false'}
+            >
+              {selected && <Check aria-hidden="true" className="h-3 w-3 shrink-0" />}
+              {t(contextLevelLabelKey(level))}
+            </button>
+          )
+        })}
+      </div>
+      <span
+        className="min-w-0 text-[11px]"
+        style={{ color: 'var(--rdlens-ink-muted)' }}
+        data-testid="rdlens-target-context-level-summary"
+      >
+        {contextLevelSummary}
+      </span>
+      {contextLevelHint !== null && (
+        <span
+          className="text-[11px]"
+          role="status"
+          style={{ color: 'var(--rdlens-warning)' }}
+          data-testid="rdlens-target-context-level-blocked"
+        >
+          {contextLevelHint}
+        </span>
+      )}
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]"
+        style={{ color: 'var(--rdlens-ink-muted)' }}
+        data-testid="rdlens-target-context-plan"
+        data-plan-level={normalizedContextLevel}
+        data-plan-window={modelWindow}
+        data-plan-budget={budgetMethodText}
+        data-plan-context={plannedContextText}
+      >
+        <span data-testid="rdlens-target-context-plan-window">
+          {t('research.target.composer.contextLevel.plan.window', { value: modelWindow })}
+        </span>
+        <span data-testid="rdlens-target-context-plan-verified-window">
+          {t('research.target.composer.contextLevel.plan.verifiedWindow', {
+            value: verifiedWindowText,
+          })}
+        </span>
+        <span data-testid="rdlens-target-context-plan-budget">
+          {t('research.target.composer.contextLevel.plan.budget', { value: budgetMethodText })}
+        </span>
+        <span data-testid="rdlens-target-context-plan-context">
+          {t('research.target.composer.contextLevel.plan.context', { value: plannedContextText })}
+        </span>
+      </div>
+    </div>
+  )
 
   const purposeControl = !purposeInferenceAvailable ? (
     <div
@@ -592,6 +771,7 @@ export function TargetComposer({
 
   const compactToolbarSlot = (
     <>
+      {contextLevelControl}
       {purposeControl}
       {secondaryLabel}
       {compareButton}
@@ -705,6 +885,7 @@ export function TargetComposer({
           </div>
         </div>
       )}
+      {!compact && contextLevelControl}
       {!compact && purposeControl}
       <ResearchDraftComposer
         editorSnapshot={sessionWired ? editorSnapshot : null}

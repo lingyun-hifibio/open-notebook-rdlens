@@ -1,8 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 
 import type { ResearchSessionRef } from '@/lib/research/session-contract'
 import { createEditorState } from '@/lib/research/editor-machine'
+import {
+  resetResearchScopeCapabilities,
+  setResearchScopeCapabilities,
+} from '@/lib/research/scope-capabilities'
 import type {
   EditorSnapshot,
   ResearchScopeBarNoteOption,
@@ -62,6 +66,10 @@ function renderBar(overrides: {
 }
 
 describe('ResearchSessionScopeBar', () => {
+  beforeEach(() => {
+    resetResearchScopeCapabilities()
+  })
+
   it('B1 默认 all 模式显示“全部可用”与当前模式标签', () => {
     renderBar({ snapshot: { baseScope: { mode: 'all', sourceIds: [], singleSourceId: null } } })
 
@@ -271,5 +279,51 @@ describe('ResearchSessionScopeBar', () => {
       [{ mode: 'all' }],
       [{ mode: 'note', noteIds: [] }],
     ])
+  })
+
+  // ── #1731 R12/HIGH-2：all+Note 能力协商 ──
+
+  it('#1731 all_with_note=true 时 all 下勾 Note 保持 all（note 编辑），不降级 selected', () => {
+    setResearchScopeCapabilities({ allWithNote: true, known: true })
+    const { onChangeScope } = renderBar({
+      snapshot: { baseScope: { mode: 'all', sourceIds: [], singleSourceId: null } },
+    })
+    fireEvent.click(screen.getByTestId('scope-note-note_1'))
+    expect(onChangeScope).toHaveBeenCalledTimes(1)
+    expect(onChangeScope).toHaveBeenCalledWith({ mode: 'note', noteIds: ['note_1'] })
+  })
+
+  it('#1731 all_with_note=true 时切 all 保留 Note（不再补发清空 Note 的 edit）', () => {
+    setResearchScopeCapabilities({ allWithNote: true, known: true })
+    const onChangeScope = vi.fn()
+    renderBar({
+      snapshot: {
+        baseScope: { mode: 'selected', sourceIds: ['src_1'], singleSourceId: null },
+        noteIds: ['note_1'],
+      },
+      onChangeScope,
+    })
+    fireEvent.click(screen.getByTestId('scope-mode-all'))
+    expect(onChangeScope.mock.calls).toEqual([[{ mode: 'all' }]])
+  })
+
+  it('#1731 能力未知（/models 未返回）时 all 下勾 Note fail-closed 切 selected；能力到达 true 后行为翻转', () => {
+    const first = renderBar({
+      snapshot: { baseScope: { mode: 'all', sourceIds: [], singleSourceId: null } },
+    })
+    fireEvent.click(screen.getByTestId('scope-note-note_1'))
+    expect(first.onChangeScope).toHaveBeenCalledWith({
+      mode: 'selected',
+      sourceIds: [],
+      noteIds: ['note_1'],
+    })
+    cleanup()
+
+    setResearchScopeCapabilities({ allWithNote: true, known: true })
+    const second = renderBar({
+      snapshot: { baseScope: { mode: 'all', sourceIds: [], singleSourceId: null } },
+    })
+    fireEvent.click(screen.getByTestId('scope-note-note_1'))
+    expect(second.onChangeScope).toHaveBeenCalledWith({ mode: 'note', noteIds: ['note_1'] })
   })
 })

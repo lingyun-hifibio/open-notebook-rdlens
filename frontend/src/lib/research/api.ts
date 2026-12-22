@@ -45,6 +45,7 @@ import type {
   ResearchCompareCreateRequest,
   ResearchCompareCreateResponse,
   ResearchCompareReportResponse,
+  ResearchContextLevel,
   ResearchContextPreview,
   ResearchCoverageReportResponse,
   ResearchEgressConsentResponse,
@@ -56,6 +57,7 @@ import type {
   ResearchMindMapDocument,
   ResearchMindMapSummary,
   ResearchModelsResponse,
+  ResearchPreviewContextLevel,
   ResearchSearchOutcome,
   ResearchSearchRecordDetail,
   ResearchSearchRecordPage,
@@ -727,7 +729,7 @@ export async function patchExecutionPreferences(
 }
 
 export type ResearchContextPreviewRequest = {
-  context_level: 'focused' | 'document' | 'workspace'
+  context_level: ResearchPreviewContextLevel
   source_ids: string[]
   note_ids: string[]
   question: string
@@ -1657,8 +1659,12 @@ export interface ResearchChatSessionStreamOptions extends ResearchChatStreamCall
   editorRevision: number
   draftToken: string
   editorIntentHash: string
-  /** 新协议固定 `focused`（DESIGN §6.2）；缺省即 focused */
-  contextLevel?: 'focused'
+  /**
+   * #1731 R12：Chat 上下文档位只承认 focused/document（workspace 属预览/
+   * 旧偏好枚举，见 ResearchPreviewContextLevel）；缺省即 focused（旧客户端
+   * 语义）。服务端按能力协商决定是否接受非 focused。
+   */
+  contextLevel?: ResearchContextLevel
   /**
    * #1482 PR4：绑定思维导图节点的会话提交。附加 `X-Research-Mind-Map: v1`，
    * body 可携带 `first_turn_idempotency_key`（首轮）。

@@ -15,6 +15,10 @@
  *
  * 控件级行为（不变量 2/3/7、Admin readonly、Consent 入口）由 use
  * global-model-stub 替身隔离，用例先打开 Popover 再断言。
+ *
+ * #1731 LOW-2：fixture 使用新契约——provider_is_external 三态
+ * （true/false/缺失=未知），不再用 data_egress 推断 external；
+ * interactive_context_levels 不再含 workspace（Chat 入口契约仅 focused/document）。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -38,13 +42,15 @@ const MODELS: ResearchModelOption[] = [
     model_id: GLOBAL_MODEL_STUB_ID,
     display_name: 'Local M',
     data_egress: false,
-    interactive_context_levels: ['focused', 'document', 'workspace'],
+    provider_is_external: false,
+    interactive_context_levels: ['focused', 'document'],
   },
   {
     model_id: 'm-other',
     display_name: 'Other M',
     data_egress: false,
-    interactive_context_levels: ['focused', 'document', 'workspace'],
+    provider_is_external: false,
+    interactive_context_levels: ['focused', 'document'],
   },
 ]
 
@@ -108,7 +114,8 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
         model_id: 'm-ext',
         display_name: 'Ext M',
         data_egress: true,
-        interactive_context_levels: ['focused', 'document', 'workspace'],
+        provider_is_external: true,
+        interactive_context_levels: ['focused', 'document'],
       },
     ]
     setGlobalModelStub({
@@ -254,8 +261,8 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
 
   it('本地与外部模型身份在 Popover 下拉选项中显式标记（RWV2-42）', () => {
     const mixed: ResearchModelOption[] = [
-      { model_id: 'm-loc', display_name: 'Local M', data_egress: false },
-      { model_id: 'm-ext', display_name: 'Ext M', data_egress: true },
+      { model_id: 'm-loc', display_name: 'Local M', data_egress: false, provider_is_external: false },
+      { model_id: 'm-ext', display_name: 'Ext M', data_egress: true, provider_is_external: true },
     ]
     setGlobalModelStub({
       models: mixed,
@@ -274,7 +281,7 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
     expect(locOption).toContain('research.globalModel.local')
   })
 
-  it('待确认时提供显式外发确认入口', () => {
+  it('R18：旧 consent 待确认不再提供外发确认入口或阻断状态', () => {
     const onRunGuarded = vi.fn()
     setGlobalModelStub({
       needsConsent: true,
@@ -284,7 +291,24 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
     render(<ResearchGlobalModelBar />)
     openPopover()
 
-    fireEvent.click(screen.getByTestId('global-model-consent'))
-    expect(onRunGuarded).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('global-model-consent')).toBeNull()
+    expect(screen.queryByTestId('global-model-status')).toBeNull()
+  })
+
+  it('#1731 HIGH-5：缺 provider_is_external 的模型不标 Local/External（未知态不误标）', () => {
+    const unknown: ResearchModelOption[] = [
+      { model_id: 'm-unknown', display_name: 'Unknown M', data_egress: false },
+    ]
+    setGlobalModelStub({
+      models: unknown,
+      confirmedModelId: 'm-unknown',
+      draftModelId: 'm-unknown',
+    })
+    render(<ResearchGlobalModelBar />)
+    const trigger = screen.getByTestId('global-model-summary-trigger')
+    expect(trigger.textContent).toContain('Unknown M')
+    expect(trigger.textContent).not.toContain('research.globalModel.local')
+    expect(trigger.textContent).not.toContain('research.globalModel.external')
+    expect(screen.queryByTestId('global-model-summary-visibility')).toBeNull()
   })
 })

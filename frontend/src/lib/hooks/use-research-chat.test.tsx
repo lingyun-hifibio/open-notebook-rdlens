@@ -187,6 +187,34 @@ describe('useResearchChat', () => {
     expect(result.current.isStreaming).toBe(false)
   })
 
+  it('#1731 HIGH-3：send 把 document 档位冻结进请求体，重连沿用同一档位', async () => {
+    const streams = openCapture()
+    const { result } = renderHook(() => useResearchChat({ projectId: 'proj_1' }))
+    act(() => {
+      result.current.send(
+        '问题',
+        { sourceIds: ['src_1'], noteIds: [] },
+        MODEL,
+        undefined,
+        undefined,
+        undefined,
+        'document',
+      )
+    })
+    expect(streams).toHaveLength(1)
+    expect(streams[0].opts.request.context_level).toBe('document')
+    expect(lastAssistant(result.current.turns).contextLevel).toBe('document')
+
+    act(() => {
+      streams[0].fail(new Error('socket reset'))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(streams).toHaveLength(2)
+    expect(streams[1].opts.request.context_level).toBe('document')
+  })
+
   it('#243 §6.4：modelId 逐次快照——第二轮用新模型，首轮在途 turn 不被改写', () => {
     const streams = openCapture()
     const { result } = renderHook(() => useResearchChat({ projectId: 'proj_1' }))
@@ -1256,6 +1284,48 @@ describe('PR-5a F13：持久化恢复路径保留扩展字段', () => {
     expect(assistant?.serverMessageId).toBe('msg_gen_abc123')
   })
 
+  it('#1731 HIGH-1/HIGH-2：恢复轮保留冻结档位/范围与错误码；旧行缺失字段不猜测', () => {
+    const turn = messageRowToTurn({
+      ...baseRow,
+      error_code: 'context_limit_exceeded',
+      error_message: '上下文超限',
+      context_level: 'document',
+      scope_snapshot: {
+        mode: 'selected',
+        source_ids: ['src_1'],
+        note_ids: ['note_1'],
+        single_source_id: null,
+      },
+    })
+    expect(turn?.contextLevel).toBe('document')
+    expect(turn?.scopeSnapshot).toEqual({
+      mode: 'selected',
+      sourceIds: ['src_1'],
+      noteIds: ['note_1'],
+      singleSourceId: null,
+    })
+    expect(turn?.errorCode).toBe('context_limit_exceeded')
+    expect(turn?.status).toBe('error')
+
+    const legacy = messageRowToTurn({ ...baseRow, error_code: 'x' })
+    expect(legacy?.contextLevel).toBeNull()
+    expect(legacy?.scopeSnapshot).toBeNull()
+
+    // 畸形冻结范围（mode 与 ids 组合非法）fail-closed 为 null，不产生可重试入口。
+    const malformedAll = messageRowToTurn({
+      ...baseRow,
+      context_level: 'focused',
+      scope_snapshot: { mode: 'all', source_ids: ['src_1'], single_source_id: null },
+    })
+    expect(malformedAll?.scopeSnapshot).toBeNull()
+    const malformedSingle = messageRowToTurn({
+      ...baseRow,
+      context_level: 'focused',
+      scope_snapshot: { mode: 'single', source_ids: [], single_source_id: null },
+    })
+    expect(malformedSingle?.scopeSnapshot).toBeNull()
+  })
+
   it('受限消息强制安全投影：正文/思考/引用不渲染', () => {
     const turn = messageRowToTurn({
       ...baseRow,
@@ -1586,6 +1656,52 @@ describe('PR-5b（D2/D3）：会话元数据、submission marker 与未结算查
     expect(h.lookups[0]).toBe('t_active')
     expect(new Set(h.lookups)).toEqual(new Set(['t_active', 't_a', 't_b', 't_c']))
     expect(h.maxInFlight.value).toBe(1)
+  })
+
+  it('#1731 HIGH-1：document+selected+Note 发送 → 卸载重挂（刷新）→ 查回仍带冻结档位/范围/正文', async () => {
+    vi.mocked(openResearchChatStream).mockImplementation(() => () => {})
+    const first = harness()
+    const firstRender = renderHook(() => useResearchChat({ projectId: 'proj_1', session: { runtime: first.runtime, ref } }))
+    act(() => {
+      first.transport.openStream({
+        ...streamInput,
+        draftToken: 't_doc',
+        idempotencyKey: submissionKeyFor('t_doc'),
+        query: '问题正文',
+        contextLevel: 'document',
+        scope: { mode: 'selected', sourceIds: ['src_1'], singleSourceId: null },
+        noteIds: ['note_1'],
+      })
+    })
+    const persisted = readSubmissionMarker(scope, authority, ref, 't_doc')
+    expect(persisted?.request).not.toBeNull()
+    expect(persisted?.request?.body).toMatchObject({ context_level: 'document', query: '问题正文' })
+    firstRender.unmount()
+
+    const second = harness()
+    renderHook(() => useResearchChat({ projectId: 'proj_1', session: { runtime: second.runtime, ref } }))
+    await flush()
+    const call = vi.mocked(second.controller.lookupSubmission).mock.calls.find((c) => c[0] === 't_doc')
+    expect(call?.[1]).toEqual({
+      contextLevel: 'document',
+      scopeSnapshot: {
+        mode: 'selected',
+        sourceIds: ['src_1'],
+        noteIds: ['note_1'],
+        singleSourceId: null,
+      },
+      query: '问题正文',
+    })
+  })
+
+  it('#1731 HIGH-1：旧 marker（无完整请求快照）查回只传 null，不沿用当前 UI 选择', async () => {
+    writeSubmissionMarker(scope, ref, markerFor('t_legacy'))
+    writeActiveSubmission(scope, ref, 't_legacy')
+    const h = harness()
+    renderHook(() => useResearchChat({ projectId: 'proj_1', session: { runtime: h.runtime, ref } }))
+    await flush()
+    const call = vi.mocked(h.controller.lookupSubmission).mock.calls.find((c) => c[0] === 't_legacy')
+    expect(call).toEqual(['t_legacy', null])
   })
 
   it('D3/F10：冷启动 marker + 非空 durable detail + terminal 查回 → 保留已提交稿与恢复消息，不重发', async () => {

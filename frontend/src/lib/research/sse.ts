@@ -164,6 +164,22 @@ function isCountOrNull(value: unknown): value is number | null {
     || (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_32BIT)
 }
 
+function isRequiredCount(value: unknown, min = 0): value is number {
+  return typeof value === 'number'
+    && Number.isInteger(value)
+    && value >= min
+    && value <= MAX_32BIT
+}
+
+function isIsoDateTime(value: unknown): value is string {
+  return typeof value === 'string'
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(value)
+}
+
+function isHash64(value: unknown): value is string {
+  return typeof value === 'string' && INTENT_HASH_PATTERN.test(value)
+}
+
 function isUniqueStringArray(value: unknown, max: number): value is string[] {
   if (!Array.isArray(value) || value.length > max) {
     return false
@@ -248,13 +264,12 @@ export function projectAcceptedReceipt(wire: ResearchAcceptedReceiptWire): Resea
   }
 }
 
-/** 校验 `context_report`（第一批 `$defs/context_report`）；非法返回 null。 */
+/** 校验 `context_report`（v1 第一批 / v2 #1731 R14）；非法返回 null。 */
 export function parseContextReportWire(value: unknown): ResearchContextReportWire | null {
   if (!isRecord(value)) {
     return null
   }
-  if (
-    !hasOnlyKeys(value, [
+  const keysV1 = [
       'version',
       'status',
       'history',
@@ -265,11 +280,13 @@ export function parseContextReportWire(value: unknown): ResearchContextReportWir
       'reason_codes',
       'required_context_missing',
       'measurement_scope',
-    ])
-  ) {
-    return null
-  }
-  if (value.version !== 1) {
+  ] as const
+  const keysV2 = [...keysV1, 'budget', 'usage', 'verified_route'] as const
+  if (value.version === 1) {
+    if (!hasOnlyKeys(value, keysV1)) return null
+  } else if (value.version === 2) {
+    if (!hasOnlyKeys(value, keysV2)) return null
+  } else {
     return null
   }
   const status = value.status
@@ -310,8 +327,117 @@ export function parseContextReportWire(value: unknown): ResearchContextReportWir
   if (value.measurement_scope !== 'final_reasoning_call' && value.measurement_scope !== 'unknown') {
     return null
   }
+  let budget: ResearchContextReportWire['budget'] = null
+  let usage: ResearchContextReportWire['usage'] = null
+  let verifiedRoute: ResearchContextReportWire['verified_route'] = null
+  if (value.version === 2) {
+    const rawBudget = value.budget
+    if (
+      !isRecord(rawBudget)
+      || !hasOnlyKeys(rawBudget, [
+        'budget_version',
+        'effective_window_tokens',
+        'declared_max_completion_tokens',
+        'interactive_input_cap',
+        'output_target_tokens',
+        'effective_output_tokens',
+        'required_input_estimate',
+        'frozen_history_tokens',
+        'evidence_budget',
+        'effective_input_cap_static_reference',
+      ])
+      || !isBoundedString(rawBudget.budget_version)
+      || !isRequiredCount(rawBudget.effective_window_tokens, 1)
+      || !isRequiredCount(rawBudget.declared_max_completion_tokens)
+      || !isRequiredCount(rawBudget.interactive_input_cap)
+      || !isRequiredCount(rawBudget.output_target_tokens)
+      || !isRequiredCount(rawBudget.effective_output_tokens)
+      || !isRequiredCount(rawBudget.required_input_estimate)
+      || !isRequiredCount(rawBudget.frozen_history_tokens)
+      || !isRequiredCount(rawBudget.evidence_budget)
+      || !isCountOrNull(rawBudget.effective_input_cap_static_reference)
+    ) {
+      return null
+    }
+    budget = {
+      budget_version: rawBudget.budget_version,
+      effective_window_tokens: rawBudget.effective_window_tokens,
+      declared_max_completion_tokens: rawBudget.declared_max_completion_tokens,
+      interactive_input_cap: rawBudget.interactive_input_cap,
+      output_target_tokens: rawBudget.output_target_tokens,
+      effective_output_tokens: rawBudget.effective_output_tokens,
+      required_input_estimate: rawBudget.required_input_estimate,
+      frozen_history_tokens: rawBudget.frozen_history_tokens,
+      evidence_budget: rawBudget.evidence_budget,
+      effective_input_cap_static_reference: rawBudget.effective_input_cap_static_reference,
+    }
+    const rawUsage = value.usage
+    if (
+      !isRecord(rawUsage)
+      || !hasOnlyKeys(rawUsage, [
+        'observed_model_calls',
+        'measured_input_tokens',
+        'measured_output_tokens',
+        'estimated',
+      ])
+      || !isRequiredCount(rawUsage.observed_model_calls)
+      || !isCountOrNull(rawUsage.measured_input_tokens)
+      || !isCountOrNull(rawUsage.measured_output_tokens)
+      || typeof rawUsage.estimated !== 'boolean'
+    ) {
+      return null
+    }
+    usage = {
+      observed_model_calls: rawUsage.observed_model_calls,
+      measured_input_tokens: rawUsage.measured_input_tokens,
+      measured_output_tokens: rawUsage.measured_output_tokens,
+      estimated: rawUsage.estimated,
+    }
+    const rawRoute = value.verified_route
+    if (rawRoute !== null) {
+      if (
+        !isRecord(rawRoute)
+        || !hasOnlyKeys(rawRoute, [
+          'route_id',
+          'config_revision',
+          'config_fingerprint',
+          'verified_window_tokens',
+          'bound_model_revision',
+          'bound_provider_revision',
+          'tokenizer_profile',
+          'estimate_rule',
+          'verified_at',
+          'evidence_ref',
+        ])
+        || !isBoundedString(rawRoute.route_id)
+        || !isBoundedString(rawRoute.config_revision)
+        || !isHash64(rawRoute.config_fingerprint)
+        || !isRequiredCount(rawRoute.verified_window_tokens, 1)
+        || !isBoundedString(rawRoute.bound_model_revision)
+        || !isBoundedString(rawRoute.bound_provider_revision)
+        || !isBoundedString(rawRoute.tokenizer_profile)
+        || !isBoundedString(rawRoute.estimate_rule)
+        || !isIsoDateTime(rawRoute.verified_at)
+        || !isBoundedString(rawRoute.evidence_ref)
+      ) {
+        return null
+      }
+      verifiedRoute = {
+        route_id: rawRoute.route_id,
+        config_revision: rawRoute.config_revision,
+        config_fingerprint: rawRoute.config_fingerprint,
+        verified_window_tokens: rawRoute.verified_window_tokens,
+        bound_model_revision: rawRoute.bound_model_revision,
+        bound_provider_revision: rawRoute.bound_provider_revision,
+        tokenizer_profile: rawRoute.tokenizer_profile,
+        estimate_rule: rawRoute.estimate_rule,
+        verified_at: rawRoute.verified_at,
+        evidence_ref: rawRoute.evidence_ref,
+      }
+    }
+  }
   return {
-    version: 1,
+    version: value.version,
     status,
     history: {
       available_turns: history.available_turns,
@@ -328,13 +454,16 @@ export function parseContextReportWire(value: unknown): ResearchContextReportWir
     reason_codes: value.reason_codes,
     required_context_missing: value.required_context_missing,
     measurement_scope: value.measurement_scope,
+    budget,
+    usage,
+    verified_route: verifiedRoute,
   }
 }
 
 /** `context_report` wire → camelCase 投影；输入须已通过校验。 */
 export function projectContextReport(wire: ResearchContextReportWire): ResearchContextReportProjection {
   return {
-    version: 1,
+    version: wire.version,
     status: wire.status,
     history: {
       availableTurns: wire.history.available_turns,
@@ -351,6 +480,42 @@ export function projectContextReport(wire: ResearchContextReportWire): ResearchC
     reasonCodes: wire.reason_codes,
     requiredContextMissing: wire.required_context_missing,
     measurementScope: wire.measurement_scope,
+    budget: wire.budget == null
+      ? null
+      : {
+          budgetVersion: wire.budget.budget_version,
+          effectiveWindowTokens: wire.budget.effective_window_tokens,
+          declaredMaxCompletionTokens: wire.budget.declared_max_completion_tokens,
+          interactiveInputCap: wire.budget.interactive_input_cap,
+          outputTargetTokens: wire.budget.output_target_tokens,
+          effectiveOutputTokens: wire.budget.effective_output_tokens,
+          requiredInputEstimate: wire.budget.required_input_estimate,
+          frozenHistoryTokens: wire.budget.frozen_history_tokens,
+          evidenceBudget: wire.budget.evidence_budget,
+          effectiveInputCapStaticReference: wire.budget.effective_input_cap_static_reference,
+        },
+    usage: wire.usage == null
+      ? null
+      : {
+          observedModelCalls: wire.usage.observed_model_calls,
+          measuredInputTokens: wire.usage.measured_input_tokens,
+          measuredOutputTokens: wire.usage.measured_output_tokens,
+          estimated: wire.usage.estimated,
+        },
+    verifiedRoute: wire.verified_route == null
+      ? null
+      : {
+          routeId: wire.verified_route.route_id,
+          configRevision: wire.verified_route.config_revision,
+          configFingerprint: wire.verified_route.config_fingerprint,
+          verifiedWindowTokens: wire.verified_route.verified_window_tokens,
+          boundModelRevision: wire.verified_route.bound_model_revision,
+          boundProviderRevision: wire.verified_route.bound_provider_revision,
+          tokenizerProfile: wire.verified_route.tokenizer_profile,
+          estimateRule: wire.verified_route.estimate_rule,
+          verifiedAt: wire.verified_route.verified_at,
+          evidenceRef: wire.verified_route.evidence_ref,
+        },
   }
 }
 

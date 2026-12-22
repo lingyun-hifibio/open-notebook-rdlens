@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { useResearchGlobalModel } from '@/lib/hooks/use-research-global-model'
+import { modelProviderIsExternal } from '@/lib/research/context-capabilities'
 
 /**
  * Research 顶层全局模型控件（Issue #243 GMOD-FE-01；RWV2-UIOPT-A 收敛）。
@@ -47,25 +48,27 @@ export function ResearchGlobalModelBar() {
     saveModelError,
     dismissSaveModelError,
     confirmedModel,
-    confirmedModelIsExternal,
     confirmedModelAvailability,
-    needsConsent,
-    runGuarded,
     isAdminReadonly,
   } = useResearchGlobalModel()
 
   // 目录里已消失的已保存模型仍要以不可用条目呈现（不变量 7）
   const options = useMemo(() => {
-    const available = models.map((model) => ({
-      value: model.model_id,
-      // RWV2-42：本地/外部身份显式可见（data_egress=true=外部模型，
-      // 恒 false=本地部署内，不出域）；UI 不得暗示 embedding 离境。
-      label:
-        (model.display_name || model.model_id) +
-        (model.data_egress === true
+    const available = models.map((model) => {
+      // R17/HIGH-5：身份三态（provider_is_external）；未知（旧 payload 无
+      // 该字段）不标注 Local/External，不得误导数据外发判断。
+      const external = modelProviderIsExternal(model)
+      const identity =
+        external === true
           ? ` (${t('research.globalModel.external')})`
-          : ` (${t('research.globalModel.local')})`),
-    }))
+          : external === false
+            ? ` (${t('research.globalModel.local')})`
+            : ''
+      return {
+        value: model.model_id,
+        label: (model.display_name || model.model_id) + identity,
+      }
+    })
     if (
       confirmedModelId !== null &&
       !models.some((model) => model.model_id === confirmedModelId)
@@ -91,13 +94,11 @@ export function ResearchGlobalModelBar() {
         ? t('research.globalModel.unavailable')
         : confirmedModelId === null
           ? t('research.globalModel.selectModelHint')
-          : needsConsent
-            ? t('research.globalModel.consentRequired')
-            : dirty
-              ? t('research.globalModel.draftUnsaved')
-              : isAdminReadonly
-                ? t('research.globalModel.adminReadonly')
-                : ''
+          : dirty
+            ? t('research.globalModel.draftUnsaved')
+            : isAdminReadonly
+              ? t('research.globalModel.adminReadonly')
+              : ''
 
   // Trigger 摘要（永不读 draft）：
   // - 名称：confirmed display name（缺省用 model ID）；未配置 → Select model；
@@ -112,9 +113,11 @@ export function ResearchGlobalModelBar() {
         : t('research.globalModel.placeholder')
   const triggerVisibility =
     confirmedModelAvailability === 'available' && confirmedModel
-      ? confirmedModelIsExternal
+      ? modelProviderIsExternal(confirmedModel) === true
         ? t('research.globalModel.external')
-        : t('research.globalModel.local')
+        : modelProviderIsExternal(confirmedModel) === false
+          ? t('research.globalModel.local')
+          : null
       : null
   // Trigger 状态 = 最高优先级状态，两类抑制：
   // - 「No model」提示与名称槽 Select model 重复——仅抑制该分支，其余状态
@@ -166,17 +169,6 @@ export function ResearchGlobalModelBar() {
       )}
 
       <div className="flex shrink-0 items-center gap-1.5">
-        {needsConsent && !isAdminReadonly && (
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="global-model-consent"
-            disabled={isSavingModel || isLoadingModel}
-            onClick={() => void runGuarded(() => undefined)}
-          >
-            {t('research.consentConfirm')}
-          </Button>
-        )}
         <Button
           size="sm"
           variant="outline"

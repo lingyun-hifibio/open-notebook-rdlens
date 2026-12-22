@@ -95,6 +95,7 @@ describe('ResearchEgressConsentDialog', () => {
           display_name: 'Ext M',
           provider_id: 'ext-1',
           data_egress: true,
+          provider_is_external: true,
         },
         { model_id: 'm-local', display_name: 'Local M', data_egress: false },
       ],

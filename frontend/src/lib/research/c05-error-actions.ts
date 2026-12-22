@@ -131,6 +131,21 @@ const ACTION_TABLE: Record<string, { acceptance: C05Acceptance; action: C05Clien
   // 已接受
   generation_in_progress: { acceptance: 'accepted', action: 'read_original_result', retryable: false },
   result_missing: { acceptance: 'accepted', action: 'stop_and_confirm', retryable: false },
+  // Issue #1731 R9/R11/R12：新版档位/预算/Note 交接稳定码
+  research_context_level_not_enabled: { acceptance: 'not_accepted', action: 'show_unavailable', retryable: false },
+  research_budget_version_unsupported: { acceptance: 'not_accepted', action: 'show_unavailable', retryable: false },
+  research_scope_version_unsupported: { acceptance: 'not_accepted', action: 'show_unavailable', retryable: false },
+  research_frozen_budget_hash_mismatch: { acceptance: 'not_accepted', action: 'show_validation', retryable: false },
+  engine_window_unavailable: { acceptance: 'not_accepted', action: 'show_unavailable', retryable: false },
+  research_output_budget_insufficient: { acceptance: 'not_accepted', action: 'show_validation', retryable: false },
+  note_context_contract_unsupported: { acceptance: 'not_accepted', action: 'show_unavailable', retryable: false },
+  note_context_note_budget_exceeded: { acceptance: 'not_accepted', action: 'reselect_sources', retryable: false },
+  note_context_unavailable: { acceptance: 'not_accepted', action: 'show_conflict', retryable: false },
+  note_context_expired: { acceptance: 'not_accepted', action: 'show_conflict', retryable: false },
+  note_context_model_mismatch: { acceptance: 'not_accepted', action: 'show_conflict', retryable: false },
+  note_context_scope_conflict: { acceptance: 'not_accepted', action: 'show_conflict', retryable: false },
+  note_context_note_changed: { acceptance: 'not_accepted', action: 'show_conflict', retryable: false },
+  note_context_request_invalid: { acceptance: 'not_accepted', action: 'show_validation', retryable: false },
 }
 
 /**

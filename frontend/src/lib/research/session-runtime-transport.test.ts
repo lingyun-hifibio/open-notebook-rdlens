@@ -431,4 +431,25 @@ describe('createSessionRuntimeTransport.bootstrap', () => {
     if (outcome.status !== 'ok') return
     expect(outcome.viewerUserId).toBe(9)
   })
+
+  it('#1731 真实 wire 兼容：capabilities 携带加性字段（如 scope_capabilities）不破坏协商', async () => {
+    listChatSessionsMock.mockResolvedValue(
+      listResponse({
+        capabilities: {
+          ...READY_CAPABILITIES,
+          scope_capabilities: { all_with_note: true },
+          local_model: { available: true },
+        },
+      }),
+    )
+    const outcome = await createSessionRuntimeTransport().bootstrap(SCOPE)
+    expect(outcome.status).toBe('ok')
+    if (outcome.status !== 'ok') return
+    expect(outcome.capabilities).toMatchObject({
+      contract: SESSION_CONTRACT_VERSION,
+      editorReady: true,
+      submissionReady: { global: true, source: true },
+      degraded: false,
+    })
+  })
 })

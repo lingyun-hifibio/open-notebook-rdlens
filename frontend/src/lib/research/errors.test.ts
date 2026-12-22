@@ -19,6 +19,40 @@ describe('userErrorMessageKey（RWV2-42 U4）', () => {
     expect(userErrorMessageKey('model_unavailable')).toBe('research.errors.modelUnavailable')
   })
 
+  it('#1731：范围/档位/预算/Note 交接稳定码映射到专用文案（不是 generic）', () => {
+    expect(userErrorMessageKey('scope_all_with_notes')).toBe('research.errors.scopeAllWithNotes')
+    expect(userErrorMessageKey('scope_requires_specific_source')).toBe(
+      'research.errors.scopeRequiresSpecificSource',
+    )
+    expect(userErrorMessageKey('research_context_level_not_enabled')).toBe(
+      'research.errors.contextLevelNotEnabled',
+    )
+    expect(userErrorMessageKey('engine_window_unavailable')).toBe(
+      'research.errors.engineWindowUnavailable',
+    )
+    expect(userErrorMessageKey('research_output_budget_insufficient')).toBe(
+      'research.errors.outputBudgetInsufficient',
+    )
+    expect(userErrorMessageKey('research_budget_version_unsupported')).toBe(
+      'research.errors.budgetVersionUnsupported',
+    )
+    expect(userErrorMessageKey('research_frozen_budget_hash_mismatch')).toBe(
+      'research.errors.frozenBudgetHashMismatch',
+    )
+    expect(userErrorMessageKey('research_scope_version_unsupported')).toBe(
+      'research.errors.scopeVersionUnsupported',
+    )
+    expect(userErrorMessageKey('note_context_contract_unsupported')).toBe(
+      'research.errors.noteContextContractUnsupported',
+    )
+    expect(userErrorMessageKey('note_context_note_budget_exceeded')).toBe(
+      'research.errors.noteContextNoteBudgetExceeded',
+    )
+    expect(userErrorMessageKey('note_context_model_mismatch')).toBe(
+      'research.errors.noteContextModelMismatch',
+    )
+  })
+
   it('null/空/未知码 → generic 兜底（raw 不作主消息）', () => {
     expect(userErrorMessageKey(null)).toBe(RESEARCH_GENERIC_ERROR_KEY)
     expect(userErrorMessageKey(undefined)).toBe(RESEARCH_GENERIC_ERROR_KEY)
