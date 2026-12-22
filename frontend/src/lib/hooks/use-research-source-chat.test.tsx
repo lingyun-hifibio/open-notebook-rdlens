@@ -18,6 +18,10 @@ import type {
   SessionRuntime,
 } from '@/lib/research/session-runtime'
 import type { WireSelectionContext } from '@/lib/research/session-contract'
+import {
+  resetResearchScopeCapabilities,
+  setResearchScopeCapabilities,
+} from '@/lib/research/scope-capabilities'
 
 /** #243 §6.4：调用方传入的 confirmed 全局模型快照 */
 const MODEL = 'm-local'
@@ -976,6 +980,11 @@ describe('PR-5a（D2）：显式 session 接线（source）', () => {
         sourceIds: [],
         noteIds: [],
         scope: null,
+        onEvent: () => {},
+        onEnd: () => {},
+        onHttpError: () => {},
+        onNetworkError: () => {},
+        onProtocolError: () => {},
       })
     })
     expect(captures).toHaveLength(1)
@@ -1620,5 +1629,167 @@ describe('Issue #1013 F05：source headed body 携带 selection_context', () => 
     const streams = openStreamOn(transport() as ConversationTransport, ref)
     const request = streams[0].opts.request as unknown as Record<string, unknown>
     expect(Object.prototype.hasOwnProperty.call(request, 'selection_context')).toBe(false)
+  })
+})
+
+describe('#1731 3b/U1：source 会话 v6 版本协商字段', () => {
+  const V6_REQUEST = {
+    request_budget_policy_version: 'research-budget-v2',
+    scope_policy_version: 'research-scope-v2',
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mockSessionsList()
+    resetResearchScopeCapabilities()
+  })
+
+  afterEach(() => {
+    resetResearchScopeCapabilities()
+    vi.useRealTimers()
+  })
+
+  function renderSourceSession() {
+    let captured: ConversationTransport | null = null
+    const controller = {
+      detach: vi.fn(),
+      hasActiveTurn: vi.fn(() => false),
+      load: vi.fn(async () => ({ status: 'blocked' as const })),
+      getSnapshot: vi.fn(() => ({ turn: null, authGeneration: 1 })),
+    } as unknown as ConversationController
+    const runtime = {
+      conversation: (_ref: unknown, options: { transport: ConversationTransport }) => {
+        captured = options.transport
+        return controller
+      },
+      releaseConversation: vi.fn(),
+      getSnapshot: () => ({ authGeneration: 1 }),
+      subscribe: () => () => {},
+    } as unknown as SessionRuntime
+    const ref: ResearchSessionRef = {
+      domain: 'research',
+      kind: 'source',
+      projectId: 'proj_1',
+      sessionId: 'sess_src_v6',
+      sourceId: 'src_1',
+    }
+    renderHook(
+      () =>
+        useResearchSourceChat({
+          projectId: 'proj_1',
+          sourceId: 'src_1',
+          session: { runtime, ref },
+        }),
+      { wrapper: makeHookWrapper() },
+    )
+    return { transport: () => captured as ConversationTransport | null, ref }
+  }
+
+  function openSessionStream(
+    transport: ConversationTransport,
+    ref: ResearchSessionRef,
+    idempotencyKey: string,
+  ) {
+    const streams = openCapture()
+    act(() => {
+      transport.openStream({
+        sessionRef: ref,
+        editorRevision: 0,
+        draftToken: 'draft_v6',
+        editorIntentHash: 'a'.repeat(64),
+        idempotencyKey,
+        lastEventId: 0,
+        query: 'q-src',
+        modelId: 'm-a',
+        sourceIds: [],
+        noteIds: [],
+        scope: null,
+        onEvent: () => {},
+        onEnd: () => {},
+        onHttpError: () => {},
+        onNetworkError: () => {},
+        onProtocolError: () => {},
+      })
+    })
+    return streams
+  }
+
+  it('能力确认时 source 会话 body 恰好多两个版本字段，且不夹带 global 字段', () => {
+    setResearchScopeCapabilities({ allWithNote: true, known: true })
+    const { transport, ref } = renderSourceSession()
+    const streams = openSessionStream(
+      transport() as ConversationTransport,
+      ref,
+      `s1_${'a'.repeat(64)}`,
+    )
+    expect(streams).toHaveLength(1)
+    expect(streams[0].opts.protocol).toBe('research-session-v1')
+    const request = streams[0].opts.request as unknown as Record<string, unknown>
+    expect(Object.keys(request).sort()).toEqual([
+      'model_id',
+      'query',
+      'request_budget_policy_version',
+      'scope_policy_version',
+    ])
+    expect(request).toMatchObject({
+      query: 'q-src',
+      model_id: 'm-a',
+      ...V6_REQUEST,
+    })
+    expect(request.source_ids).toBeUndefined()
+    expect(request.source_scope).toBeUndefined()
+    expect(request.note_ids).toBeUndefined()
+  })
+
+  it('旧能力（all_with_note=false）不发送版本字段', () => {
+    setResearchScopeCapabilities({ allWithNote: false, known: true })
+    const { transport, ref } = renderSourceSession()
+    const streams = openSessionStream(
+      transport() as ConversationTransport,
+      ref,
+      `s1_${'a'.repeat(64)}`,
+    )
+    const request = streams[0].opts.request as unknown as Record<string, unknown>
+    expect(Object.keys(request).sort()).toEqual(['model_id', 'query'])
+  })
+
+  it('同 idempotencyKey 重试冻结协商结果；新 key 按当前能力重新协商', () => {
+    setResearchScopeCapabilities({ allWithNote: true, known: true })
+    const { transport, ref } = renderSourceSession()
+    const transportValue = transport() as ConversationTransport
+    const streams = openCapture()
+    const open = (idempotencyKey: string) => {
+      act(() => {
+        transportValue.openStream({
+          sessionRef: ref,
+          editorRevision: 0,
+          draftToken: 'draft_v6',
+          editorIntentHash: 'a'.repeat(64),
+          idempotencyKey,
+          lastEventId: 0,
+          query: 'q-src',
+          modelId: 'm-a',
+          sourceIds: [],
+          noteIds: [],
+          scope: null,
+          onEvent: () => {},
+          onEnd: () => {},
+          onHttpError: () => {},
+          onNetworkError: () => {},
+          onProtocolError: () => {},
+        })
+      })
+    }
+    const firstKey = `s1_${'a'.repeat(64)}`
+    const secondKey = `s1_${'b'.repeat(64)}`
+    open(firstKey)
+    expect(streams[0].opts.request).toMatchObject(V6_REQUEST)
+    setResearchScopeCapabilities({ allWithNote: false, known: true })
+    open(firstKey)
+    expect(streams[1].opts.request).toMatchObject(V6_REQUEST)
+    open(secondKey)
+    const third = streams[2].opts.request as unknown as Record<string, unknown>
+    expect('request_budget_policy_version' in third).toBe(false)
+    expect('scope_policy_version' in third).toBe(false)
   })
 })

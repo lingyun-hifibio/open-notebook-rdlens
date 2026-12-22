@@ -37,6 +37,7 @@ import {
   type ResearchSourceChatSessionSummary,
 } from '@/lib/research/api'
 import { noteContextExchangeInputFromBody } from '@/lib/research/note-context-handoff'
+import { negotiatedRequestVersionsFromSnapshot } from '@/lib/research/request-negotiation'
 import {
   applySseEvent,
   createSseState,
@@ -493,6 +494,21 @@ export function useResearchSourceChat({
     // 详情回填带会话/批次守卫：切换会话或认证刷新后，迟到的旧详情不得
     // 写入当前 hook 状态（review-4 #2）。
     let cancelled = false
+    // #1731 3b/U1：与全局会话同构——同一 idempotencyKey 的重连/重试冻结
+    // 出站 v6 版本字段，能力翻转只影响新键。
+    const frozenNegotiatedVersions = new Map<
+      string,
+      ReturnType<typeof negotiatedRequestVersionsFromSnapshot>
+    >()
+    const negotiatedVersionsFor = (
+      idempotencyKey: string,
+    ): ReturnType<typeof negotiatedRequestVersionsFromSnapshot> => {
+      const frozen = frozenNegotiatedVersions.get(idempotencyKey)
+      if (frozen !== undefined) return frozen
+      const negotiated = negotiatedRequestVersionsFromSnapshot()
+      frozenNegotiatedVersions.set(idempotencyKey, negotiated)
+      return negotiated
+    }
     // RDLens #892 审查 F6：详情请求单调序号（迟到旧响应整体丢弃）。
     let detailRequestSeq = 0
     let detailAppliedSeq = 0
@@ -517,6 +533,7 @@ export function useResearchSourceChat({
           request: {
             query: input.query,
             model_id: input.modelId,
+            ...negotiatedVersionsFor(input.idempotencyKey),
             ...(selectionContext === null
               ? {}
               : { selection_context: selectionContextToWire(selectionContext) }),

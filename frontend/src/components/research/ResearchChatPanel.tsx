@@ -1443,6 +1443,26 @@ export function ResearchChatPanel({
     return { kind: 'not_observed' }
   })()
 
+  // #1731 3b/U1：状态卡容量报告投影。
+  // - 实时 turn 优先消费 SSE 携带的 context_report（v2 / 失败轮均可），
+  //   否则实时终态会因尚未触发查回而恒显示 Unknown；
+  // - 无 SSE 报告时，只允许回退 generation 匹配的查回报告（不串用旧轮）；
+  // - 无 live turn 时维持原查回报告语义。
+  const submissionStatusContextReport: ResearchContextReportProjection | null = (() => {
+    const lookupReport = submissionLookup?.contextReport ?? null
+    if (liveTurn === null) return lookupReport
+    const liveReport = liveTurn.sse.contextReport ?? null
+    const liveGeneration = liveTurn.identity.generationId ?? null
+    const lookupMatchesLive =
+      lookupReport !== null &&
+      liveGeneration !== null &&
+      submissionLookup?.generationId === liveGeneration
+    if (liveTurn.state === 'terminal' || liveTurn.state === 'unknown') {
+      return liveReport ?? (lookupMatchesLive ? lookupReport : null)
+    }
+    return lookupMatchesLive ? lookupReport : null
+  })()
+
   // RWV2-23（AC4）：Continue research 预填（跨 keep-alive：首访挂载与后续
   // 递增 seq 都生效）；不自动派发——发送仍需用户点 Send（既有守卫）。
   useEffect(() => {
@@ -2000,12 +2020,7 @@ export function ResearchChatPanel({
       <ResearchSubmissionStatus
         submissionView={submissionView}
         currentDraft={editorSnapshot?.draftText ?? null}
-        contextReport={
-          submissionLookup?.contextReport !== null &&
-          submissionLookup?.contextReport !== undefined
-            ? submissionLookup.contextReport
-            : null
-        }
+        contextReport={submissionStatusContextReport}
         visibility={sessionVisibility.visibility ?? undefined}
         onLookup={() => {
           void sessionConversation?.lookupSubmission(submissionLookup?.token)

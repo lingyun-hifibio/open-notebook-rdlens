@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ResearchChatPanel } from './ResearchChatPanel'
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
@@ -28,16 +28,23 @@ import type { TargetFollowTailNotice } from './target/use-target-conversation'
 // 任何缺失参数都会在 DOM 中留下 `{{name}}`，断言可直接失败。
 const translationMock = vi.hoisted(() => {
   const CHIP_TEMPLATE = '{{source}} · p.{{page}} · {{start}}–{{end}} · {{quote}}'
-  const interpolate = (opts: Record<string, unknown> | undefined): string => {
+  const TEMPLATES: Record<string, string> = {
+    'research.selection.chip': CHIP_TEMPLATE,
+    'research.capacity.usage.measured':
+      'Measured: {{input}} input / {{output}} output tokens ({{calls}} call(s))',
+    'research.capacity.usage.estimated':
+      'Estimated or unknown ({{calls}} observed model call(s))',
+  }
+  const interpolate = (template: string, opts: Record<string, unknown> | undefined): string => {
     const values = opts ?? {}
-    return CHIP_TEMPLATE.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => {
+    return template.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => {
       const value = values[name]
       return value === undefined || value === null ? `{{${name}}}` : String(value)
     })
   }
   return {
     t: vi.fn((key: string, opts?: Record<string, unknown>) =>
-      key === 'research.selection.chip' ? interpolate(opts) : key,
+      key in TEMPLATES ? interpolate(TEMPLATES[key], opts) : key,
     ),
   }
 })
@@ -2305,6 +2312,150 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
     })
     const report = screen.getByTestId('research-context-report')
     expect(report).toHaveAttribute('data-status', 'trimmed')
+  })
+
+  describe('#1731 3b/U1：v2 context_report 实时状态卡呈现', () => {
+    const V2_REPORT = {
+      version: 2,
+      status: 'complete',
+      history: { availableTurns: 2, includedTurns: 2, omittedTurns: 0 },
+      evidence: { includedChunks: 4, omittedChunks: 0 },
+      inputBudget: 32000,
+      serializedInputTokens: 9000,
+      estimatorVersion: 'est-1',
+      reasonCodes: [],
+      requiredContextMissing: false,
+      measurementScope: 'final_reasoning_call',
+      budget: {
+        budgetVersion: 'b1',
+        effectiveWindowTokens: 32000,
+        declaredMaxCompletionTokens: 4096,
+        interactiveInputCap: 0,
+        outputTargetTokens: 2048,
+        effectiveOutputTokens: 2048,
+        requiredInputEstimate: 1200,
+        frozenHistoryTokens: 300,
+        evidenceBudget: 5000,
+        effectiveInputCapStaticReference: null,
+      },
+      usage: {
+        observedModelCalls: 2,
+        measuredInputTokens: 9000,
+        measuredOutputTokens: 700,
+        estimated: false,
+      },
+      verifiedRoute: {
+        routeId: 'route_1',
+        configRevision: 'rev_1',
+        configFingerprint: 'a'.repeat(64),
+        verifiedWindowTokens: 31000,
+        boundModelRevision: 'm_rev_1',
+        boundProviderRevision: 'p_rev_1',
+        tokenizerProfile: 'tok_1',
+        estimateRule: 'est_rule_1',
+        verifiedAt: '2026-12-01T00:00:00Z',
+        evidenceRef: 'ev_1',
+      },
+    } as never
+
+    function liveTerminalTurn(contextReport: unknown) {
+      return {
+        identity: {
+          authGeneration: 1,
+          sessionKey: 'global:p1:sess-1',
+          sessionId: 'sess-1',
+          turnId: 'turn-live',
+          draftToken: 'draft_new',
+          attempt: 1,
+          detached: false,
+          terminal: 'done',
+          generationId: 'gen_new',
+          observedRevision: null,
+        },
+        state: 'terminal',
+        sse: {
+          answer: '回答',
+          thinking: '',
+          citations: [],
+          usage: null,
+          resolvedMode: null,
+          terminal: 'done',
+          errorCode: null,
+          errorMessage: null,
+          contextReport,
+          contextCoverage: null,
+        },
+        query: '问题',
+        operationId: 'op-1',
+        accepted: null,
+        errorCode: null,
+        errorMessage: null,
+        gapDetected: false,
+        lookup: null,
+        clearPending: false,
+        incomplete: false,
+        external: false,
+      } as unknown as ConversationTurn
+    }
+
+    it('实时终态 SSE 携带 v2 报告时，状态卡直接显示预算/窗口/用量/验证路由（不落 Unknown）', () => {
+      renderSessionPanel({
+        conversation: conversationStub(liveTerminalTurn(V2_REPORT)),
+      })
+      const status = screen.getByTestId('research-submission-status')
+      expect(status).toHaveAttribute('data-kind', 'terminal')
+      const report = within(status).getByTestId('research-context-report')
+      expect(report).toHaveAttribute('data-version', '2')
+      expect(report).toHaveAttribute('data-status', 'complete')
+      expect(within(status).getByTestId('ctx-window')).toHaveTextContent('32000')
+      expect(within(status).getByTestId('ctx-window')).toHaveTextContent('31000')
+      expect(within(status).getByTestId('ctx-usage')).toHaveTextContent('9000')
+      expect(within(status).getByTestId('ctx-usage')).toHaveTextContent('700')
+      expect(within(status).getByTestId('ctx-verified-route')).toHaveTextContent('route_1')
+      expect(within(status).getByTestId('ctx-verified-route')).toHaveTextContent(
+        '2026-12-01T00:00:00Z',
+      )
+    })
+
+    it('实时终态无 SSE 报告且查回 generation 不匹配时保持 Unknown（不串用旧报告）', () => {
+      renderSessionPanel({
+        conversation: conversationStub(liveTerminalTurn(null)),
+        submissionLookup: {
+          token: 'draft_new',
+          acceptance: 'terminal',
+          generationId: 'gen_other',
+          generationState: 'completed',
+          submittedDraftText: '问题',
+          contextReport: V2_REPORT,
+          lookupFailed: false,
+        },
+      })
+      const status = screen.getByTestId('research-submission-status')
+      expect(status).toHaveAttribute('data-kind', 'terminal')
+      const report = within(status).getByTestId('research-context-report')
+      expect(report).toHaveAttribute('data-status', 'unknown')
+      expect(report).toHaveAttribute('data-version', '1')
+      expect(within(status).queryByTestId('ctx-window')).not.toBeInTheDocument()
+    })
+
+    it('实时终态无 SSE 报告但查回 generation 匹配时回退展示查回 v2 报告', () => {
+      renderSessionPanel({
+        conversation: conversationStub(liveTerminalTurn(null)),
+        submissionLookup: {
+          token: 'draft_new',
+          acceptance: 'terminal',
+          generationId: 'gen_new',
+          generationState: 'completed',
+          submittedDraftText: '问题',
+          contextReport: V2_REPORT,
+          lookupFailed: false,
+        },
+      })
+      const status = screen.getByTestId('research-submission-status')
+      const report = within(status).getByTestId('research-context-report')
+      expect(report).toHaveAttribute('data-version', '2')
+      expect(within(status).getByTestId('ctx-window')).toHaveTextContent('31000')
+    })
   })
 
   it('§6.7：查回 accepted 时显示提交状态卡', () => {

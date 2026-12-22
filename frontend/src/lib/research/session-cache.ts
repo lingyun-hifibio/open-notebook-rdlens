@@ -23,6 +23,7 @@
 import { SESSION_CONTRACT_VERSION } from './session-contract'
 import type { ResearchAcceptanceState, ResearchSessionRef } from './session-contract'
 import { buildSubmissionKey, canonicalJson, type CanonicalJsonValue } from './session-idempotency'
+import { hasValidRequestVersionFields } from './request-negotiation'
 
 /** 缓存键前缀（02 §6）。 */
 export const SESSION_CACHE_PREFIX = 'rdlens.research.session.v1' as const
@@ -757,6 +758,10 @@ const SUBMISSION_BASE_KEYS = new Set([
   'model_id',
   'context_level',
   'response_language',
+  // #1731 3b/U1：v6 策略版本字段（成对校验；global/source 会话提交均允许，
+  // 旧能力/未协商时省略）。
+  'request_budget_policy_version',
+  'scope_policy_version',
 ])
 // #1106：work_purpose 只允许 global（source chat 永不发送；D2 边界）。
 const GLOBAL_ONLY_KEYS = new Set(['source_scope', 'note_ids', 'work_purpose'])
@@ -810,6 +815,7 @@ function isCompleteSubmissionBody(
   for (const key of Object.keys(body)) {
     if (!allowed.has(key)) return false
   }
+  if (!hasValidRequestVersionFields(body)) return false
   if (!isBoundedString(body.session_id, 1, 128) || !SUBMISSION_SESSION_ID_PATTERN.test(body.session_id)) {
     return false
   }

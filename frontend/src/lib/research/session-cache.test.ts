@@ -570,6 +570,32 @@ describe('session-cache: review 补证（编码分区 / quota 优先级 / 写入
         { storage },
       ).ok,
     ).toBe(true)
+    // #1731 3b/U1：v6 版本字段必须成对且字面值正确（缺一/错值不得复用）。
+    reject(withBody({ request_budget_policy_version: 'research-budget-v2' }))
+    reject(withBody({ scope_policy_version: 'research-scope-v2' }))
+    reject(
+      withBody({
+        request_budget_policy_version: 'research-budget-v1',
+        scope_policy_version: 'research-scope-v2',
+      }),
+    )
+    reject(
+      withBody({
+        request_budget_policy_version: 'research-budget-v2',
+        scope_policy_version: 'research-scope-v1',
+      }),
+    )
+    expect(
+      writeSubmissionMarker(
+        scope,
+        globalRef,
+        withBody({
+          request_budget_policy_version: 'research-budget-v2',
+          scope_policy_version: 'research-scope-v2',
+        }),
+        { storage },
+      ).ok,
+    ).toBe(true)
     // 不完整的 wire body：缺必填字段即不得声明 exactRequestAvailable
     reject(
       withRequest({
