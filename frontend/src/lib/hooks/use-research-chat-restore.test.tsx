@@ -34,8 +34,9 @@ function detailWith(
   messages: ResearchGlobalChatSessionDetail['messages'],
   cards: ResearchGlobalChatSessionDetail['cards'] = [],
   sessionId = 'sess_r1',
+  messageScopes?: Record<string, unknown>,
 ): ResearchGlobalChatSessionDetail {
-  return {
+  const detail: ResearchGlobalChatSessionDetail = {
     session: {
       session_id: sessionId,
       title: null,
@@ -47,6 +48,8 @@ function detailWith(
     cards,
     next_cursor: null,
   }
+  if (messageScopes !== undefined) detail.message_scopes = messageScopes
+  return detail
 }
 
 function persistedTurn(
@@ -287,6 +290,97 @@ describe('useResearchChat restore（Issue #302）', () => {
     })
     expect(result.current.turns).toHaveLength(4)
     expect(result.current.turns[2].content).toBe('q2')
+  })
+
+  it('#1731：恢复历史从详情顶层 message_scopes 映射冻结档位/范围（跨分页累积；缺失保持 Unknown）', async () => {
+    localStorage.setItem(storageKey('proj_1'), 'sess_r1')
+    const resolved = {
+      mode: 'selected',
+      contract_version: 'c05-v1',
+      resolved_source_refs: [{ document_id: 'doc_a', document_version: 'v2' }],
+      note_ids: ['note_1'],
+      single_source_id: null,
+      missing_source_ids: [],
+      includes_exact_versions: true,
+      contains_document_body: false,
+      warnings: [],
+    }
+    const page1 = detailWith(
+      [
+        persistedTurn('user', 'msg_1_user', { content: 'q1' }),
+        persistedTurn('assistant', 'msg_1_assistant', { content: 'a1' }),
+      ],
+      [],
+      'sess_r1',
+      {
+        msg_1_assistant: {
+          scope_contract_version: 'c05-v1',
+          resolved_scope: resolved,
+          context_level: 'focused',
+        },
+      },
+    )
+    page1.next_cursor = 'cursor-2'
+    const page2 = detailWith(
+      [
+        persistedTurn('user', 'msg_2_user', { content: 'q2' }),
+        persistedTurn('assistant', 'msg_2_assistant', { content: 'a2' }),
+        persistedTurn('assistant', 'msg_3_assistant', { content: 'a3' }),
+      ],
+      [],
+      'sess_r1',
+      {
+        msg_2_assistant: {
+          scope_contract_version: 'c05-v1',
+          resolved_scope: {
+            ...resolved,
+            mode: 'single',
+            resolved_source_refs: [{ document_id: 'doc_b', document_version: 'v1' }],
+            note_ids: [],
+            single_source_id: 'doc_b',
+          },
+          context_level: 'document',
+        },
+        // 畸形 entry（协议版本错）：整条省略，保持 Unknown。
+        msg_3_assistant: {
+          scope_contract_version: 'v1',
+          resolved_scope: resolved,
+          context_level: 'focused',
+        },
+      },
+    )
+    vi.mocked(getResearchChatSession)
+      .mockResolvedValueOnce(page1)
+      .mockResolvedValueOnce(page2)
+
+    const { result } = renderHook(() => useResearchChat({ projectId: 'proj_1' }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const [user1, assistant1, user2, assistant2, assistant3] = result.current.turns
+    expect(user1.role).toBe('user')
+    expect(user1.contextLevel).toBeNull()
+    expect(user1.scopeSnapshot).toBeNull()
+    expect(assistant1.contextLevel).toBe('focused')
+    expect(assistant1.scopeSnapshot).toEqual({
+      mode: 'selected',
+      sourceIds: ['doc_a'],
+      noteIds: ['note_1'],
+      singleSourceId: null,
+    })
+    expect(user2.contextLevel).toBeNull()
+    expect(user2.scopeSnapshot).toBeNull()
+    expect(assistant2.contextLevel).toBe('document')
+    expect(assistant2.scopeSnapshot).toEqual({
+      mode: 'single',
+      sourceIds: [],
+      noteIds: [],
+      singleSourceId: 'doc_b',
+    })
+    expect(assistant3.contextLevel).toBeNull()
+    expect(assistant3.scopeSnapshot).toBeNull()
   })
 
   it('在途后台轮：cards 仍有 running → backgroundNotice 如实呈现，不显示假进行中', async () => {

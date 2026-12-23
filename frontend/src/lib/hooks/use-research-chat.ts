@@ -81,6 +81,10 @@ import type {
 } from '@/lib/research/conversation-machine'
 import { buildSourceScope } from '@/lib/research/c05-request'
 import {
+  parseMessageScopes,
+  type ResearchMessageScopeProjection,
+} from '@/lib/research/c05-scope-projection'
+import {
   frozenNegotiatedRequestVersions,
   type NegotiatedRequestVersions,
 } from '@/lib/research/request-negotiation'
@@ -90,6 +94,7 @@ import type {
   ResearchWorkPurpose,
   ResearchWorkPurposeSource,
 } from '@/lib/research/types'
+import { isResearchContextLevel } from '@/lib/research/types'
 import { classifyC05Error } from '@/lib/research/c05-error-actions'
 import {
   parseGenerationIdFromMessageId,
@@ -500,9 +505,10 @@ export interface ResearchChatTurn {
    */
   contextExecution?: ContextExecution | null
   /**
-   * #1731 HIGH-3：该轮实际执行的 Chat 上下文档位（focused/document）。
-   * live/controller 轮冻结自提交；durable 恢复行仅当行携带该字段时才有值
-   * （旧行缺字段 → null，历史如实显示未知，绝不按当前选择回填）。
+   * #1731 HIGH-3：该轮实际执行的 Chat 上下文档位
+   * （focused/document/workspace）。live/controller 轮冻结自提交；durable
+   * 恢复行仅当行携带该字段时才有值（旧行缺字段 → null，历史如实显示未知，
+   * 绝不按当前选择回填）。
    */
   contextLevel?: ResearchContextLevel | null
 }
@@ -510,7 +516,7 @@ export interface ResearchChatTurn {
 /** #1731 HIGH-3：读持久化行冻结的实际档位（缺失/畸形 → null=未知）。 */
 function readRowContextLevel(row: DurableMessageRow): ResearchContextLevel | null {
   const raw = (row as { context_level?: unknown }).context_level
-  return raw === 'focused' || raw === 'document' ? raw : null
+  return isResearchContextLevel(raw) ? raw : null
 }
 
 /**
@@ -616,6 +622,11 @@ export function messageRowToTurn(
      * 选段读投影的 fail-closed 判定（缺省 null = 头不可得，严格 13 键解析）。
      */
     readonly projectionVersion?: MessageProjectionVersion | null
+    /**
+     * #1731：详情顶层 `message_scopes` 中按 message_id 匹配到的投影；
+     * 行内旧字段优先（若存在），缺失时回退到该投影。
+     */
+    readonly messageScope?: ResearchMessageScopeProjection | null
   },
 ): ResearchChatTurn | null {
   if (row.role !== 'user' && row.role !== 'assistant') {
@@ -639,11 +650,11 @@ export function messageRowToTurn(
     errorMessage: rowErrorCode !== null ? readRowErrorMessage(row) : null,
     coverageJobId: null as string | null,
     // RWV2-11：恢复行仅当服务端行携带冻结范围时才可重试；缺失保持 null。
-    scopeSnapshot: readRowScopeSnapshot(row),
+    scopeSnapshot: readRowScopeSnapshot(row) ?? options?.messageScope?.scopeSnapshot ?? null,
     // RWV2-23：恢复行只有持久化 message_id；generation_id 由 id 形状解析
     serverMessageId: null,
     generationId: null,
-    contextLevel: readRowContextLevel(row),
+    contextLevel: readRowContextLevel(row) ?? options?.messageScope?.contextLevel ?? null,
   }
   const extensions: Pick<
     ResearchChatTurn,
@@ -918,6 +929,12 @@ export interface ResearchSubmissionLookupSnapshot {
   readonly lookupFailed: boolean
   /** #1502 P6：查回携带的执行事实（缺省 = 未记录）。 */
   readonly contextExecution?: ContextExecution | null
+  /**
+   * #1731：查回响应携带的冻结上下文档位/范围（加性可选；缺失/畸形为
+   * null——供刷新后的提交状态卡兜底，不推导）。
+   */
+  readonly contextLevel?: ResearchContextLevel | null
+  readonly scopeSnapshot?: ResearchScopeSnapshot | null
 }
 
 /**
@@ -1164,8 +1181,9 @@ function parseRecordVisibilityValue(value: unknown): ResearchSessionVisibility |
 function frozenFactsFromSubmissionBody(body: unknown): ConversationLookupFrozen | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null
   const record = body as Record<string, unknown>
-  const contextLevel: ResearchContextLevel =
-    record.context_level === 'document' ? 'document' : 'focused'
+  const contextLevel: ResearchContextLevel = isResearchContextLevel(record.context_level)
+    ? record.context_level
+    : 'focused'
   const query =
     typeof record.query === 'string' && record.query.length > 0 ? record.query : null
   let scopeSnapshot: ResearchScopeSnapshot | null = null
@@ -1357,6 +1375,12 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
     let detailAppliedSeq = 0
     /** 最近一次已应用详情响应的 messages 数组（mount load 回调据此丢弃过期结果）。 */
     let lastAppliedMessages: readonly unknown[] | null = null
+    /**
+     * #1731：最近一次已应用详情响应顶层的 `message_scopes`（session-runtime
+     * 的 `load()` 只回传 messages 数组，顶层字段被剥离；mount 路径用这份
+     * 缓存与 `lastAppliedMessages` 配对恢复投影）。
+     */
+    let lastAppliedMessageScopes: ReadonlyMap<string, ResearchMessageScopeProjection> = new Map()
     /**
      * RDLens #892 + #896 调和（effect 作用域，随会话/认证代次重建）：
      * - `windowRows`：最近一次**新鲜详情读**（cursor=null）返回的行 = 当前尾部
@@ -1550,13 +1574,20 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
       rows: readonly unknown[],
       isPagedRead: boolean,
       incomingIsOlder: boolean,
+      messageScopes: ReadonlyMap<string, ResearchMessageScopeProjection> = new Map(),
     ): void {
       const restored = rows
-        .map((row) =>
-          messageRowToTurn(row as DurableMessageRow, {
+        .map((row) => {
+          const durableRow = row as DurableMessageRow
+          const messageScope =
+            durableRow.role === 'assistant'
+              ? (messageScopes.get(durableRow.message_id) ?? null)
+              : null
+          return messageRowToTurn(durableRow, {
             projectionVersion: messageProjectionVersionRef.current,
-          }),
-        )
+            messageScope,
+          })
+        })
         .filter((turn): turn is ResearchChatTurn => turn !== null)
       if (isPagedRead) {
         // 「更早一页」：并入更早的行（更早在前）；不覆盖窗口内行。
@@ -1590,7 +1621,12 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
       }
       const rows = (detail as { messages?: unknown } | null)?.messages
       if (!Array.isArray(rows)) return
-      applyDetailRows(rows, isPagedRead, incomingIsOlder)
+      // #1731：详情顶层 `message_scopes`（按 message_id 映射到 assistant 行）；
+      // 缺失/畸形 → 空映射，旧后端保持 Unknown。
+      const messageScopes = parseMessageScopes(
+        (detail as { message_scopes?: unknown } | null)?.message_scopes,
+      )
+      applyDetailRows(rows, isPagedRead, incomingIsOlder, messageScopes)
     }
     /**
      * 按终态/已交付集合重算下发给面板的卡。Issue #881（F5）：相等判定改为
@@ -1688,6 +1724,8 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
           submittedDraftText: null,
           contextReport: null,
           contextExecution: null,
+          contextLevel: null,
+          scopeSnapshot: null,
           lookupFailed: true,
         })
         return
@@ -1701,6 +1739,8 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
         submittedDraftText: projection.submittedDraftText,
         contextReport: projection.contextReport,
         contextExecution: projection.contextExecution,
+        contextLevel: projection.contextLevel,
+        scopeSnapshot: projection.scopeSnapshot,
         lookupFailed: false,
       })
     }
@@ -1885,6 +1925,9 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
             }
             detailAppliedSeq = requestSeq
             lastAppliedMessages = Array.isArray(rawMessages) ? rawMessages : null
+            lastAppliedMessageScopes = parseMessageScopes(
+              (detail as { message_scopes?: unknown } | null)?.message_scopes,
+            )
             // PR-5b（D2）：同一次响应捕获 header 元数据/卡——不得再发第二次详情。
             captureDetail(detail)
           }
@@ -2107,7 +2150,8 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
       if (!staleMountLoad) {
         // RDLens #892 + #896：mount load 也是**新鲜详情读** → 窗口内行整表
         // 替换（服务端详情权威），「更早一页」的行保留（olderRows）。
-        applyDetailRows(rows, false, false)
+        // #1731：顶层 `message_scopes` 在同一响应中已被捕获，配对使用。
+        applyDetailRows(rows, false, false, lastAppliedMessageScopes)
       }
       // §6.7：冷启动/打开会话必须先查回未结算提交（不清稿、不换键、不重发）。
       void reconcileMarkers(null)
@@ -2330,6 +2374,9 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
     void (async () => {
       const rows: ResearchGlobalChatMessage[] = []
       const seenMessageIds = new Set<string>()
+      // #1731：跨页累积详情顶层 `message_scopes`（按 message_id），恢复轮
+      // 映射为冻结档位/范围；缺失/畸形保持空映射（旧后端保持 Unknown）。
+      const messageScopes = new Map<string, ResearchMessageScopeProjection>()
       let cards: ResearchGlobalChatCard[] = []
       let cursor: string | null = null
       for (let page = 0; page < SESSION_READ_PAGE_CAP; page += 1) {
@@ -2363,6 +2410,9 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
           seenMessageIds.add(message.message_id)
           rows.push(message)
         }
+        for (const [messageId, projection] of parseMessageScopes(detail.message_scopes)) {
+          messageScopes.set(messageId, projection)
+        }
         cards = detail.cards
         cursor = detail.next_cursor ?? null
         if (!cursor) break
@@ -2370,7 +2420,12 @@ export function useResearchChat({ projectId, c05DispatchReady, onBindSession, se
       if (cancelled) return
       if (interactedRef.current || activeRef.current) return
       const restored = rows
-        .map((row) => messageRowToTurn(row))
+        .map((row) =>
+          messageRowToTurn(row, {
+            messageScope:
+              row.role === 'assistant' ? (messageScopes.get(row.message_id) ?? null) : null,
+          }),
+        )
         .filter((turn): turn is ResearchChatTurn => turn !== null)
       if (restored.length === 0 && cards.length === 0) return
       setTurns(restored)

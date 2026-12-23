@@ -15,6 +15,7 @@
  */
 
 import {
+  isResearchContextLevel,
   parseWorkPurposePair,
   type WorkPurposeReadProjection,
 } from './types'
@@ -1265,7 +1266,7 @@ export interface ResearchSubmissionResponseProjection {
  * 不反噬旧响应语义）。范围形状与 wire `source_scope` + `note_ids` 对齐。
  */
 function parseSubmissionContextLevel(value: unknown): ResearchContextLevel | null {
-  return value === 'focused' || value === 'document' ? value : null
+  return isResearchContextLevel(value) ? value : null
 }
 
 function parseSubmissionScopeSnapshot(value: unknown): ResearchScopeSnapshot | null {

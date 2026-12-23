@@ -37,8 +37,8 @@ export interface ResearchContextReportProps {
    */
   readonly scopeSnapshot?: ResearchScopeSnapshot | null
   /**
-   * #1731 HIGH-3：该轮实际执行的 Chat 上下文档位（focused/document）；
-   * 缺失/旧行按未知展示，不按当前选择回填。
+   * #1731 HIGH-3：该轮实际执行的 Chat 上下文档位
+   * （focused/document/workspace）；缺失/旧行按未知展示，不按当前选择回填。
    */
   readonly contextLevel?: ResearchContextLevel | null
 }
@@ -56,6 +56,16 @@ const SCOPE_MODE_KEYS = {
   all: 'research.capacity.retrievalScopeMode.all',
   selected: 'research.capacity.retrievalScopeMode.selected',
   single: 'research.capacity.retrievalScopeMode.single',
+} as const
+
+/**
+ * #1731 R1-M1：实际执行档位的静态 i18n 映射（i18n 扫描器按字面量统计引用，
+ * 禁止模板拼接）。workspace 复用既有 `research.target.secondary.levelWorkspace`。
+ */
+const CONTEXT_LEVEL_KEYS = {
+  focused: 'research.target.composer.contextLevel.focused',
+  document: 'research.target.composer.contextLevel.document',
+  workspace: 'research.target.secondary.levelWorkspace',
 } as const
 
 export function ResearchContextReport({
@@ -125,11 +135,7 @@ export function ResearchContextReport({
   const contextLevelText =
     contextLevel === null
       ? t('research.capacity.unknownValue')
-      : t(
-          contextLevel === 'document'
-            ? 'research.target.composer.contextLevel.document'
-            : 'research.target.composer.contextLevel.focused',
-        )
+      : t(CONTEXT_LEVEL_KEYS[contextLevel])
 
   return (
     <section

@@ -189,6 +189,18 @@ describe('ResearchContextReport（§7.3 上下文说明）', () => {
     )
   })
 
+  it('#1731 R1-M1：workspace 档位显示为 Workspace（复用 levelWorkspace），不显示 Unknown/Focused', async () => {
+    renderReport({
+      contextLevel: 'workspace',
+      report: report({ status: 'complete' }),
+    })
+    await userEvent.click(screen.getByRole('button', { name: /research\.capacity\.heading/ }))
+    const level = screen.getByTestId('ctx-context-level')
+    expect(level).toHaveTextContent('research.target.secondary.levelWorkspace')
+    expect(level).not.toHaveTextContent('research.capacity.unknownValue')
+    expect(level).not.toHaveTextContent('research.target.composer.contextLevel.focused')
+  })
+
   it('report 为 null 时按 unknown 投影（四来源全缺）', async () => {
     renderReport({ report: null })
     expect(screen.getByTestId('research-context-report')).toHaveAttribute('data-status', 'unknown')

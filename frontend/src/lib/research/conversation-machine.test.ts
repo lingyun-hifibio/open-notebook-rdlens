@@ -2321,3 +2321,48 @@ describe('#1500 P10 交接投影旁挂（不新增 turn 状态）', () => {
     })
   })
 })
+
+describe('#1731 R2-M2：workspace 冻结事实保留', () => {
+  it('external_lookup 与 lookup_result 都保留 workspace（不降级 focused）', () => {
+    const initial = createConversationState({ sessionKey: SESSION_KEY, authGeneration: 1 })
+    const external = reduceConversation(initial, {
+      type: 'external_lookup',
+      token: TOKEN,
+      sessionId: REF.sessionId,
+      contextLevel: 'workspace',
+      scopeSnapshot: { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: null },
+      query: 'q1',
+    }).state
+    const externalTurn = turnOf(external)
+    expect(externalTurn.external).toBe(true)
+    expect(externalTurn.contextLevel).toBe('workspace')
+
+    const settled = reduceConversation(external, {
+      type: 'lookup_result',
+      turnId: externalTurn.identity.turnId,
+      view: view({
+        acceptance: 'terminal',
+        generationId: 'gen_1',
+        generationState: 'failed',
+        acceptedEditorRevision: 3,
+        editorIntentHash: HASH,
+        submittedDraftText: 'q1',
+        contextLevel: 'workspace',
+        scopeSnapshot: {
+          mode: 'selected',
+          sourceIds: ['doc_1'],
+          noteIds: ['note_1'],
+          singleSourceId: null,
+        },
+      }),
+    }).state
+    expect(turnOf(settled).state).toBe('terminal')
+    expect(turnOf(settled).contextLevel).toBe('workspace')
+    expect(turnOf(settled).scopeSnapshot).toEqual({
+      mode: 'selected',
+      sourceIds: ['doc_1'],
+      noteIds: ['note_1'],
+      singleSourceId: null,
+    })
+  })
+})

@@ -497,6 +497,61 @@ describe('session-contract: submission_response 状态矩阵', () => {
     ).toBe(false)
   })
 
+  it('#1731 R1-M1：submission_response 保留 workspace 档位与冻结 scope_snapshot', () => {
+    const accepted = {
+      ...base,
+      acceptance_state: 'accepted',
+      generation_id: 'gen_ws',
+      generation_state: 'running',
+      accepted_editor_revision: 7,
+      editor_intent_hash: HASH,
+      submitted_draft_text: '工作区问题',
+      context_level: 'workspace',
+      scope_snapshot: {
+        mode: 'single',
+        source_ids: [],
+        note_ids: ['note_1'],
+        single_source_id: 'src_1',
+      },
+    }
+    const parsed = parseSubmissionResponse(accepted)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.value.contextLevel).toBe('workspace')
+    expect(parsed.value.scopeSnapshot).toEqual({
+      mode: 'single',
+      sourceIds: [],
+      noteIds: ['note_1'],
+      singleSourceId: 'src_1',
+    })
+    // 未知档位仍 fail-closed 为 null，不把非法值透传。
+    const unknown = parseSubmissionResponse({ ...accepted, context_level: 'global' })
+    expect(unknown.ok).toBe(true)
+    if (unknown.ok) expect(unknown.value.contextLevel).toBeNull()
+  })
+
+  it('#1731 R1-M2：submission scope_snapshot 拒绝 all/single 携带非法 source 集合', () => {
+    const accepted = {
+      ...base,
+      acceptance_state: 'accepted',
+      generation_id: 'gen_scope',
+      generation_state: 'running',
+      accepted_editor_revision: 7,
+      editor_intent_hash: HASH,
+      submitted_draft_text: '范围问题',
+      scope_snapshot: { mode: 'all', source_ids: ['src_1'], single_source_id: null },
+    }
+    const all = parseSubmissionResponse(accepted)
+    expect(all.ok).toBe(true)
+    if (all.ok) expect(all.value.scopeSnapshot).toBeNull()
+    const single = parseSubmissionResponse({
+      ...accepted,
+      scope_snapshot: { mode: 'single', source_ids: ['src_1'], single_source_id: 'src_1' },
+    })
+    expect(single.ok).toBe(true)
+    if (single.ok) expect(single.value.scopeSnapshot).toBeNull()
+  })
+
   it('拒绝矩阵违例：not_observed 带派生值、非 not_observed 缺 hash/text/generation', () => {
     expect(parseSubmissionResponse({ ...base, generation_id: 'gen_1' }).ok).toBe(false)
     const accepted = {

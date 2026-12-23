@@ -594,13 +594,23 @@ export function localModelCapabilityFrom(
 }
 
 /**
- * #1731 LOW-3：headed Chat 入口契约只承认 focused/document（workspace 越界）。
- * 预览/偏好等旧服务端字段仍可能下发 workspace，见 `ResearchPreviewContextLevel`。
+ * #1731：RDLens C-05 合法 Chat 上下文档位（focused/document/workspace）。
+ * 解析、恢复与展示必须保留服务端原值；headed Chat 的发送档位选择仍由
+ * `context-capabilities` 按模型声明协商（当前只广告 focused/document），
+ * 不因类型放宽而改变请求语义。
  */
-export type ResearchContextLevel = 'focused' | 'document'
+export const RESEARCH_CONTEXT_LEVELS = ['focused', 'document', 'workspace'] as const
+export type ResearchContextLevel = (typeof RESEARCH_CONTEXT_LEVELS)[number]
 
-/** 旧服务端能力/偏好枚举（含 workspace）；不得用于 Chat 提交/冻结。 */
-export type ResearchPreviewContextLevel = ResearchContextLevel | 'workspace'
+export function isResearchContextLevel(value: unknown): value is ResearchContextLevel {
+  return (
+    typeof value === 'string'
+    && (RESEARCH_CONTEXT_LEVELS as readonly string[]).includes(value)
+  )
+}
+
+/** 旧服务端能力/偏好枚举（含 workspace）；与 `ResearchContextLevel` 同值。 */
+export type ResearchPreviewContextLevel = ResearchContextLevel
 
 /** Issue #202 Phase 3b：Workspace 外发确认（§6.3 GET 契约形状） */
 export interface ResearchEgressConsent {
@@ -685,8 +695,10 @@ export interface ResearchChatRequest {
    */
   first_turn_idempotency_key?: string
   /**
-   * #1731 HIGH-3：legacy 提交冻结的 Chat 上下文档位（focused/document）。
-   * 仅 headed 入口接受；缺省 focused（旧客户端兼容）。
+   * #1731 HIGH-3：legacy 提交冻结的 Chat 上下文档位
+   * （RDLens 合法值 focused/document/workspace）。仅 headed 入口接受；
+   * 缺省 focused（旧客户端兼容）。headed Chat 发送选择仍只广告
+   * focused/document，workspace 只随解析/恢复保留。
    */
   context_level?: ResearchContextLevel
   /**

@@ -232,9 +232,12 @@ export interface ConversationScopeSnapshot {
   readonly singleSourceId: string | null
 }
 
-/** #1731 LOW-1：入口契约只承认 focused/document（workspace 越界）。 */
+/**
+ * #1731 R2-M2：入口发送档位只协商 focused/document，但恢复/查回事实可以
+ * 携带服务端原样返回的 workspace；冻结时保留，绝不静默降级为 focused。
+ */
 function normalizeFrozenContextLevel(value: unknown): ResearchContextLevel {
-  return value === 'document' ? 'document' : 'focused'
+  return value === 'document' || value === 'workspace' ? value : 'focused'
 }
 
 /** #1731 MEDIUM-2：冻结范围快照副本（数组只读，不随调用方后续改动漂移）。 */
@@ -1265,7 +1268,9 @@ export function reduceConversation(
       const applyViewFrozenFacts = (base: ConversationTurn): ConversationTurn => {
         let next = base
         const viewContextLevel =
-          view.contextLevel === 'document' || view.contextLevel === 'focused'
+          view.contextLevel === 'document'
+          || view.contextLevel === 'focused'
+          || view.contextLevel === 'workspace'
             ? view.contextLevel
             : null
         if (viewContextLevel !== null && viewContextLevel !== next.contextLevel) {

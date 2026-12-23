@@ -33,7 +33,6 @@ const SESSION_KEY = sessionKey(REF)
 const HASH = 'a'.repeat(64)
 const TOKEN = 'draft_1'
 const KEY = `s1_${'b'.repeat(64)}`
-const TURN = 'turn-1'
 const GEN = `gen_${'c'.repeat(32)}`
 
 function sse(
@@ -1051,5 +1050,45 @@ describe('#1731 HIGH-1：刷新查回后冻结事实保留与重试', () => {
     expect(turn?.contextLevel).toBe('document')
     expect(turn?.scopeSnapshot).toEqual(FROZEN_SCOPE)
     expect(turn?.query).toBe('q1')
+  })
+})
+
+describe('#1731 R2-M2：lookup→外部恢复轮保留 workspace', () => {
+  it('marker 与查回原样携带 workspace/scope 时外部轮不降级 focused', async () => {
+    const safeScope = {
+      mode: 'all' as const,
+      sourceIds: [],
+      noteIds: [],
+      singleSourceId: null,
+    }
+    const h = harness({
+      submission: () => submissionResponse({
+        acceptance_state: 'terminal',
+        generation_id: GEN,
+        generation_state: 'failed',
+        accepted_editor_revision: 3,
+        editor_intent_hash: HASH,
+        submitted_draft_text: 'q1',
+        context_level: 'workspace',
+        scope_snapshot: {
+          mode: 'all',
+          source_ids: [],
+          note_ids: [],
+          single_source_id: null,
+        },
+      }),
+    })
+    await h.controller.lookupSubmission(TOKEN, {
+      contextLevel: 'workspace',
+      scopeSnapshot: safeScope,
+      query: 'q1',
+    })
+    await flush()
+    await flush()
+    const turn = h.controller.getSnapshot().turn
+    expect(turn?.external).toBe(true)
+    expect(turn?.state).toBe('terminal')
+    expect(turn?.contextLevel).toBe('workspace')
+    expect(turn?.scopeSnapshot).toEqual(safeScope)
   })
 })

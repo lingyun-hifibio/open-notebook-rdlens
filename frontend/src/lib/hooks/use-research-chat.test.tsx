@@ -1330,6 +1330,55 @@ describe('PR-5a F13：持久化恢复路径保留扩展字段', () => {
     expect(malformedSingle?.scopeSnapshot).toBeNull()
   })
 
+  it('#1731：详情顶层 message_scopes 投影在行内旧字段缺失时回填恢复轮', () => {
+    const turn = messageRowToTurn(baseRow, {
+      messageScope: {
+        scopeSnapshot: {
+          mode: 'selected',
+          sourceIds: ['doc_a', 'doc_b'],
+          noteIds: ['note_1'],
+          singleSourceId: null,
+        },
+        contextLevel: 'document',
+      },
+    })
+    expect(turn?.contextLevel).toBe('document')
+    expect(turn?.scopeSnapshot).toEqual({
+      mode: 'selected',
+      sourceIds: ['doc_a', 'doc_b'],
+      noteIds: ['note_1'],
+      singleSourceId: null,
+    })
+
+    // 行内旧字段优先（如果后端同时回填两处，以持久行自带的冻结值为准）。
+    const rowWins = messageRowToTurn(
+      {
+        ...baseRow,
+        context_level: 'focused',
+        scope_snapshot: {
+          mode: 'single',
+          source_ids: [],
+          note_ids: [],
+          single_source_id: 'doc_a',
+        },
+      },
+      {
+        messageScope: {
+          scopeSnapshot: {
+            mode: 'all',
+            sourceIds: [],
+            noteIds: [],
+            singleSourceId: null,
+          },
+          contextLevel: 'document',
+        },
+      },
+    )
+    expect(rowWins?.contextLevel).toBe('focused')
+    expect(rowWins?.scopeSnapshot?.mode).toBe('single')
+    expect(rowWins?.scopeSnapshot?.singleSourceId).toBe('doc_a')
+  })
+
   it('受限消息强制安全投影：正文/思考/引用不渲染', () => {
     const turn = messageRowToTurn({
       ...baseRow,
@@ -3445,6 +3494,167 @@ describe('PR-5b（D2/D3）：会话元数据、submission marker 与未结算查
         ?.body as Record<string, unknown>
       expect(markerBody.selection_context).toEqual(SELECTION_WIRE)
       expect('request_budget_policy_version' in markerBody).toBe(false)
+    })
+  })
+
+  it('#1731：详情顶层 message_scopes 恢复 assistant 轮冻结档位/范围（user 行不取，缺失/畸形保持 null）', async () => {
+    const resolved = {
+      mode: 'selected',
+      contract_version: 'c05-v1',
+      resolved_source_refs: [
+        { document_id: 'doc_a', document_version: 'v2' },
+        { document_id: 'doc_b', document_version: 'v1' },
+      ],
+      note_ids: ['note_1'],
+      single_source_id: null,
+      missing_source_ids: [],
+      includes_exact_versions: true,
+      contains_document_body: false,
+      warnings: [],
+    }
+    vi.mocked(getResearchChatSession).mockResolvedValue({
+      session: { session_id: 'sess_1', title: null, record_visibility: 'visible' },
+      messages: [
+        { message_id: 'msg_u1', role: 'user', content: '问题' },
+        { message_id: 'msg_a1', role: 'assistant', content: '答案一' },
+        { message_id: 'msg_a2', role: 'assistant', content: '答案二' },
+        { message_id: 'msg_a3', role: 'assistant', content: '旧答案' },
+        { message_id: 'msg_a4', role: 'assistant', content: '工作区答案' },
+      ],
+      cards: [],
+      next_cursor: null,
+      message_scopes: {
+        msg_u1: {
+          scope_contract_version: 'c05-v1',
+          resolved_scope: resolved,
+          context_level: 'focused',
+        },
+        msg_a1: {
+          scope_contract_version: 'c05-v1',
+          resolved_scope: resolved,
+          context_level: 'focused',
+        },
+        msg_a2: {
+          scope_contract_version: 'c05-v1',
+          resolved_scope: { ...resolved, note_ids: [], single_source_id: 'doc_a', mode: 'single' },
+          context_level: 'global',
+        },
+        msg_a3: {
+          scope_contract_version: 'v1',
+          resolved_scope: resolved,
+          context_level: 'document',
+        },
+        msg_a4: {
+          scope_contract_version: 'c05-v1',
+          resolved_scope: { ...resolved, mode: 'selected' },
+          context_level: 'workspace',
+        },
+      },
+    } as unknown as Awaited<ReturnType<typeof getResearchChatSession>>)
+    const h = harness()
+    const { result } = renderHook(() =>
+      useResearchChat({ projectId: 'proj_1', session: { runtime: h.runtime, ref } }),
+    )
+    await flush()
+    await act(async () => {
+      await h.transport.loadDetail({ cursor: null })
+    })
+    const byId = (id: string) => result.current.turns.find((turn) => turn.serverMessageId === id)
+    expect(byId('msg_u1')?.contextLevel).toBeNull()
+    expect(byId('msg_u1')?.scopeSnapshot).toBeNull()
+    expect(byId('msg_a1')?.contextLevel).toBe('focused')
+    expect(byId('msg_a1')?.scopeSnapshot).toEqual({
+      mode: 'selected',
+      sourceIds: ['doc_a', 'doc_b'],
+      noteIds: ['note_1'],
+      singleSourceId: null,
+    })
+    // 未知 context_level 字面量 → null；scope 仍按 resolved_scope 映射。
+    expect(byId('msg_a2')?.contextLevel).toBeNull()
+    expect(byId('msg_a2')?.scopeSnapshot).toEqual({
+      mode: 'single',
+      sourceIds: [],
+      noteIds: [],
+      singleSourceId: 'doc_a',
+    })
+    // #1731 R1-M1：合法 workspace 保留（不当作未知）。
+    expect(byId('msg_a4')?.contextLevel).toBe('workspace')
+    expect(byId('msg_a4')?.scopeSnapshot).toEqual({
+      mode: 'selected',
+      sourceIds: ['doc_a', 'doc_b'],
+      noteIds: ['note_1'],
+      singleSourceId: null,
+    })
+    // 协议版本不匹配的 entry 整条省略 → 保持 Unknown。
+    expect(byId('msg_a3')?.contextLevel).toBeNull()
+    expect(byId('msg_a3')?.scopeSnapshot).toBeNull()
+  })
+
+  it('#1731：lookup 捕获 context_level/scope_snapshot 到 submissionLookup（旧响应缺省为 null）', async () => {
+    const base = {
+      session_ref: {
+        domain: 'research',
+        kind: 'global',
+        project_id: 'proj_1',
+        session_id: 'sess_1',
+        source_id: null,
+      },
+      draft_token: 't_1',
+      idempotency_key: `s1_${'b'.repeat(64)}`,
+      acceptance_state: 'accepted',
+      generation_id: 'gen_1',
+      generation_state: 'running',
+      accepted_editor_revision: 1,
+      editor_intent_hash: 'a'.repeat(64),
+      submitted_draft_text: '问题',
+      context_report: null,
+    }
+    vi.mocked(getChatSubmission).mockResolvedValue({
+      ...base,
+      context_level: 'focused',
+      scope_snapshot: {
+        mode: 'single',
+        source_ids: [],
+        note_ids: ['note_1'],
+        single_source_id: 'doc_a',
+      },
+    } as unknown as Awaited<ReturnType<typeof getChatSubmission>>)
+    const h = harness()
+    const { result } = renderHook(() =>
+      useResearchChat({ projectId: 'proj_1', session: { runtime: h.runtime, ref } }),
+    )
+    await flush()
+    await act(async () => {
+      await h.controller.lookupSubmission('t_1')
+    })
+    expect(result.current.submissionLookup).toMatchObject({
+      token: 't_1',
+      acceptance: 'accepted',
+      contextLevel: 'focused',
+      scopeSnapshot: {
+        mode: 'single',
+        sourceIds: [],
+        noteIds: ['note_1'],
+        singleSourceId: 'doc_a',
+      },
+      lookupFailed: false,
+    })
+
+    // 旧响应（无 context_level/scope_snapshot）→ null，不猜测。
+    vi.mocked(getChatSubmission).mockResolvedValueOnce({
+      ...base,
+      draft_token: 't_legacy',
+      acceptance_state: 'terminal',
+      generation_state: 'completed',
+    } as unknown as Awaited<ReturnType<typeof getChatSubmission>>)
+    await act(async () => {
+      await h.controller.lookupSubmission('t_legacy')
+    })
+    expect(result.current.submissionLookup).toMatchObject({
+      token: 't_legacy',
+      acceptance: 'terminal',
+      contextLevel: null,
+      scopeSnapshot: null,
     })
   })
 })
