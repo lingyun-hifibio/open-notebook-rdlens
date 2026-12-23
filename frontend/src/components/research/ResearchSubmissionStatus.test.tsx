@@ -15,6 +15,7 @@ import {
   ResearchSubmissionStatus,
   type ResearchSubmissionStatusView,
 } from './ResearchSubmissionStatus'
+import { enUS } from '@/lib/locales/en-US'
 
 function view(overrides: Partial<ResearchSubmissionStatusView> = {}): ResearchSubmissionStatusView {
   return {
@@ -267,6 +268,39 @@ describe('ResearchSubmissionStatus（§6.7 提交状态与恢复）', () => {
     await userEvent.click(screen.getByTestId('submission-new-session'))
     expect(onAdjustScope).toHaveBeenCalledTimes(1)
     expect(onNewSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('#1731 F3 残余：恢复 CTA 使用已定义且有翻译的 i18n key，不显示 raw i18n key', async () => {
+    const onAdjustScope = vi.fn()
+    const onNewSession = vi.fn()
+    const { handlers } = renderStatus(
+      view({
+        kind: 'terminal',
+        outcome: 'failed',
+        failureCode: 'submission_intent_conflict',
+      } as never),
+      { onAdjustScope, onNewSession },
+    )
+    // 真实 locale 中这两个 key 必须有可读翻译，避免运行时直接显示 key 字面
+    expect(enUS.research.capacity.action.adjustScope.trim().length).toBeGreaterThan(0)
+    expect(enUS.research.capacity.action.newSession.trim().length).toBeGreaterThan(0)
+    expect(enUS.research.capacity.action.adjustScope).not.toBe('research.capacity.action.adjustScope')
+    expect(enUS.research.capacity.action.newSession).not.toBe('research.capacity.action.newSession')
+
+    const adjust = screen.getByTestId('submission-adjust-scope')
+    const newSession = screen.getByTestId('submission-new-session')
+    expect(adjust).toHaveTextContent('research.capacity.action.adjustScope')
+    expect(newSession).toHaveTextContent('research.capacity.action.newSession')
+    expect(adjust).not.toHaveTextContent('research.submission.adjustScope')
+    expect(newSession).not.toHaveTextContent('research.submission.newSession')
+    expect(screen.queryByText('research.submission.adjustScope')).toBeNull()
+    expect(screen.queryByText('research.submission.newSession')).toBeNull()
+
+    await userEvent.click(adjust)
+    await userEvent.click(newSession)
+    expect(onAdjustScope).toHaveBeenCalledTimes(1)
+    expect(onNewSession).toHaveBeenCalledTimes(1)
+    expect(handlers.onRetryManually).not.toHaveBeenCalled()
   })
 
   it('#1731 F1/F3：context_limit_exceeded 失败提供恢复 CTA（不自动重发）', () => {

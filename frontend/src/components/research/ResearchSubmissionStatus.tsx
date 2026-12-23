@@ -244,7 +244,7 @@ export function ResearchSubmissionStatus({
               className="underline"
               onClick={onAdjustScope}
             >
-              {t('research.submission.adjustScope')}
+              {t('research.capacity.action.adjustScope')}
             </button>
           ) : null}
           {onNewSession ? (
@@ -254,7 +254,7 @@ export function ResearchSubmissionStatus({
               className="underline"
               onClick={onNewSession}
             >
-              {t('research.submission.newSession')}
+              {t('research.capacity.action.newSession')}
             </button>
           ) : null}
         </div>
