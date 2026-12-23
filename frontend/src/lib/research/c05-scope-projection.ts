@@ -43,7 +43,7 @@ export type C05ProjectionResult =
 
 import type { C05ScopeMode } from './c05-contract'
 import type { ResearchScopeSnapshot } from './scope'
-import type { ResearchContextLevel } from './types'
+import { isResearchContextLevel, type ResearchContextLevel } from './types'
 
 function isStringRecordArray(value: unknown): value is Array<Record<string, unknown>> {
   return Array.isArray(value)
@@ -211,8 +211,7 @@ export function parseMessageScopes(
     const parsed = parseResolvedScope(record.resolved_scope)
     if (parsed.kind !== 'present') continue
     const rawLevel = record.context_level
-    const contextLevel =
-      rawLevel === 'focused' || rawLevel === 'document' ? rawLevel : null
+    const contextLevel = isResearchContextLevel(rawLevel) ? rawLevel : null
     result.set(messageId, {
       scopeSnapshot: resolvedScopeToSnapshot(parsed.scope),
       contextLevel,

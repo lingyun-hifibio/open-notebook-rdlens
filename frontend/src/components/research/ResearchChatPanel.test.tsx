@@ -62,6 +62,7 @@ vi.mock('@/lib/research/api', async (importOriginal) => {
   return { ...actual, saveResultFromResult: vi.fn() }
 })
 import { saveResultFromResult } from '@/lib/research/api'
+import type { ResearchGlobalChatCard } from '@/lib/research/api'
 
 // UI-03 Red：Chat 面板展示（REQ-ENG-04）——thinking/answer/citation/usage/
 // resolved_mode 流式渲染；重连提示；错误可重试标记；Citation 页码按
@@ -2145,6 +2146,7 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
   function renderSessionPanel({
     sessionMeta = null,
     submissionLookup = null,
+    sessionCards,
     turns = [],
     markerWriteFailed = false,
     onSendCoverage = vi.fn(async () => ACCEPTED_OUTCOME),
@@ -2158,6 +2160,7 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
   }: {
     sessionMeta?: ResearchChatSessionMeta | null
     submissionLookup?: ResearchSubmissionLookupSnapshot | null
+    sessionCards?: readonly ResearchGlobalChatCard[]
     turns?: ResearchChatTurn[]
     markerWriteFailed?: boolean
     onSendCoverage?: (q: string, snapshot: ResearchScopeSnapshot) => Promise<CoverageSubmitOutcome>
@@ -2195,6 +2198,7 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
               sessionRef={REF}
               sessionMeta={sessionMeta}
               submissionLookup={submissionLookup}
+              sessionCards={sessionCards}
               markerWriteFailed={markerWriteFailed}
               onRetryWithPurpose={onRetryWithPurpose}
               onSendSession={onSendSession}
@@ -2312,6 +2316,101 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
     })
     const report = screen.getByTestId('research-context-report')
     expect(report).toHaveAttribute('data-status', 'trimmed')
+  })
+
+  it('#1731 R1-LOW：failed-card 同 generation 查回时携带冻结档位/范围', () => {
+    const report = {
+      version: 2,
+      status: 'blocked',
+      history: { availableTurns: 1, includedTurns: 1, omittedTurns: 0 },
+      evidence: { includedChunks: 1, omittedChunks: 0 },
+      inputBudget: 4000,
+      serializedInputTokens: 800,
+      estimatorVersion: 'est-1',
+      reasonCodes: [],
+      requiredContextMissing: false,
+      measurementScope: 'final_reasoning_call',
+      budget: null,
+      usage: null,
+      verifiedRoute: null,
+    }
+    renderSessionPanel({
+      sessionCards: [
+        {
+          generation_id: 'gen_fail',
+          job_id: null,
+          status: 'failed',
+          failure_code: 'internal',
+          context_report: report,
+        },
+      ],
+      submissionLookup: {
+        token: 'tok_1',
+        acceptance: 'terminal',
+        generationId: 'gen_fail',
+        generationState: 'failed',
+        submittedDraftText: '问题',
+        contextReport: report as never,
+        lookupFailed: false,
+        contextLevel: 'workspace',
+        scopeSnapshot: { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: null },
+      },
+    })
+    const card = screen.getByTestId('chat-generation-card')
+    const level = within(card).getByTestId('ctx-context-level')
+    expect(level).toHaveTextContent('research.target.secondary.levelWorkspace')
+    expect(level).not.toHaveTextContent('research.target.composer.contextLevel.focused')
+    expect(level).not.toHaveTextContent('research.capacity.unknownValue')
+    const scope = within(card).getByTestId('ctx-retrieval-scope')
+    expect(scope).toHaveTextContent('research.capacity.retrievalScopeValue')
+    expect(scope).not.toHaveTextContent('research.capacity.unknownValue')
+  })
+
+  it('#1731 R1-LOW：failed-card 不借用其它 generation 的档位/范围', () => {
+    const report = {
+      version: 2,
+      status: 'blocked',
+      history: { availableTurns: 1, includedTurns: 1, omittedTurns: 0 },
+      evidence: { includedChunks: 1, omittedChunks: 0 },
+      inputBudget: 4000,
+      serializedInputTokens: 800,
+      estimatorVersion: 'est-1',
+      reasonCodes: [],
+      requiredContextMissing: false,
+      measurementScope: 'final_reasoning_call',
+      budget: null,
+      usage: null,
+      verifiedRoute: null,
+    }
+    renderSessionPanel({
+      sessionCards: [
+        {
+          generation_id: 'gen_card',
+          job_id: null,
+          status: 'failed',
+          failure_code: 'internal',
+          context_report: report,
+        },
+      ],
+      submissionLookup: {
+        token: 'tok_2',
+        acceptance: 'terminal',
+        generationId: 'gen_other',
+        generationState: 'failed',
+        submittedDraftText: '问题',
+        contextReport: report as never,
+        lookupFailed: false,
+        contextLevel: 'workspace',
+        scopeSnapshot: { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: null },
+      },
+    })
+    const card = screen.getByTestId('chat-generation-card')
+    expect(within(card).getByTestId('ctx-context-level')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+    expect(within(card).getByTestId('ctx-retrieval-scope')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
   })
 
   describe('#1731 3b/U1：v2 context_report 实时状态卡呈现', () => {

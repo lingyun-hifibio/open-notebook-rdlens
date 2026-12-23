@@ -1399,7 +1399,7 @@ describe('useTargetConversation · #1731 HIGH-3 档位冻结/会话恢复', () =
     expect(payload.query).toBe('Question')
   })
 
-  it('HIGH-2：历史错误轮不在控制器时按行冻结档位/范围显式重发（不读当前选择、不走 onSend stub）', async () => {
+  it('R1-Retry：历史错误轮 selected.sourceIds 是展示用 document_id，本地拒绝不重发错误 scope', async () => {
     enableDocumentModel()
     displayFixture.display = { surface: 'global', ref: SESSION_REF }
     const { result } = renderHook(useTargetHarness, { wrapper })
@@ -1433,18 +1433,141 @@ describe('useTargetConversation · #1731 HIGH-3 档位冻结/会话恢复', () =
     await act(async () => {
       sent = await result.current.conversation.retryTurn('Question', archived)
     })
+    expect(sent).toBe(false)
+    expect(controllerFixture.retryTerminal).not.toHaveBeenCalled()
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+  })
+
+  it('R1-Retry：历史错误轮 single 安全重放（sourceIds=[]，singleSourceId 原样）', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    const archived = {
+      id: 'turn-old',
+      role: 'user',
+      content: 'Question',
+      thinking: '',
+      citations: [],
+      usage: null,
+      resolvedMode: null,
+      status: 'error',
+      reconnectCount: 0,
+      errorCode: 'internal',
+      errorMessage: 'boom',
+      coverageJobId: null,
+      scopeSnapshot: {
+        mode: 'single',
+        sourceIds: [],
+        noteIds: [],
+        singleSourceId: 'src_1',
+      },
+      serverMessageId: null,
+      generationId: null,
+      contextLevel: 'focused',
+    } as unknown as Parameters<typeof result.current.conversation.retryTurn>[1]
+
+    let sent = false
+    await act(async () => {
+      sent = await result.current.conversation.retryTurn('Question', archived)
+    })
     expect(sent).toBe(true)
     expect(controllerFixture.retryTerminal).not.toHaveBeenCalled()
     expect(controllerFixture.send).toHaveBeenCalledTimes(1)
     const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
-    expect(payload.contextLevel).toBe('document')
+    expect(payload.contextLevel).toBe('focused')
+    expect(payload.scope).toEqual({
+      mode: 'single',
+      sourceIds: [],
+      singleSourceId: 'src_1',
+    })
+    expect(payload.sourceIds).toEqual([])
+  })
+
+  it('R1-Retry：历史错误轮 selected 仅 notes（sourceIds=[]）可安全重放', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    const archived = {
+      id: 'turn-old',
+      role: 'user',
+      content: 'Question',
+      thinking: '',
+      citations: [],
+      usage: null,
+      resolvedMode: null,
+      status: 'error',
+      reconnectCount: 0,
+      errorCode: 'internal',
+      errorMessage: 'boom',
+      coverageJobId: null,
+      scopeSnapshot: {
+        mode: 'selected',
+        sourceIds: [],
+        noteIds: ['note_1'],
+        singleSourceId: null,
+      },
+      serverMessageId: null,
+      generationId: null,
+      contextLevel: 'focused',
+    } as unknown as Parameters<typeof result.current.conversation.retryTurn>[1]
+
+    let sent = false
+    await act(async () => {
+      sent = await result.current.conversation.retryTurn('Question', archived)
+    })
+    expect(sent).toBe(true)
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+    const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
     expect(payload.scope).toEqual({
       mode: 'selected',
-      sourceIds: ['src_1'],
+      sourceIds: [],
       singleSourceId: null,
     })
-    expect(payload.sourceIds).toEqual(['src_1'])
+    expect(payload.sourceIds).toEqual([])
     expect(payload.noteIds).toEqual(['note_1'])
+  })
+
+  it('R1-Retry：历史错误轮 workspace 档位不降级 focused、不发送', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+
+    const archived = {
+      id: 'turn-old',
+      role: 'user',
+      content: 'Question',
+      thinking: '',
+      citations: [],
+      usage: null,
+      resolvedMode: null,
+      status: 'error',
+      reconnectCount: 0,
+      errorCode: 'internal',
+      errorMessage: 'boom',
+      coverageJobId: null,
+      scopeSnapshot: {
+        mode: 'all',
+        sourceIds: [],
+        noteIds: [],
+        singleSourceId: null,
+      },
+      serverMessageId: null,
+      generationId: null,
+      contextLevel: 'workspace',
+    } as unknown as Parameters<typeof result.current.conversation.retryTurn>[1]
+
+    let sent = true
+    await act(async () => {
+      sent = await result.current.conversation.retryTurn('Question', archived)
+    })
+    expect(sent).toBe(false)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(controllerFixture.retryTerminal).not.toHaveBeenCalled()
   })
 
   it('HIGH-2：历史错误轮在控制器历史时按 turnId 走 retryTerminal（沿用冻结事实）', async () => {
@@ -1552,7 +1675,7 @@ describe('useTargetConversation · #1731 HIGH-3 档位冻结/会话恢复', () =
         scopeSnapshot: { mode: 'selected', sourceIds: ['src_1'], noteIds: [], singleSourceId: null },
         contextLevel: 'document',
       } as unknown as Parameters<typeof result.current.conversation.canRetryTurn>[0]),
-    ).toBe(true)
+    ).toBe(false)
     expect(
       result.current.conversation.canRetryTurn({
         ...base,
@@ -1567,6 +1690,27 @@ describe('useTargetConversation · #1731 HIGH-3 档位冻结/会话恢复', () =
         contextLevel: 'focused',
       } as unknown as Parameters<typeof result.current.conversation.canRetryTurn>[0]),
     ).toBe(true)
+    expect(
+      result.current.conversation.canRetryTurn({
+        ...base,
+        scopeSnapshot: { mode: 'single', sourceIds: [], noteIds: [], singleSourceId: 'src_1' },
+        contextLevel: 'document',
+      } as unknown as Parameters<typeof result.current.conversation.canRetryTurn>[0]),
+    ).toBe(true)
+    expect(
+      result.current.conversation.canRetryTurn({
+        ...base,
+        scopeSnapshot: { mode: 'selected', sourceIds: [], noteIds: ['note_1'], singleSourceId: null },
+        contextLevel: 'focused',
+      } as unknown as Parameters<typeof result.current.conversation.canRetryTurn>[0]),
+    ).toBe(true)
+    expect(
+      result.current.conversation.canRetryTurn({
+        ...base,
+        scopeSnapshot: { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: null },
+        contextLevel: 'workspace',
+      } as unknown as Parameters<typeof result.current.conversation.canRetryTurn>[0]),
+    ).toBe(false)
   })
 
   it('legacy 发送（无 session runtime）同样携带冻结档位', async () => {

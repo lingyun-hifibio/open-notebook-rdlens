@@ -3519,6 +3519,7 @@ describe('PR-5b（D2/D3）：会话元数据、submission marker 与未结算查
         { message_id: 'msg_a1', role: 'assistant', content: '答案一' },
         { message_id: 'msg_a2', role: 'assistant', content: '答案二' },
         { message_id: 'msg_a3', role: 'assistant', content: '旧答案' },
+        { message_id: 'msg_a4', role: 'assistant', content: '工作区答案' },
       ],
       cards: [],
       next_cursor: null,
@@ -3536,12 +3537,17 @@ describe('PR-5b（D2/D3）：会话元数据、submission marker 与未结算查
         msg_a2: {
           scope_contract_version: 'c05-v1',
           resolved_scope: { ...resolved, note_ids: [], single_source_id: 'doc_a', mode: 'single' },
-          context_level: 'workspace',
+          context_level: 'global',
         },
         msg_a3: {
           scope_contract_version: 'v1',
           resolved_scope: resolved,
           context_level: 'document',
+        },
+        msg_a4: {
+          scope_contract_version: 'c05-v1',
+          resolved_scope: { ...resolved, mode: 'selected' },
+          context_level: 'workspace',
         },
       },
     } as unknown as Awaited<ReturnType<typeof getResearchChatSession>>)
@@ -3570,6 +3576,14 @@ describe('PR-5b（D2/D3）：会话元数据、submission marker 与未结算查
       sourceIds: [],
       noteIds: [],
       singleSourceId: 'doc_a',
+    })
+    // #1731 R1-M1：合法 workspace 保留（不当作未知）。
+    expect(byId('msg_a4')?.contextLevel).toBe('workspace')
+    expect(byId('msg_a4')?.scopeSnapshot).toEqual({
+      mode: 'selected',
+      sourceIds: ['doc_a', 'doc_b'],
+      noteIds: ['note_1'],
+      singleSourceId: null,
     })
     // 协议版本不匹配的 entry 整条省略 → 保持 Unknown。
     expect(byId('msg_a3')?.contextLevel).toBeNull()

@@ -2575,54 +2575,57 @@ export function ResearchChatPanel({
           sessionCards !== undefined &&
           sessionCards
             .filter((card) => card.status !== 'completed')
-            .map((card) => (
-              <div
-                key={`${card.generation_id}:${card.job_id ?? ''}`}
-                className="rounded-lg border px-3 py-2 text-xs"
-                data-testid="chat-generation-card"
-                data-status={card.status}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="outline">{card.status}</Badge>
-                  <code className="font-mono">{card.generation_id}</code>
-                  {card.failure_code !== null && card.failure_code !== undefined && (
-                    <span className="text-destructive" data-testid="chat-generation-failure-code">
-                      {card.failure_code}
-                    </span>
+            .map((card) => {
+              const sameGenerationLookup =
+                submissionLookup !== null &&
+                submissionLookup !== undefined &&
+                submissionLookup.generationId !== null &&
+                submissionLookup.generationId === card.generation_id
+                  ? submissionLookup
+                  : null
+              return (
+                <div
+                  key={`${card.generation_id}:${card.job_id ?? ''}`}
+                  className="rounded-lg border px-3 py-2 text-xs"
+                  data-testid="chat-generation-card"
+                  data-status={card.status}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline">{card.status}</Badge>
+                    <code className="font-mono">{card.generation_id}</code>
+                    {card.failure_code !== null && card.failure_code !== undefined && (
+                      <span className="text-destructive" data-testid="chat-generation-failure-code">
+                        {card.failure_code}
+                      </span>
+                    )}
+                  </div>
+                  {card.status === 'failed' && (
+                    <div className="mt-2">
+                      <ResearchContextReport
+                        report={(() => {
+                          // PR-5b（§7.3 / Codex P2-#10）：card 自身报告优先；
+                          // 仅当查回报告属于**同一 Generation**才回退，
+                          // 避免多张卡共享另一轮的计数。
+                          const cardReport = card.context_report as
+                            | ResearchContextReportProjection
+                            | null
+                            | undefined
+                          if (cardReport !== null && cardReport !== undefined) {
+                            return cardReport
+                          }
+                          return sameGenerationLookup?.contextReport ?? null
+                        })()}
+                        scopeSnapshot={sameGenerationLookup?.scopeSnapshot ?? null}
+                        contextLevel={sameGenerationLookup?.contextLevel ?? null}
+                        variant="failed-card"
+                        defaultOpen
+                        onNewSession={onNewSession}
+                      />
+                    </div>
                   )}
                 </div>
-                {card.status === 'failed' && (
-                  <div className="mt-2">
-                    <ResearchContextReport
-                      report={(() => {
-                        // PR-5b（§7.3 / Codex P2-#10）：card 自身报告优先；
-                        // 仅当查回报告属于**同一 Generation**才回退，
-                        // 避免多张卡共享另一轮的计数。
-                        const cardReport = card.context_report as
-                          | ResearchContextReportProjection
-                          | null
-                          | undefined
-                        if (cardReport !== null && cardReport !== undefined) {
-                          return cardReport
-                        }
-                        const lookup = submissionLookup ?? null
-                        if (
-                          lookup !== null &&
-                          lookup.generationId !== null &&
-                          lookup.generationId === card.generation_id
-                        ) {
-                          return lookup.contextReport
-                        }
-                        return null
-                      })()}
-                      variant="failed-card"
-                      defaultOpen
-                      onNewSession={onNewSession}
-                    />
-                  </div>
-                )}
-              </div>
-            ))}
+              )
+            })}
         {isStreaming && streamingExecutionView.send !== 'not_sent' && (
           <p className="text-xs text-muted-foreground" data-testid="chat-streaming">
             {t('research.chatStreaming')}

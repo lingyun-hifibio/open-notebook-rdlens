@@ -115,6 +115,32 @@ export interface WireChatSelection {
   readonly singleSourceId: string | null
 }
 
+/**
+ * #1731 R1-Retry：恢复轮/历史轮携带的是**展示用**范围快照（lookup 投影）。
+ * 按 RDLens C-05 wire 契约，只有以下形态可安全重放，不会把展示用
+ * document_id（selected.sourceIds）错当成 source_scope.source_ids：
+ * - all：sourceIds=[] 且 singleSourceId=null；
+ * - single：sourceIds=[] 且 singleSourceId 非空；
+ * - selected：sourceIds=[]（不能是 lookup 投影的 document_id）且仅 note 上下文
+ *   （noteIds 非空）才可重放；selected 带 sourceIds 的恢复轮本地拒绝。
+ */
+export function isRestorableScopeSnapshot(snapshot: ResearchScopeSnapshot): boolean {
+  if (snapshot.mode === 'all') {
+    return snapshot.sourceIds.length === 0 && snapshot.singleSourceId === null
+  }
+  if (snapshot.mode === 'single') {
+    return snapshot.sourceIds.length === 0 && snapshot.singleSourceId !== null
+  }
+  if (snapshot.mode === 'selected') {
+    return (
+      snapshot.sourceIds.length === 0
+      && snapshot.singleSourceId === null
+      && snapshot.noteIds.length > 0
+    )
+  }
+  return false
+}
+
 export function normalizeSelectionForWire(
   selection: ResearchChatSelection,
 ): WireChatSelection {
@@ -1163,8 +1189,6 @@ export function useTargetConversation(options: {
               noteIds: [...targetTurn.scopeSnapshot.noteIds],
               singleSourceId: targetTurn.scopeSnapshot.singleSourceId,
             }
-      const targetLevel: ResearchContextLevel =
-        targetTurn?.contextLevel === 'document' ? 'document' : 'focused'
       const controllerSnapshot = chatConversation.getSnapshot()
       const inController =
         targetTurn !== null &&
@@ -1179,6 +1203,24 @@ export function useTargetConversation(options: {
         setSendError(t('research.target.composer.sendFailed'))
         return false
       }
+      if (targetTurn !== null && targetTurnId === undefined) {
+        // #1731 R1-Retry：恢复轮不经过控制器冻结事实。展示用快照缺少可信
+        // wire 身份时（selected 带 document_id、workspace/未知档位）本地拒绝，
+        // 绝不按当前选择或畸形值重发。
+        if (
+          targetTurn.contextLevel !== 'focused'
+          && targetTurn.contextLevel !== 'document'
+        ) {
+          setSendError(t('research.target.composer.sendFailed'))
+          return false
+        }
+        if (targetScope === null || !isRestorableScopeSnapshot(targetScope)) {
+          setSendError(t('research.target.composer.sendFailed'))
+          return false
+        }
+      }
+      const targetLevel: ResearchContextLevel =
+        targetTurn?.contextLevel === 'document' ? 'document' : 'focused'
       const scopeLabel = formatScopeLabel(
         explicitFrozenResend && targetScope !== null
           ? targetScope
@@ -1329,9 +1371,18 @@ export function useTargetConversation(options: {
       if (turn.contextLevel !== 'focused' && turn.contextLevel !== 'document') {
         return false
       }
-      return true
+      const controllerSnapshot = chatConversation?.getSnapshot() ?? null
+      const inController =
+        controllerSnapshot !== null &&
+        (controllerSnapshot.turn?.identity.turnId === turn.id ||
+          controllerSnapshot.history.some(
+            (candidate) => candidate.identity.turnId === turn.id,
+          ))
+      if (inController) return true
+      // #1731 R1-Retry：非控制器恢复轮只能重放能证明 wire 同形的范围快照。
+      return isRestorableScopeSnapshot(turn.scopeSnapshot)
     },
-    [],
+    [chatConversation],
   )
 
   /**

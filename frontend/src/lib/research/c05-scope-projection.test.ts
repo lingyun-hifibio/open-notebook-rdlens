@@ -186,10 +186,21 @@ describe('#1731 parseMessageScopes', () => {
       msg_a: {
         scope_contract_version: 'c05-v1',
         resolved_scope: VALID,
-        context_level: 'workspace',
+        context_level: 'global',
       },
     })
     expect(result.get('msg_a')?.contextLevel).toBeNull()
+  })
+
+  it('#1731 R1-M1：合法 context_level=workspace 原样保留（不降级/不丢弃）', () => {
+    const result = parseMessageScopes({
+      msg_a: {
+        scope_contract_version: 'c05-v1',
+        resolved_scope: VALID,
+        context_level: 'workspace',
+      },
+    })
+    expect(result.get('msg_a')?.contextLevel).toBe('workspace')
   })
 
   it('畸形 entry（协议版本错/resolved_scope 无效/非对象）整条省略', () => {

@@ -94,6 +94,7 @@ import type {
   ResearchWorkPurpose,
   ResearchWorkPurposeSource,
 } from '@/lib/research/types'
+import { isResearchContextLevel } from '@/lib/research/types'
 import { classifyC05Error } from '@/lib/research/c05-error-actions'
 import {
   parseGenerationIdFromMessageId,
@@ -504,9 +505,10 @@ export interface ResearchChatTurn {
    */
   contextExecution?: ContextExecution | null
   /**
-   * #1731 HIGH-3：该轮实际执行的 Chat 上下文档位（focused/document）。
-   * live/controller 轮冻结自提交；durable 恢复行仅当行携带该字段时才有值
-   * （旧行缺字段 → null，历史如实显示未知，绝不按当前选择回填）。
+   * #1731 HIGH-3：该轮实际执行的 Chat 上下文档位
+   * （focused/document/workspace）。live/controller 轮冻结自提交；durable
+   * 恢复行仅当行携带该字段时才有值（旧行缺字段 → null，历史如实显示未知，
+   * 绝不按当前选择回填）。
    */
   contextLevel?: ResearchContextLevel | null
 }
@@ -514,7 +516,7 @@ export interface ResearchChatTurn {
 /** #1731 HIGH-3：读持久化行冻结的实际档位（缺失/畸形 → null=未知）。 */
 function readRowContextLevel(row: DurableMessageRow): ResearchContextLevel | null {
   const raw = (row as { context_level?: unknown }).context_level
-  return raw === 'focused' || raw === 'document' ? raw : null
+  return isResearchContextLevel(raw) ? raw : null
 }
 
 /**
@@ -1179,8 +1181,9 @@ function parseRecordVisibilityValue(value: unknown): ResearchSessionVisibility |
 function frozenFactsFromSubmissionBody(body: unknown): ConversationLookupFrozen | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null
   const record = body as Record<string, unknown>
-  const contextLevel: ResearchContextLevel =
-    record.context_level === 'document' ? 'document' : 'focused'
+  const contextLevel: ResearchContextLevel = isResearchContextLevel(record.context_level)
+    ? record.context_level
+    : 'focused'
   const query =
     typeof record.query === 'string' && record.query.length > 0 ? record.query : null
   let scopeSnapshot: ResearchScopeSnapshot | null = null
