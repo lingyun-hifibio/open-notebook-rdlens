@@ -1473,6 +1473,12 @@ export interface ResearchGlobalChatSessionDetail {
   cards: ResearchGlobalChatCard[]
   next_cursor: string | null
   /**
+   * #1731：assistant 消息级冻结范围/档位投影（`Record<message_id, {
+   * scope_contract_version, resolved_scope, context_level? }>`）。加性可选，
+   * 由 `c05-scope-projection.parseMessageScopes` 严格解析；旧后端缺省。
+   */
+  message_scopes?: Record<string, unknown>
+  /**
    * #1482 PR4：绑定节点会话（`X-Research-Mind-Map: v1`）的加性字段。
    * 非绑定会话缺省；绑定会话的 5 个绑定键与 create 响应同源。
    */

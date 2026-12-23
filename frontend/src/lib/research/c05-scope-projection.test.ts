@@ -2,7 +2,12 @@
  * Issue #601 PR5：投影校验测试（T16/T31）。
  */
 import { describe, expect, it } from 'vitest'
-import { extractScopeProjection, parseResolvedScope } from './c05-scope-projection'
+import {
+  extractScopeProjection,
+  parseMessageScopes,
+  parseResolvedScope,
+  resolvedScopeToSnapshot,
+} from './c05-scope-projection'
 
 const VALID = {
   mode: 'all', contract_version: 'c05-v1',
@@ -60,5 +65,114 @@ describe('extractScopeProjection', () => {
   })
   it('头值不是 c05-v1 → invalid', () => {
     expect(extractScopeProjection({ scope_contract_version: 'v1', resolved_scope: VALID }).kind).toBe('invalid')
+  })
+})
+
+describe('#1731 resolvedScopeToSnapshot', () => {
+  it('resolved_source_refs 的 document_id 映射为 sourceIds，note/single 透传', () => {
+    const parsed = parseResolvedScope({
+      ...VALID,
+      mode: 'selected',
+      resolved_source_refs: [
+        { document_id: 'doc_a', document_version: 'v2' },
+        { document_id: 'doc_b', document_version: 'v1' },
+      ],
+      note_ids: ['note_1', 'note_2'],
+      single_source_id: 'doc_a',
+    })
+    if (parsed.kind !== 'present') throw new Error('fixture invalid')
+    expect(resolvedScopeToSnapshot(parsed.scope)).toEqual({
+      mode: 'selected',
+      sourceIds: ['doc_a', 'doc_b'],
+      noteIds: ['note_1', 'note_2'],
+      singleSourceId: 'doc_a',
+    })
+  })
+
+  it('all 模式也按 resolved refs 映射（不由 mode 猜测范围）', () => {
+    const parsed = parseResolvedScope({ ...VALID, mode: 'all' })
+    if (parsed.kind !== 'present') throw new Error('fixture invalid')
+    expect(resolvedScopeToSnapshot(parsed.scope)).toEqual({
+      mode: 'all',
+      sourceIds: ['doc_a'],
+      noteIds: [],
+      singleSourceId: null,
+    })
+  })
+})
+
+describe('#1731 parseMessageScopes', () => {
+  it('解析顶层 message_scopes：entry 的 resolved_scope 与 context_level', () => {
+    const result = parseMessageScopes({
+      msg_a: {
+        scope_contract_version: 'c05-v1',
+        resolved_scope: { ...VALID, mode: 'selected' },
+        context_level: 'document',
+      },
+      msg_b: {
+        scope_contract_version: 'c05-v1',
+        resolved_scope: { ...VALID, mode: 'selected', note_ids: ['note_1'], single_source_id: 'doc_a' },
+      },
+    })
+    expect(result.get('msg_a')).toEqual({
+      scopeSnapshot: {
+        mode: 'selected',
+        sourceIds: ['doc_a'],
+        noteIds: [],
+        singleSourceId: null,
+      },
+      contextLevel: 'document',
+    })
+    expect(result.get('msg_b')).toEqual({
+      scopeSnapshot: {
+        mode: 'selected',
+        sourceIds: ['doc_a'],
+        noteIds: ['note_1'],
+        singleSourceId: 'doc_a',
+      },
+      contextLevel: null,
+    })
+  })
+
+  it.each([
+    ['null', null],
+    ['数组', []],
+    ['字符串', 'nope'],
+    ['undefined', undefined],
+  ])('顶层值缺失/非对象 → 空映射（%s，旧后端兼容）', (_name, value) => {
+    expect(parseMessageScopes(value).size).toBe(0)
+  })
+
+  it('缺失 context_level 保持 null，不由 mode 推导', () => {
+    const result = parseMessageScopes({
+      msg_a: {
+        scope_contract_version: 'c05-v1',
+        resolved_scope: { ...VALID, mode: 'selected' },
+      },
+    })
+    expect(result.get('msg_a')?.contextLevel).toBeNull()
+  })
+
+  it('未知 context_level 字面量保持 null（不半真）', () => {
+    const result = parseMessageScopes({
+      msg_a: {
+        scope_contract_version: 'c05-v1',
+        resolved_scope: VALID,
+        context_level: 'workspace',
+      },
+    })
+    expect(result.get('msg_a')?.contextLevel).toBeNull()
+  })
+
+  it('畸形 entry（协议版本错/resolved_scope 无效/非对象）整条省略', () => {
+    const result = parseMessageScopes({
+      msg_ok: { scope_contract_version: 'c05-v1', resolved_scope: VALID },
+      msg_version: { scope_contract_version: 'v1', resolved_scope: VALID },
+      msg_malformed: { scope_contract_version: 'c05-v1', resolved_scope: { ...VALID, mode: 'bad' } },
+      msg_missing_scope: { scope_contract_version: 'c05-v1' },
+      msg_null: null,
+      msg_string: 'nope',
+    })
+    expect([...result.keys()]).toEqual(['msg_ok'])
   })
 })

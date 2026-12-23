@@ -26,6 +26,22 @@ function view(overrides: Partial<ResearchSubmissionStatusView> = {}): ResearchSu
   } as ResearchSubmissionStatusView
 }
 
+const V2_REPORT = {
+  version: 2,
+  status: 'complete',
+  history: { availableTurns: 1, includedTurns: 1, omittedTurns: 0 },
+  evidence: { includedChunks: 1, omittedChunks: 0 },
+  inputBudget: 1000,
+  serializedInputTokens: 500,
+  estimatorVersion: 'v1',
+  reasonCodes: [],
+  requiredContextMissing: false,
+  measurementScope: 'final_reasoning_call',
+  budget: null,
+  usage: null,
+  verifiedRoute: null,
+} as const
+
 function renderStatus(
   submissionView: ResearchSubmissionStatusView | null,
   props: Partial<Parameters<typeof ResearchSubmissionStatus>[0]> = {},
@@ -142,6 +158,78 @@ describe('ResearchSubmissionStatus（§6.7 提交状态与恢复）', () => {
     })
     expect(screen.getByTestId('research-context-report')).toBeInTheDocument()
     expect(screen.getByText('research.capacity.status.blocked')).toBeInTheDocument()
+  })
+
+  it('#1731：提交冻结的档位与范围透传到报告（Context level / Retrieval scope / Frozen notes 不为 Unknown）', () => {
+    renderStatus(
+      view({ kind: 'terminal', outcome: 'failed', failureCode: 'context_limit_exceeded' } as never),
+      {
+      contextReport: V2_REPORT,
+      scopeSnapshot: {
+        mode: 'selected',
+        sourceIds: ['doc_a', 'doc_b'],
+        noteIds: ['note_1', 'note_2'],
+        singleSourceId: null,
+      },
+      contextLevel: 'document',
+      },
+    )
+    expect(screen.getByTestId('ctx-context-level')).toHaveTextContent(
+      'research.target.composer.contextLevel.document',
+    )
+    expect(screen.getByTestId('ctx-context-level')).not.toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+    expect(screen.getByTestId('ctx-retrieval-scope')).toHaveTextContent(
+      'research.capacity.retrievalScopeValue',
+    )
+    expect(screen.getByTestId('ctx-retrieval-scope')).not.toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+    expect(screen.getByTestId('ctx-note-freeze')).toHaveTextContent(
+      'research.capacity.noteFreezeValue',
+    )
+    expect(screen.getByTestId('ctx-note-freeze')).not.toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+  })
+
+  it('#1731：旧调用缺省 scopeSnapshot/contextLevel 时三项保持 Unknown（兼容）', () => {
+    renderStatus(
+      view({ kind: 'terminal', outcome: 'failed', failureCode: 'context_limit_exceeded' } as never),
+      { contextReport: V2_REPORT },
+    )
+    expect(screen.getByTestId('ctx-context-level')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+    expect(screen.getByTestId('ctx-retrieval-scope')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+    expect(screen.getByTestId('ctx-note-freeze')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+  })
+
+  it('#1731：仅有 scopeSnapshot 而 contextLevel 缺失时档位仍 Unknown（不由 mode 推导）', () => {
+    renderStatus(
+      view({ kind: 'terminal', outcome: 'failed', failureCode: 'context_limit_exceeded' } as never),
+      {
+      contextReport: V2_REPORT,
+      scopeSnapshot: {
+        mode: 'selected',
+        sourceIds: ['doc_a'],
+        noteIds: [],
+        singleSourceId: null,
+      },
+      contextLevel: null,
+      },
+    )
+    expect(screen.getByTestId('ctx-context-level')).toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
+    expect(screen.getByTestId('ctx-retrieval-scope')).not.toHaveTextContent(
+      'research.capacity.unknownValue',
+    )
   })
 
   it('null 视图不渲染任何状态卡（无从证明）', () => {

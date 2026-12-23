@@ -14,10 +14,12 @@
 import { useState } from 'react'
 
 import { useTranslation } from '@/lib/hooks/use-translation'
+import type { ResearchScopeSnapshot } from '@/lib/research/scope'
 import type {
   ResearchContextReportProjection,
   ResearchSessionVisibility,
 } from '@/lib/research/session-contract'
+import type { ResearchContextLevel } from '@/lib/research/types'
 import { ResearchContextReport } from './ResearchContextReport'
 
 export type ResearchSubmissionStatusView =
@@ -61,6 +63,10 @@ export interface ResearchSubmissionStatusProps {
   /** 当前编辑器草稿（用于判断是否允许「恢复上一份已提交草稿」）。 */
   readonly currentDraft: string | null
   readonly contextReport?: ResearchContextReportProjection | null
+  /** #1731：提交冻结的范围快照（缺失/旧调用 = null → 显示 Unknown）。 */
+  readonly scopeSnapshot?: ResearchScopeSnapshot | null
+  /** #1731：提交冻结的 Chat 上下文档位（缺失 = null → 显示 Unknown）。 */
+  readonly contextLevel?: ResearchContextLevel | null
   readonly visibility?: ResearchSessionVisibility
   readonly onLookup: () => void
   readonly onRestore: (text: string) => void
@@ -84,6 +90,8 @@ export function ResearchSubmissionStatus({
   submissionView,
   currentDraft,
   contextReport,
+  scopeSnapshot,
+  contextLevel,
   visibility = 'visible',
   onLookup,
   onRestore,
@@ -211,6 +219,8 @@ export function ResearchSubmissionStatus({
         <div className="pt-1">
           <ResearchContextReport
             report={contextReport ?? null}
+            scopeSnapshot={scopeSnapshot ?? null}
+            contextLevel={contextLevel ?? null}
             visibility={visibility}
             variant="failed-card"
           />

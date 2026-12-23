@@ -2456,6 +2456,97 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
       expect(report).toHaveAttribute('data-version', '2')
       expect(within(status).getByTestId('ctx-window')).toHaveTextContent('31000')
     })
+
+    it('#1731：实时轮冻结的档位/范围投影到状态卡（Context level/Retrieval scope/Frozen notes 不为 Unknown）', () => {
+      renderSessionPanel({
+        conversation: conversationStub({
+          ...liveTerminalTurn(V2_REPORT),
+          scopeSnapshot: {
+            mode: 'selected',
+            sourceIds: ['doc_a', 'doc_b'],
+            noteIds: ['note_1'],
+            singleSourceId: null,
+          },
+          contextLevel: 'document',
+        } as unknown as ConversationTurn),
+      })
+      const status = screen.getByTestId('research-submission-status')
+      expect(within(status).getByTestId('ctx-context-level')).toHaveTextContent(
+        'research.target.composer.contextLevel.document',
+      )
+      expect(within(status).getByTestId('ctx-context-level')).not.toHaveTextContent(
+        'research.capacity.unknownValue',
+      )
+      expect(within(status).getByTestId('ctx-retrieval-scope')).toHaveTextContent(
+        'research.capacity.retrievalScopeValue',
+      )
+      expect(within(status).getByTestId('ctx-retrieval-scope')).not.toHaveTextContent(
+        'research.capacity.unknownValue',
+      )
+      expect(within(status).getByTestId('ctx-note-freeze')).toHaveTextContent(
+        'research.capacity.noteFreezeValue',
+      )
+      expect(within(status).getByTestId('ctx-note-freeze')).not.toHaveTextContent(
+        'research.capacity.unknownValue',
+      )
+    })
+
+    it('#1731：live 轮缺省时状态卡用 submissionLookup 的档位/范围兜底（刷新后恢复）', () => {
+      renderSessionPanel({
+        conversation: conversationStub(liveTerminalTurn(null)),
+        submissionLookup: {
+          token: 'draft_new',
+          acceptance: 'terminal',
+          generationId: 'gen_new',
+          generationState: 'completed',
+          submittedDraftText: '问题',
+          contextReport: V2_REPORT,
+          lookupFailed: false,
+          contextLevel: 'focused',
+          scopeSnapshot: {
+            mode: 'single',
+            sourceIds: [],
+            noteIds: ['note_1'],
+            singleSourceId: 'doc_a',
+          },
+        },
+      })
+      const status = screen.getByTestId('research-submission-status')
+      expect(within(status).getByTestId('ctx-context-level')).toHaveTextContent(
+        'research.target.composer.contextLevel.focused',
+      )
+      expect(within(status).getByTestId('ctx-retrieval-scope')).toHaveTextContent(
+        'research.capacity.retrievalScopeValue',
+      )
+      expect(within(status).getByTestId('ctx-note-freeze')).toHaveTextContent(
+        'research.capacity.noteFreezeValue',
+      )
+    })
+
+    it('#1731：live 与 lookup 都缺档位/范围时状态卡三项保持 Unknown（旧后端兼容）', () => {
+      renderSessionPanel({
+        conversation: conversationStub(liveTerminalTurn(null)),
+        submissionLookup: {
+          token: 'draft_new',
+          acceptance: 'terminal',
+          generationId: 'gen_new',
+          generationState: 'completed',
+          submittedDraftText: '问题',
+          contextReport: V2_REPORT,
+          lookupFailed: false,
+        },
+      })
+      const status = screen.getByTestId('research-submission-status')
+      expect(within(status).getByTestId('ctx-context-level')).toHaveTextContent(
+        'research.capacity.unknownValue',
+      )
+      expect(within(status).getByTestId('ctx-retrieval-scope')).toHaveTextContent(
+        'research.capacity.unknownValue',
+      )
+      expect(within(status).getByTestId('ctx-note-freeze')).toHaveTextContent(
+        'research.capacity.unknownValue',
+      )
+    })
   })
 
   it('§6.7：查回 accepted 时显示提交状态卡', () => {

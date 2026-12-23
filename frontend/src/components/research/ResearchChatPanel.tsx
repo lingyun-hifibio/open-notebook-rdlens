@@ -2021,6 +2021,10 @@ export function ResearchChatPanel({
         submissionView={submissionView}
         currentDraft={editorSnapshot?.draftText ?? null}
         contextReport={submissionStatusContextReport}
+        scopeSnapshot={
+          frozenScopeSnapshot(liveTurn?.scopeSnapshot) ?? submissionLookup?.scopeSnapshot ?? null
+        }
+        contextLevel={liveTurn?.contextLevel ?? submissionLookup?.contextLevel ?? null}
         visibility={sessionVisibility.visibility ?? undefined}
         onLookup={() => {
           void sessionConversation?.lookupSubmission(submissionLookup?.token)

@@ -42,6 +42,8 @@ export type C05ProjectionResult =
   | { kind: 'invalid'; reason: string }
 
 import type { C05ScopeMode } from './c05-contract'
+import type { ResearchScopeSnapshot } from './scope'
+import type { ResearchContextLevel } from './types'
 
 function isStringRecordArray(value: unknown): value is Array<Record<string, unknown>> {
   return Array.isArray(value)
@@ -149,4 +151,62 @@ export function extractScopeProjection(body: unknown): C05ProjectionResult {
     return { kind: 'invalid', reason: 'c05_scope_projection_invalid' }
   }
   return parseResolvedScope(raw.resolved_scope)
+}
+
+/**
+ * #1731：`message_scopes` 单条投影——同一 assistant 消息冻结的范围快照与
+ * Chat 上下文档位。`contextLevel` 只在原值是已知字面量时保留，其余为 null
+ * （渲染层显示 Unknown，绝不由 mode 推导）。
+ */
+export interface ResearchMessageScopeProjection {
+  readonly scopeSnapshot: ResearchScopeSnapshot
+  readonly contextLevel: ResearchContextLevel | null
+}
+
+/**
+ * #1731：`resolved_scope`（C05 wire）→ 前端冻结范围快照。
+ *
+ * 按合同直接映射：`resolved_source_refs` 的 `document_id` 即实际检索到的
+ * 来源集合；`note_ids`/`single_source_id` 原样透传。这里**不**复用请求侧
+ * `readRowScopeSnapshot` 的互斥校验（C05 的 `all` 也会列出解析后的 refs）。
+ */
+export function resolvedScopeToSnapshot(scope: C05ResolvedScope): ResearchScopeSnapshot {
+  return {
+    mode: scope.mode,
+    sourceIds: scope.resolved_source_refs.map((ref) => ref.document_id),
+    noteIds: [...scope.note_ids],
+    singleSourceId: scope.single_source_id,
+  }
+}
+
+/**
+ * #1731：解析详情响应顶层的 `message_scopes`（`Record<message_id, entry>`）。
+ *
+ * - 缺失/非对象 → 空映射（旧后端兼容，不猜测）；
+ * - 单条 entry 必须对象、外层 `scope_contract_version === 'c05-v1'`，且
+ *   `resolved_scope` 通过 `parseResolvedScope` 为 `present`；任一不满足 →
+ *   省略该条（不展示半真数据）；
+ * - `context_level` 缺失/null/未知字面量 → null（不推导）。
+ */
+export function parseMessageScopes(
+  value: unknown,
+): ReadonlyMap<string, ResearchMessageScopeProjection> {
+  const result = new Map<string, ResearchMessageScopeProjection>()
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return result
+  for (const [messageId, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (messageId.length === 0) continue
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const record = entry as Record<string, unknown>
+    if (record.scope_contract_version !== 'c05-v1') continue
+    const parsed = parseResolvedScope(record.resolved_scope)
+    if (parsed.kind !== 'present') continue
+    const rawLevel = record.context_level
+    const contextLevel =
+      rawLevel === 'focused' || rawLevel === 'document' ? rawLevel : null
+    result.set(messageId, {
+      scopeSnapshot: resolvedScopeToSnapshot(parsed.scope),
+      contextLevel,
+    })
+  }
+  return result
 }
