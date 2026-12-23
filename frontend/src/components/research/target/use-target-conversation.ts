@@ -124,7 +124,12 @@ export interface WireChatSelection {
  * - selected：sourceIds=[]（不能是 lookup 投影的 document_id）且仅 note 上下文
  *   （noteIds 非空）才可重放；selected 带 sourceIds 的恢复轮本地拒绝。
  */
-export function isRestorableScopeSnapshot(snapshot: ResearchScopeSnapshot): boolean {
+export function isRestorableScopeSnapshot(snapshot: {
+  readonly mode: ResearchScopeMode
+  readonly sourceIds: readonly string[]
+  readonly noteIds?: readonly string[]
+  readonly singleSourceId: string | null
+}): boolean {
   if (snapshot.mode === 'all') {
     return snapshot.sourceIds.length === 0 && snapshot.singleSourceId === null
   }
@@ -135,10 +140,32 @@ export function isRestorableScopeSnapshot(snapshot: ResearchScopeSnapshot): bool
     return (
       snapshot.sourceIds.length === 0
       && snapshot.singleSourceId === null
-      && snapshot.noteIds.length > 0
+      && (snapshot.noteIds?.length ?? 0) > 0
     )
   }
   return false
+}
+
+/**
+ * Controller 内 turn 的冻结事实同样可能被 lookup 展示投影覆盖（selected
+ * sourceIds 为 document_id、workspace 档位等），重试前必须与恢复轮使用同一
+ * fail-closed 判定，不能因为目标在 controller 内就跳过校验。
+ */
+function isRetryableControllerTurn(
+  turn: {
+    readonly contextLevel: ResearchContextLevel
+    readonly scopeSnapshot: {
+      readonly mode: ResearchScopeMode
+      readonly sourceIds: readonly string[]
+      readonly noteIds?: readonly string[]
+      readonly singleSourceId: string | null
+    } | null
+  } | null,
+): boolean {
+  if (turn === null) return false
+  if (turn.contextLevel !== 'focused' && turn.contextLevel !== 'document') return false
+  if (turn.scopeSnapshot === null) return false
+  return isRestorableScopeSnapshot(turn.scopeSnapshot)
 }
 
 export function normalizeSelectionForWire(
@@ -1139,9 +1166,12 @@ export function useTargetConversation(options: {
   )
 
   const sendWithContextLevel = useCallback(
-    (text: string, level: ResearchContextLevel | null): Promise<boolean> =>
-      runSend(text, workPurpose, level ?? undefined),
-    [runSend, workPurpose],
+    (text: string, level: ResearchContextLevel | null): Promise<boolean> => {
+      const normalized =
+        level === null ? contextLevel : normalizeChatContextLevel(level, allowedContextLevels)
+      return runSend(text, workPurpose, normalized)
+    },
+    [allowedContextLevels, contextLevel, runSend, workPurpose],
   )
 
   /**
@@ -1190,12 +1220,15 @@ export function useTargetConversation(options: {
               singleSourceId: targetTurn.scopeSnapshot.singleSourceId,
             }
       const controllerSnapshot = chatConversation.getSnapshot()
-      const inController =
-        targetTurn !== null &&
-        (controllerSnapshot.turn?.identity.turnId === targetTurn.id ||
-          controllerSnapshot.history.some(
-            (candidate) => candidate.identity.turnId === targetTurn.id,
-          ))
+      const controllerTarget =
+        targetTurn === null
+          ? controllerSnapshot.turn
+          : controllerSnapshot.turn?.identity.turnId === targetTurn.id
+            ? controllerSnapshot.turn
+            : controllerSnapshot.history.find(
+                (candidate) => candidate.identity.turnId === targetTurn.id,
+              ) ?? null
+      const inController = targetTurn !== null && controllerTarget !== null
       const targetTurnId = inController ? targetTurn.id : undefined
       const explicitFrozenResend = targetTurnId === undefined && targetScope !== null
       if (targetTurn !== null && targetTurnId === undefined && !explicitFrozenResend) {
@@ -1203,7 +1236,14 @@ export function useTargetConversation(options: {
         setSendError(t('research.target.composer.sendFailed'))
         return false
       }
-      if (targetTurn !== null && targetTurnId === undefined) {
+      if (inController || (targetTurn === null && controllerTarget !== null)) {
+        // 实际走 controller.retryTerminal：运行时使用 controller target 的
+        // 冻结范围/档位，必须校验真实目标而不是展示 turn。
+        if (!isRetryableControllerTurn(controllerTarget)) {
+          setSendError(t('research.target.composer.sendFailed'))
+          return false
+        }
+      } else if (targetTurn !== null && targetTurnId === undefined) {
         // #1731 R1-Retry：恢复轮不经过控制器冻结事实。展示用快照缺少可信
         // wire 身份时（selected 带 document_id、workspace/未知档位）本地拒绝，
         // 绝不按当前选择或畸形值重发。
@@ -1368,17 +1408,21 @@ export function useTargetConversation(options: {
   const canRetryTurn = useCallback(
     (turn: ResearchChatTurn): boolean => {
       if (turn.scopeSnapshot === null) return false
+      const controllerSnapshot = chatConversation?.getSnapshot() ?? null
+      const controllerTarget =
+        controllerSnapshot === null
+          ? null
+          : controllerSnapshot.turn?.identity.turnId === turn.id
+            ? controllerSnapshot.turn
+            : controllerSnapshot.history.find(
+                (candidate) => candidate.identity.turnId === turn.id,
+              ) ?? null
+      if (controllerTarget !== null) {
+        return isRetryableControllerTurn(controllerTarget)
+      }
       if (turn.contextLevel !== 'focused' && turn.contextLevel !== 'document') {
         return false
       }
-      const controllerSnapshot = chatConversation?.getSnapshot() ?? null
-      const inController =
-        controllerSnapshot !== null &&
-        (controllerSnapshot.turn?.identity.turnId === turn.id ||
-          controllerSnapshot.history.some(
-            (candidate) => candidate.identity.turnId === turn.id,
-          ))
-      if (inController) return true
       // #1731 R1-Retry：非控制器恢复轮只能重放能证明 wire 同形的范围快照。
       return isRestorableScopeSnapshot(turn.scopeSnapshot)
     },
