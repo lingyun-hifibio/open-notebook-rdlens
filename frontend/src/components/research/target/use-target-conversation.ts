@@ -407,6 +407,8 @@ export function useTargetConversation(options: {
   const [contextLevelState, setContextLevelState] = useState<ResearchContextLevel>('focused')
   // #1731 HIGH-3：按会话记住档位，切换会话恢复对应会话的档位（不串用）。
   const contextLevelBySessionRef = useRef(new Map<string, ResearchContextLevel>())
+  // Issue #1731 R12/F2：用户显式设置过档位的会话（服务端水合不得覆盖）。
+  const explicitContextLevelSessionsRef = useRef(new Set<string>())
   const activeContextSessionKey = activeRef === null ? null : sessionKey(activeRef)
   const setWorkPurpose = useCallback((purpose: ResearchWorkPurpose | null) => {
     setWorkPurposeState(purpose)
@@ -618,7 +620,6 @@ export function useTargetConversation(options: {
 
   // —— F1：范围变更贯通到会话 editor（唯一权威：provider → editor 同步） ——
   const scopeSnapshot = scopeApi.getSnapshot()
-  const singleBaseMode = scopeApi.singlePin?.baseMode ?? null
   const providerScopeKey = JSON.stringify({
     mode: scopeSnapshot.mode,
     sourceIds: scopeSnapshot.sourceIds,
@@ -634,20 +635,89 @@ export function useTargetConversation(options: {
           noteIds: editorSnapshot.noteIds,
           singleSourceId: editorSnapshot.singleSourceId,
         })
+  // Issue #1731 F2 review：只有真正 ready 的快照才是权威服务端 scope。
+  // idle/loading/error/blocked/conflict/readonly 下的 baseScope 可能只是
+  // createEditorState 的 all 占位；若据此水合会标记 hydrated key，等 GET
+  // 恢复 ready 后跳过水合并把占位 all 写回 editor（自动 PUT 覆盖服务端）。
   const editorScopeReady =
     editorSnapshot !== null &&
+    editorSnapshot.phase === 'ready' &&
     !editorSnapshot.loading &&
     !editorSnapshot.invalidated &&
     !editorSnapshot.readOnly
+  // Issue #1731（F2）：打开既有会话时以服务端 editor-state 为权威水合 scope，
+  // 仅新建会话（无服务端快照）才把本地偏好同步进 editor。
+  const hydratedSessionKeyRef = useRef<string | null>(null)
+  const freshSessionKeyRef = useRef<string | null>(null)
+  const hydrationKeyRef = useRef<string | null>(null)
+  const hydrationBaselineRef = useRef(0)
+  if (hydrationKeyRef.current !== activeContextSessionKey) {
+    hydrationKeyRef.current = activeContextSessionKey
+    hydrationBaselineRef.current = scopeApi.hydrationVersion
+    hydratedSessionKeyRef.current = null
+    if (
+      freshSessionKeyRef.current !== null &&
+      freshSessionKeyRef.current !== activeContextSessionKey
+    ) {
+      freshSessionKeyRef.current = null
+    }
+  }
+  useEffect(() => {
+    if (!sessionWired || activeRef === null || activeContextSessionKey === null) return
+    if (editorSnapshot === null || !editorScopeReady) return
+    const key = activeContextSessionKey
+    if (hydratedSessionKeyRef.current === key) return
+    // 新建会话没有服务端快照：保留/恢复本地偏好，由下方同步 effect 写入 editor。
+    if (freshSessionKeyRef.current === key) {
+      hydratedSessionKeyRef.current = key
+      return
+    }
+    // 等待 editor-state 就绪期间用户已显式编辑：不覆盖用户当轮选择。
+    if (scopeApi.hydrationVersion > hydrationBaselineRef.current) {
+      hydratedSessionKeyRef.current = key
+      return
+    }
+    const base = editorSnapshot.baseScope
+    scopeApi.hydrateScope(
+      {
+        mode: base?.mode === 'selected' ? 'selected' : 'all',
+        sourceIds: base?.sourceIds ?? [],
+        noteIds: editorSnapshot.noteIds,
+        singleSourceId: editorSnapshot.singleSourceId,
+      },
+      activeRef.sessionId,
+    )
+    hydratedSessionKeyRef.current = key
+  }, [
+    sessionWired,
+    activeRef,
+    activeContextSessionKey,
+    editorSnapshot,
+    editorScopeReady,
+    scopeApi,
+  ])
   useEffect(() => {
     if (!sessionWired || editorSnapshot === null || !editorScopeReady) return
-    if (editorScopeMatchesSnapshot(editorSnapshot, scopeSnapshot, singleBaseMode)) return
-    for (const edit of scopeSnapshotToEditorEdits(scopeSnapshot, singleBaseMode)) {
+    if (activeContextSessionKey === null) return
+    if (hydratedSessionKeyRef.current !== activeContextSessionKey) return
+    // 读取最新 provider 快照（水合/用户编辑同步写入 ref），避免同一 commit 内
+    // 的旧闭包把本地偏好写回刚水合的服务端状态。
+    const latestScope = scopeApi.getSnapshot()
+    const latestSingleBaseMode = scopeApi.singlePin?.baseMode ?? null
+    if (editorScopeMatchesSnapshot(editorSnapshot, latestScope, latestSingleBaseMode)) return
+    for (const edit of scopeSnapshotToEditorEdits(latestScope, latestSingleBaseMode)) {
       editor.setScope(edit)
     }
     // 依赖使用序列化 key（provider 值/editor 快照变化才重跑，避免对象身份抖动）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionWired, providerScopeKey, editorScopeKey, editorScopeReady, editor])
+  }, [
+    sessionWired,
+    providerScopeKey,
+    editorScopeKey,
+    editorScopeReady,
+    editor,
+    activeContextSessionKey,
+  ])
 
   // 清稿 ACK 必须结算给**发起清稿的** controller（切换会话后 ref 已变）。
   const pendingClearControllersRef = useRef(new Map<string, ConversationController>())
@@ -747,16 +817,71 @@ export function useTargetConversation(options: {
     [confirmedModel],
   )
   const contextLevel = normalizeChatContextLevel(contextLevelState, allowedContextLevels)
+  const contextLevelRef = useRef<ResearchContextLevel>(contextLevel)
+  contextLevelRef.current = contextLevel
   const setContextLevel = useCallback(
     (level: ResearchContextLevel) => {
       const normalized = normalizeChatContextLevel(level, allowedContextLevels)
+      if (activeContextSessionKey !== null) {
+        explicitContextLevelSessionsRef.current.add(activeContextSessionKey)
+      }
+      // R12：档位实际变化轮换 draftToken（新意图 → 新 idempotency key）。
+      if (normalized !== contextLevelRef.current) {
+        editor.controller?.rotateDraftToken?.()
+      }
       setContextLevelState(normalized)
       if (activeContextSessionKey !== null) {
         contextLevelBySessionRef.current.set(activeContextSessionKey, normalized)
       }
     },
-    [activeContextSessionKey, allowedContextLevels],
+    [activeContextSessionKey, allowedContextLevels, editor],
   )
+  // R12：用户切换模型时轮换 draftToken（初始化/null → 模型不算变化）。
+  const lastConfirmedModelIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    const current = confirmedModelId ?? null
+    if (current === null) return
+    const previous = lastConfirmedModelIdRef.current
+    if (previous !== null && previous !== current) {
+      editor.controller?.rotateDraftToken?.()
+    }
+    lastConfirmedModelIdRef.current = current
+  }, [confirmedModelId, editor])
+  // Issue #1731（F2）：冷启动/重开已有会话时，从服务端 turn/卡恢复冻结档位
+  // （document 等），不覆盖用户当轮显式选择；失败卡保持在 document 档位。
+  useEffect(() => {
+    if (activeContextSessionKey === null) return
+    if (explicitContextLevelSessionsRef.current.has(activeContextSessionKey)) return
+    let restored: ResearchContextLevel | null = null
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const level = turns[i]?.contextLevel
+      if (level === 'focused' || level === 'document') {
+        restored = level
+        break
+      }
+    }
+    const cardsForRestore = sessionCards ?? []
+    if (restored === null) {
+      for (let i = cardsForRestore.length - 1; i >= 0; i -= 1) {
+        const raw = (cardsForRestore[i] as { context_level?: unknown } | undefined)?.context_level
+        if (raw === 'focused' || raw === 'document') {
+          restored = raw
+          break
+        }
+      }
+    }
+    if (restored === null) return
+    const normalized = normalizeChatContextLevel(restored, allowedContextLevels)
+    if (normalized === contextLevelState) return
+    contextLevelBySessionRef.current.set(activeContextSessionKey, normalized)
+    setContextLevelState(normalized)
+  }, [
+    activeContextSessionKey,
+    turns,
+    sessionCards,
+    allowedContextLevels,
+    contextLevelState,
+  ])
   // #1731 HIGH-3：会话切换时恢复该会话的档位（默认 focused；能力收窄时归一
   // 为 focused 并回写，避免切到别的模型后残留越界档位）。
   useEffect(() => {
@@ -1469,7 +1594,11 @@ export function useTargetConversation(options: {
   }, [chatConversation, retryTurn])
 
   const openSession = useCallback(
-    (ref: ResearchSessionRef): boolean => activate(ref),
+    (ref: ResearchSessionRef): boolean => {
+      // 打开已有会话：服务端 editor-state 为权威，不视为 fresh 新会话。
+      freshSessionKeyRef.current = null
+      return activate(ref)
+    },
     [activate],
   )
 
@@ -1477,6 +1606,10 @@ export function useTargetConversation(options: {
   const newSession = useCallback(async () => {
     const created = await create()
     if (created) {
+      freshSessionKeyRef.current = sessionKey(created.ref)
+      hydratedSessionKeyRef.current = null
+      // Issue #1731（F2）：新会话（无服务端快照）才使用本地范围偏好。
+      scopeApi.restoreLocalPreferences()
       activate(created.ref)
       // BEH-02：新对话不继承单篇限定（显式核验会话身份，与旧壳一致）。
       scopeApi.bindSession(created.ref.sessionId)

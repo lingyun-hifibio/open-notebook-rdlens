@@ -224,7 +224,10 @@ export type EditorEvent =
       readonly baseScope: WireEditorBaseScope | null
       readonly singleSourceId: string | null
       readonly noteIds: readonly string[]
+      /** Issue #1731 R12：实际范围变化时轮换的草稿 token。 */
+      readonly token?: string
     }
+  | { readonly type: 'draft/token'; readonly token: string }
   | {
       readonly type: 'draft/anchor'
       readonly chatAnchor: WireChatAnchor | null
@@ -445,6 +448,17 @@ export function reduceEditor(state: EditorSnapshot, event: EditorEvent): EditorS
         baseScope: event.baseScope,
         singleSourceId: event.singleSourceId,
         noteIds: event.noteIds,
+        draftToken: event.token ?? state.draftToken,
+        localVersion: state.localVersion + 1,
+        blocked: false,
+      }
+      return { ...next, dirty: isDirty(next), phase: state.saving ? 'saving' : 'ready' }
+    }
+    case 'draft/token': {
+      if (event.token === state.draftToken) return state
+      const next: EditorSnapshot = {
+        ...state,
+        draftToken: event.token,
         localVersion: state.localVersion + 1,
         blocked: false,
       }
@@ -762,6 +776,29 @@ export interface DraftScopeState {
   readonly noteIds: readonly string[]
 }
 
+/** Issue #1731 R12：范围编辑是否为实际变化（幂等 no-op 不轮换 token）。 */
+function sameDraftScope(
+  current: DraftScopeState,
+  next: DraftScopeState,
+): boolean {
+  const a = current.baseScope
+  const b = next.baseScope
+  if ((a === null) !== (b === null)) return false
+  if (a !== null && b !== null) {
+    if (a.mode !== b.mode) return false
+    if (a.sourceIds.length !== b.sourceIds.length) return false
+    for (let i = 0; i < a.sourceIds.length; i += 1) {
+      if (a.sourceIds[i] !== b.sourceIds[i]) return false
+    }
+  }
+  if (current.singleSourceId !== next.singleSourceId) return false
+  if (current.noteIds.length !== next.noteIds.length) return false
+  for (let i = 0; i < current.noteIds.length; i += 1) {
+    if (current.noteIds[i] !== next.noteIds[i]) return false
+  }
+  return true
+}
+
 /** 应用本地范围编辑（DESIGN §5.3；wire 编码唯一入口是 editorStateToWire）。 */
 export function applyScopeEdit(current: DraftScopeState, edit: ScopeEdit): DraftScopeState {
   switch (edit.mode) {
@@ -910,6 +947,12 @@ export interface EditorController {
   load(): Promise<void>
   setDraftText(text: string): void
   setScope(edit: ScopeEdit): void
+  /**
+   * Issue #1731 R12：模型/上下文档位等非编辑器意图变化时轮换草稿 token
+   * （不改变范围/文本；保证新意图使用新 idempotency key）。
+   * token 随草稿持久化，flush('submit') 才能让服务端看到新 token。
+   */
+  rotateDraftToken(): void
   setChatAnchor(anchor: WireChatAnchor | null): void
   setReaderAnchor(anchor: WireReaderAnchor | null): void
   flush(reason: EditorFlushReason): Promise<SaveOutcome>
@@ -2087,17 +2130,31 @@ export function createEditorController(deps: EditorDeps): EditorController {
     },
     setScope: (edit) => {
       if (state.invalidated || released || state.readOnly) return
-      const next = applyScopeEdit(
-        { baseScope: state.baseScope, singleSourceId: state.singleSourceId, noteIds: state.noteIds },
-        edit,
-      )
+      const currentScope: DraftScopeState = {
+        baseScope: state.baseScope,
+        singleSourceId: state.singleSourceId,
+        noteIds: state.noteIds,
+      }
+      const next = applyScopeEdit(currentScope, edit)
+      // Issue #1731 R12：幂等 no-op（相同范围/Note）不产生 dirty、不轮换 token；
+      // 实际变化才生成新 token，使后续提交使用新 idempotency key。
+      if (sameDraftScope(currentScope, next)) return
       hasLocalScopeEdit = true
       reduce({
         type: 'draft/scope',
         baseScope: next.baseScope,
         singleSourceId: next.singleSourceId,
         noteIds: next.noteIds,
+        token: nextDraftToken(),
       })
+      scheduleLocalDraft()
+      scheduleTextSave()
+    },
+    rotateDraftToken: () => {
+      if (state.invalidated || released || state.readOnly) return
+      const before = state.draftToken
+      reduce({ type: 'draft/token', token: nextDraftToken() })
+      if (state.draftToken === before) return
       scheduleLocalDraft()
       scheduleTextSave()
     },

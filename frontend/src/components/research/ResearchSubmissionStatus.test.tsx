@@ -9,7 +9,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   ResearchSubmissionStatus,
@@ -230,6 +230,59 @@ describe('ResearchSubmissionStatus（§6.7 提交状态与恢复）', () => {
     expect(screen.getByTestId('ctx-retrieval-scope')).not.toHaveTextContent(
       'research.capacity.unknownValue',
     )
+  })
+
+  it('#1731 F1：失败码显示可读文案，且 contextReport 为 null 时不渲染全 Unknown 报告', () => {
+    renderStatus(
+      view({ kind: 'terminal', outcome: 'failed', failureCode: 'context_limit_exceeded' } as never),
+      { contextReport: null },
+    )
+    const failure = screen.getByTestId('submission-failure')
+    expect(failure).toHaveTextContent('research.errors.contextLimitExceeded')
+    expect(within(failure).getByTestId('submission-failure-code')).toHaveTextContent(
+      'context_limit_exceeded',
+    )
+    expect(screen.queryByTestId('research-context-report')).toBeNull()
+  })
+
+  it('#1731 F3：409 submission_intent_conflict 显示可读冲突文案、恢复 CTA，且不提供手动重试', async () => {
+    const onAdjustScope = vi.fn()
+    const onNewSession = vi.fn()
+    const { handlers } = renderStatus(
+      view({
+        kind: 'terminal',
+        outcome: 'failed',
+        failureCode: 'submission_intent_conflict',
+      } as never),
+      { onAdjustScope, onNewSession, currentDraft: '保留的草稿' },
+    )
+    expect(screen.getByTestId('submission-failure')).toHaveTextContent(
+      'research.errors.submissionIntentConflict',
+    )
+    expect(
+      screen.queryByRole('button', { name: 'research.submission.manualRetry' }),
+    ).toBeNull()
+    expect(handlers.onRetryManually).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByTestId('submission-adjust-scope'))
+    await userEvent.click(screen.getByTestId('submission-new-session'))
+    expect(onAdjustScope).toHaveBeenCalledTimes(1)
+    expect(onNewSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('#1731 F1/F3：context_limit_exceeded 失败提供恢复 CTA（不自动重发）', () => {
+    const onAdjustScope = vi.fn()
+    const onNewSession = vi.fn()
+    renderStatus(
+      view({
+        kind: 'terminal',
+        outcome: 'failed',
+        failureCode: 'context_limit_exceeded',
+      } as never),
+      { onAdjustScope, onNewSession },
+    )
+    expect(screen.getByTestId('submission-recovery')).toBeInTheDocument()
+    expect(onAdjustScope).not.toHaveBeenCalled()
+    expect(onNewSession).not.toHaveBeenCalled()
   })
 
   it('null 视图不渲染任何状态卡（无从证明）', () => {

@@ -264,6 +264,14 @@ function persistSinglePin(userId: string, projectId: string, pin: ResearchSingle
   }
 }
 
+/** Issue #1731（F2）：服务端会话编辑器状态中的范围（基础范围 + 可选单篇）。 */
+export interface ResearchScopeHydration {
+  mode: Exclude<ResearchScopeMode, 'single'>
+  sourceIds: readonly string[]
+  noteIds: readonly string[]
+  singleSourceId: string | null
+}
+
 interface ResearchScopeValue {
   /** 生效范围（single 限定存在时为 'single'，否则为基础范围） */
   mode: ResearchScopeMode
@@ -285,6 +293,21 @@ interface ResearchScopeValue {
   setSingle: (sourceId: string, sessionId: string | null) => void
   /** 用户取消限定 → 恢复基础范围 */
   clearSingle: () => void
+  /**
+   * Issue #1731（F2）：从服务端会话编辑器状态水合范围（不落用户操作、
+   * 不递增 hydrationVersion、不触发 editor 写回）。
+   */
+  hydrateScope: (next: ResearchScopeHydration, sessionId: string | null) => void
+  /**
+   * Issue #1731（F2）：新建会话时恢复本机用户偏好（localStorage 内存态，
+   * 不写入服务端；仅无服务端快照的新会话使用）。
+   */
+  restoreLocalPreferences: () => void
+  /**
+   * Issue #1731（F2/R12）：用户显式范围/单篇操作的单调版本号；水合逻辑用它
+   * 判断「水合完成前用户已编辑」，避免覆盖用户当轮选择。
+   */
+  hydrationVersion: number
   /** 会话身份确认（首响应捕获 / 恢复）时调用：绑定待绑限定或清除异会话限定 */
   bindSession: (sessionId: string) => void
   reconcileSelection: (
@@ -333,8 +356,14 @@ function ResearchScopeProviderForIdentity({
   const [singlePin, setSinglePinState] = useState<ResearchSinglePin | null>(
     () => restoreSinglePin(userId, projectId),
   )
+  const [hydrationVersion, setHydrationVersion] = useState(0)
   const scopeRef = useRef(scope)
   const singlePinRef = useRef(singlePin)
+  const hydrationVersionRef = useRef(0)
+  const bumpHydrationVersion = useCallback(() => {
+    hydrationVersionRef.current += 1
+    setHydrationVersion(hydrationVersionRef.current)
+  }, [])
   const scopeCapabilities = useResearchScopeCapabilities()
 
   const updateScope = useCallback((next: ResearchScopeState) => {
@@ -349,6 +378,36 @@ function ResearchScopeProviderForIdentity({
     persistSinglePin(userId, projectId, next)
   }, [projectId, userId])
 
+  const hydrateScope = useCallback((next: ResearchScopeHydration, sessionId: string | null) => {
+    const nextScope: ResearchScopeState = {
+      mode: next.mode,
+      sourceIds: [...next.sourceIds],
+      noteIds: [...next.noteIds],
+    }
+    scopeRef.current = nextScope
+    setScopeState(nextScope)
+    // Issue #1731（F2）：服务端水合只更新内存/provider snapshot，不写本地偏好。
+    const pin = next.singleSourceId === null
+      ? null
+      : {
+          boundSessionId: sessionId,
+          claimedSessionId: sessionId,
+          sourceId: next.singleSourceId,
+          baseMode: next.mode,
+        }
+    singlePinRef.current = pin
+    setSinglePinState(pin)
+  }, [])
+
+  const restoreLocalPreferences = useCallback(() => {
+    const nextScope = restoreScope(userId, projectId)
+    scopeRef.current = nextScope
+    setScopeState(nextScope)
+    const pin = restoreSinglePin(userId, projectId)
+    singlePinRef.current = pin
+    setSinglePinState(pin)
+  }, [projectId, userId])
+
   // HIGH-2：能力异步到达后按真值归一已恢复的 all+Note（仅当能力明确不支持时
   // 清空一次 Note；未知/支持态不触碰）。不删除 localStorage 键，只写回归一结果。
   useEffect(() => {
@@ -360,6 +419,7 @@ function ResearchScopeProviderForIdentity({
   }, [scopeCapabilities.known, scopeCapabilities.allWithNote, updateScope])
 
   const setMode = useCallback((mode: Exclude<ResearchScopeMode, 'single'>) => {
+    bumpHydrationVersion()
     // 切模式 = 显式范围操作：清除临时限定（D-04）
     updateSinglePin(null)
     if (mode === 'all') {
@@ -375,7 +435,7 @@ function ResearchScopeProviderForIdentity({
     if (scopeRef.current.sourceIds.length + scopeRef.current.noteIds.length > 0) {
       updateScope({ ...scopeRef.current, mode })
     }
-  }, [updateScope, updateSinglePin])
+  }, [updateScope, updateSinglePin, bumpHydrationVersion])
 
   const toggle = useCallback((kind: 'sourceIds' | 'noteIds', id: string) => {
     // 勾选/取消是显式范围操作：清除临时限定（D-10/D-04）
@@ -399,25 +459,28 @@ function ResearchScopeProviderForIdentity({
     }
     // The selector disables the final checkbox; keep the provider defensive for keyboard/script calls.
     if (!validateResearchScope(next).valid) return
+    bumpHydrationVersion()
     updateScope(next)
-  }, [updateScope, updateSinglePin])
+  }, [updateScope, updateSinglePin, bumpHydrationVersion])
 
   const toggleSource = useCallback((sourceId: string) => toggle('sourceIds', sourceId), [toggle])
   const toggleNote = useCallback((noteId: string) => toggle('noteIds', noteId), [toggle])
 
   const removeSource = useCallback((sourceId: string) => {
     // 显式范围操作：清除临时限定；从基础范围移除；**空 selected 合法**。
-    updateSinglePin(null)
     const current = scopeRef.current
     if (!current.sourceIds.includes(sourceId)) return
+    bumpHydrationVersion()
+    updateSinglePin(null)
     updateScope({
       mode: 'selected',
       sourceIds: current.sourceIds.filter((id) => id !== sourceId),
       noteIds: [...current.noteIds],
     })
-  }, [updateScope, updateSinglePin])
+  }, [updateScope, updateSinglePin, bumpHydrationVersion])
 
   const setSingle = useCallback((sourceId: string, sessionId: string | null) => {
+    bumpHydrationVersion()
     const current = scopeRef.current
     const baseMode: Exclude<ResearchScopeMode, 'single'> = current.mode === 'single'
       ? 'all'
@@ -430,11 +493,12 @@ function ResearchScopeProviderForIdentity({
       sourceId,
       baseMode,
     })
-  }, [updateSinglePin])
+  }, [updateSinglePin, bumpHydrationVersion])
 
   const clearSingle = useCallback(() => {
+    bumpHydrationVersion()
     updateSinglePin(null)
-  }, [updateSinglePin])
+  }, [updateSinglePin, bumpHydrationVersion])
 
   const bindSession = useCallback((sessionId: string) => {
     const pin = singlePinRef.current
@@ -508,13 +572,14 @@ function ResearchScopeProviderForIdentity({
   const removeNote = useCallback((noteId: string): boolean => {
     const current = scopeRef.current
     if (!current.noteIds.includes(noteId)) return false
+    bumpHydrationVersion()
     updateScope({
       mode: current.mode,
       sourceIds: current.sourceIds,
       noteIds: current.noteIds.filter((id) => id !== noteId),
     })
     return true
-  }, [updateScope])
+  }, [updateScope, bumpHydrationVersion])
   const validate = useCallback((candidate?: ResearchScopeState) => validateResearchScope(candidate ?? scopeRef.current), [])
   const getSnapshot = useCallback((): ResearchScopeSnapshot => {
     const current = scopeRef.current
@@ -546,6 +611,9 @@ function ResearchScopeProviderForIdentity({
         removeSource,
         setSingle,
         clearSingle,
+        hydrateScope,
+        restoreLocalPreferences,
+        hydrationVersion,
         bindSession,
         reconcileSelection,
         removeNote,

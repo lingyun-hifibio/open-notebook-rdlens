@@ -1447,6 +1447,7 @@ export const zhCN = {
       outcomeUnknown: "The previous request may have been sent and its outcome is unknown. Do not resend the same request — start a new one.",
       generationInProgress: "相同输入已有请求在执行，请等待完成。",
       revisionChanged: "引用的版本已变更，请刷新后重试。",
+      submissionIntentConflict: '该草稿已关联另一份提交请求。请先查看当前状态，再决定是否重新发送。',
       streamLost: "The connection was lost before the answer finished. Check your connection and try again.",
       streamIdleTimeout: 'The connection went quiet for too long, so the stream was closed. Retry to continue — the original attempt keeps its idempotency key.',
       streamProtocolError: 'The server did not return an event stream for this request. This is usually a deployment or proxy issue; retry, and contact an administrator if it persists.',
