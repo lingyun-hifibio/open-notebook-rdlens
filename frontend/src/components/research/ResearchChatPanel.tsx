@@ -52,6 +52,7 @@ import type { ResearchGlobalChatCard } from '@/lib/research/api'
 import {
   workPurposeLabelKey,
   workPurposeSourceLabelKey,
+  type ResearchContextLevel,
 } from '@/lib/research/types'
 import { ResearchContextReport } from './ResearchContextReport'
 import {
@@ -178,13 +179,43 @@ function frozenScopeSnapshot(
   }
 }
 
+export interface ConversationTurnTerminalView {
+  readonly outcome: 'completed' | 'failed'
+  readonly failureCode: string | null
+}
+
+/**
+ * #1731 F3：统一 terminal 解析——identity.terminal / sse.terminal / errorCode
+ * 任一给出失败事实都投影为 failed（409 submission_intent_conflict、session_busy
+ * 等 HTTP 终态不走 SSE terminal，旧逻辑会误投影为 completed）。
+ */
+export function resolveConversationTurnTerminal(
+  turn: ConversationTurn,
+): ConversationTurnTerminalView | null {
+  const errorCode = turn.sse.errorCode ?? turn.errorCode ?? null
+  const terminal =
+    turn.state === 'terminal'
+    || turn.identity.terminal !== null
+    || turn.sse.terminal !== null
+    || (turn.state === 'idle' && turn.errorCode !== null && turn.errorCode !== '')
+  if (!terminal) return null
+  const failed =
+    turn.identity.terminal === 'error'
+    || turn.sse.terminal === 'error'
+    || (errorCode !== null && errorCode !== '')
+  return failed
+    ? { outcome: 'failed', failureCode: errorCode ?? 'failed' }
+    : { outcome: 'completed', failureCode: null }
+}
+
 export function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTurn[] {
   // Lead 定向复核 P1：external（冷启动查回）turn 不在消息流投影——历史问答
   // 由 durable detail 行原样呈现（保留 message_id 与旧问答配对）；外部 turn
   // 只用于提交状态卡/查回，不得生成空 assistant 占位。
   if (turn.external) return []
+  const terminal = resolveConversationTurnTerminal(turn)
   const terminalStatus: ResearchChatTurn['status'] =
-    turn.sse.terminal === 'error' ? 'error' : 'done'
+    terminal?.outcome === 'failed' ? 'error' : 'done'
   // PR-13（F-1）：not_accepted 在 machine 里落成 `state='idle'` + `errorCode`
   // （见 conversation-machine 的 http_failure 分支，明确未受理、零副作用）。
   // 若此处仍按“idle → streaming”投影，错误卡永远不渲染（它会吞掉空答案的
@@ -256,7 +287,7 @@ export function conversationTurnToTurns(turn: ConversationTurn): ResearchChatTur
     workPurposeSource: turn.sse.workPurposeSource,
     status,
     reconnectCount: 0,
-    errorCode: notAcceptedCode ?? turn.sse.errorCode ?? turn.errorCode,
+    errorCode: notAcceptedCode ?? terminal?.failureCode ?? turn.sse.errorCode ?? turn.errorCode,
     errorMessage: turn.sse.errorMessage ?? turn.errorMessage,
     coverageJobId: null,
     // #1731 MEDIUM-2：controller 投影轮冻结了实际派发范围/档位（turn 上
@@ -486,6 +517,13 @@ const CONTEXT_RECOVERY_ERROR_CODES = new Set<string>([
   'research_output_budget_insufficient',
   'research_context_level_not_enabled',
   'note_context_note_budget_exceeded',
+])
+
+/** #1731 F3：409 意图冲突/会话忙同样需要恢复 CTA（但不提供原地手动重试）。 */
+const CONVERSATION_RECOVERY_ERROR_CODES = new Set<string>([
+  ...CONTEXT_RECOVERY_ERROR_CODES,
+  'submission_intent_conflict',
+  'session_busy',
 ])
 
 export function ResearchChatPanel({
@@ -1354,16 +1392,17 @@ export function ResearchChatPanel({
     if (!sessionWired) return null
     if (liveTurn !== null && !liveTurn.external) {
       const generationId = liveTurn.identity.generationId
-      if (liveTurn.state === 'terminal') {
+      const terminal = resolveConversationTurnTerminal(liveTurn)
+      if (terminal !== null) {
         return {
           kind: 'terminal',
-          outcome: liveTurn.sse.terminal === 'error' ? 'failed' : 'completed',
-          failureCode: liveTurn.sse.errorCode,
+          outcome: terminal.outcome,
+          failureCode: terminal.failureCode,
           generationId,
           submittedDraftText: liveTurn.query.trim().length > 0 ? liveTurn.query : null,
         }
       }
-      if (liveTurn.state === 'unknown') {
+      if (liveTurn.state === 'unknown' || liveTurn.state === 'lookup_pending') {
         return {
           kind: 'outcome_unknown',
           generationId,
@@ -1384,11 +1423,12 @@ export function ResearchChatPanel({
     if (liveTurn !== null && liveTurn.external) {
       const generationId = liveTurn.identity.generationId
       const submittedDraftText = liveTurn.query.trim().length > 0 ? liveTurn.query : null
-      if (liveTurn.state === 'terminal') {
+      const terminal = resolveConversationTurnTerminal(liveTurn)
+      if (terminal !== null) {
         return {
           kind: 'terminal',
-          outcome: liveTurn.sse.terminal === 'error' ? 'failed' : 'completed',
-          failureCode: liveTurn.sse.errorCode,
+          outcome: terminal.outcome,
+          failureCode: terminal.failureCode,
           generationId,
           submittedDraftText,
         }
@@ -2039,6 +2079,8 @@ export function ResearchChatPanel({
             void navigator.clipboard.writeText(text)
           }
         }}
+        onAdjustScope={onAdjustScope}
+        onNewSession={onNewSession}
         onRetryManually={
           onRetrySubmission !== undefined &&
           liveTurn !== null &&
@@ -2483,7 +2525,7 @@ export function ResearchChatPanel({
                       「改为探索讨论并重发」纠正动作（真实 purpose=explicit，
                       同一 query 的新请求；旧回答不重写）。 */}
                   {turn.errorCode !== null &&
-                    CONTEXT_RECOVERY_ERROR_CODES.has(turn.errorCode) &&
+                    CONVERSATION_RECOVERY_ERROR_CODES.has(turn.errorCode) &&
                     (onAdjustScope !== undefined || onNewSession !== undefined) && (
                       <div
                         className="space-y-1 rounded border px-2 py-1.5"
@@ -2595,32 +2637,80 @@ export function ResearchChatPanel({
                     <code className="font-mono">{card.generation_id}</code>
                     {card.failure_code !== null && card.failure_code !== undefined && (
                       <span className="text-destructive" data-testid="chat-generation-failure-code">
-                        {card.failure_code}
+                        {t(userErrorMessageKey(card.failure_code))}
                       </span>
                     )}
                   </div>
                   {card.status === 'failed' && (
-                    <div className="mt-2">
-                      <ResearchContextReport
-                        report={(() => {
-                          // PR-5b（§7.3 / Codex P2-#10）：card 自身报告优先；
-                          // 仅当查回报告属于**同一 Generation**才回退，
-                          // 避免多张卡共享另一轮的计数。
-                          const cardReport = card.context_report as
-                            | ResearchContextReportProjection
-                            | null
-                            | undefined
-                          if (cardReport !== null && cardReport !== undefined) {
-                            return cardReport
-                          }
-                          return sameGenerationLookup?.contextReport ?? null
-                        })()}
-                        scopeSnapshot={sameGenerationLookup?.scopeSnapshot ?? null}
-                        contextLevel={sameGenerationLookup?.contextLevel ?? null}
-                        variant="failed-card"
-                        defaultOpen
-                        onNewSession={onNewSession}
-                      />
+                    <div className="mt-2 space-y-2">
+                      {card.failure_code !== null && card.failure_code !== undefined && (
+                        <code
+                          data-testid="chat-generation-raw-code"
+                          className="block text-[11px] text-muted-foreground"
+                        >
+                          {card.failure_code}
+                        </code>
+                      )}
+                      {(() => {
+                        const cardCode = card.failure_code ?? ''
+                        const needsRecovery =
+                          CONVERSATION_RECOVERY_ERROR_CODES.has(cardCode)
+                        if (!needsRecovery || (onAdjustScope === undefined && onNewSession === undefined)) {
+                          return null
+                        }
+                        return (
+                          <div
+                            className="flex flex-wrap items-center gap-2"
+                            data-testid="chat-generation-recovery"
+                          >
+                            {onAdjustScope !== undefined && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={onAdjustScope}
+                                data-testid="chat-generation-adjust-scope"
+                              >
+                                {t('research.capacity.action.adjustScope')}
+                              </Button>
+                            )}
+                            {onNewSession !== undefined && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={onNewSession}
+                                data-testid="chat-generation-new-session"
+                              >
+                                {t('research.capacity.action.newSession')}
+                              </Button>
+                            )}
+                          </div>
+                        )
+                      })()}
+                      {(() => {
+                        const cardReport = card.context_report as
+                          | ResearchContextReportProjection
+                          | null
+                          | undefined
+                        const report =
+                          cardReport !== null && cardReport !== undefined
+                            ? cardReport
+                            : (sameGenerationLookup?.contextReport ?? null)
+                        // #1731 F1/F3：context_report 为 null 时不渲染全 Unknown 伪报告。
+                        if (report === null) return null
+                        const cardContextLevel =
+                          (card.context_level as ResearchContextLevel | null | undefined)
+                          ?? null
+                        return (
+                          <ResearchContextReport
+                            report={report}
+                            scopeSnapshot={sameGenerationLookup?.scopeSnapshot ?? null}
+                            contextLevel={sameGenerationLookup?.contextLevel ?? cardContextLevel}
+                            variant="failed-card"
+                            defaultOpen
+                            onNewSession={onNewSession}
+                          />
+                        )
+                      })()}
                     </div>
                   )}
                 </div>

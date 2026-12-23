@@ -1456,6 +1456,9 @@ export interface ResearchGlobalChatCard {
    * unknown，不得回退到其它 Generation 的报告）。
    */
   context_report?: unknown
+  /** Issue #1731 F2：失败卡冻结的档位/模型（服务端可选下发）。 */
+  context_level?: string | null
+  model_id?: string | null
 }
 
 /** GET 全局会话详情响应（消息按阅读顺序返回；next_cursor 分页游标） */

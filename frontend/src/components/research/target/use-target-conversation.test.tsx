@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
-import { ResearchScopeProvider, useResearchScope } from '@/lib/research/scope'
+import { ResearchScopeProvider, scopeStorageKey, useResearchScope } from '@/lib/research/scope'
 import { useTargetConversation } from './use-target-conversation'
 import { TargetShell } from './TargetShell'
 import type { ResearchSessionRef } from '@/lib/research/session-contract'
@@ -153,6 +153,7 @@ const editorFixture = vi.hoisted(() => {
       getSnapshot: () => editorFixture.snapshot,
       setChatAnchor: vi.fn(),
       flush: vi.fn(async () => 'saved' as const),
+      rotateDraftToken: vi.fn(),
     },
   }
 })
@@ -218,6 +219,8 @@ const sessionsFixture = vi.hoisted(() => {
 const chatFixture = vi.hoisted(() => ({
   lastOptions: null as Record<string, unknown> | null,
   send: vi.fn(),
+  turns: [] as unknown[],
+  sessionCards: [] as unknown[],
 }))
 
 vi.mock('@/lib/hooks/use-toast', () => ({
@@ -264,7 +267,7 @@ vi.mock('@/lib/hooks/use-research-chat', async (importOriginal) => {
     useResearchChat: (options: Record<string, unknown>) => {
       chatFixture.lastOptions = options
       return {
-        turns: [],
+        turns: chatFixture.turns,
         isStreaming: false,
         backgroundNotice: null,
         send: chatFixture.send,
@@ -273,7 +276,7 @@ vi.mock('@/lib/hooks/use-research-chat', async (importOriginal) => {
         getCurrentSessionId: vi.fn(() => null),
         conversation: controllerFixture,
         sessionMeta: null,
-        sessionCards: [],
+        sessionCards: chatFixture.sessionCards,
         submissionLookup: null,
         markerWriteFailed: false,
         refreshMarkerLookups: vi.fn(),
@@ -444,6 +447,9 @@ beforeEach(() => {
   editorFixture.reset()
   editorFixture.setScope.mockClear()
   editorFixture.controller.setChatAnchor.mockClear()
+  editorFixture.controller.rotateDraftToken.mockClear()
+  chatFixture.turns = []
+  chatFixture.sessionCards = []
   editorFixture.controller.flush.mockClear()
   editorFixture.hold.mockClear()
   editorFixture.release.mockClear()
@@ -1962,5 +1968,137 @@ describe('useTargetConversation · #1731 HIGH-3 档位冻结/会话恢复', () =
     expect(chatFixture.send).toHaveBeenCalledTimes(1)
     const args = chatFixture.send.mock.calls[0] as unknown[]
     expect(args[6]).toBe('document')
+  })
+})
+
+describe('useTargetConversation · #1731 F2/R12 服务端水合与意图轮换', () => {
+  function enableDocumentModel(): void {
+    globalModelFixture.confirmedModel = {
+      model_id: 'model_1',
+      display_name: 'Model One',
+      entry_context_levels: { chat: ['focused', 'document'] },
+      supports_document_context: true,
+    }
+  }
+
+  it('打开既有会话以服务端 editor-state 水合 scope，不把本地偏好写回 editor', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    window.localStorage.setItem(
+      scopeStorageKey('user_1', 'proj_1'),
+      JSON.stringify({ version: 1, mode: 'selected', sourceIds: ['src_1'], noteIds: [] }),
+    )
+    editorFixture.snapshot.baseScope = {
+      mode: 'selected',
+      sourceIds: ['src_2'],
+      singleSourceId: null,
+    }
+    editorFixture.snapshot.noteIds = ['note_1']
+
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.scope.selectedSourceIds).toEqual(['src_2']))
+    expect(result.current.scope.mode).toBe('selected')
+    expect(result.current.scope.selectedNoteIds).toEqual(['note_1'])
+    expect(editorFixture.setScope).not.toHaveBeenCalled()
+  })
+
+  it('editor-state 就绪前用户已显式编辑：用户当轮范围优先，不被服务端快照覆盖', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    editorFixture.snapshot.loading = true
+    editorFixture.snapshot.baseScope = {
+      mode: 'selected',
+      sourceIds: ['src_2'],
+      singleSourceId: null,
+    }
+
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+    act(() => result.current.scope.toggleSource('src_1'))
+    expect(result.current.scope.selectedSourceIds).toEqual(['src_1'])
+
+    editorFixture.snapshot.loading = false
+    act(() => rerender())
+    await waitFor(() => expect(editorFixture.setScope).toHaveBeenCalled())
+    expect(result.current.scope.selectedSourceIds).toEqual(['src_1'])
+    expect(editorFixture.setScope).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mode: 'selected', sourceIds: ['src_1'] }),
+    )
+  })
+
+  it('newSession 恢复本地偏好并写入新会话 scope，不继承上一会话服务端范围', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    window.localStorage.setItem(
+      scopeStorageKey('user_1', 'proj_1'),
+      JSON.stringify({ version: 1, mode: 'selected', sourceIds: ['src_2'], noteIds: [] }),
+    )
+    editorFixture.snapshot.baseScope = { mode: 'all', sourceIds: [], singleSourceId: null }
+
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+    await waitFor(() => expect(result.current.scope.mode).toBe('all'))
+
+    editorFixture.setScope.mockClear()
+    await act(async () => {
+      await result.current.conversation.newSession()
+    })
+    expect(result.current.conversation.activeRef?.sessionId).toBe('sess_new')
+    // 模拟 editor hook 为新会话异步加载快照（ref 切到新会话）。
+    editorFixture.snapshot.ref = { ...SESSION_REF, sessionId: 'sess_new' }
+    act(() => rerender())
+    await waitFor(() => expect(result.current.scope.mode).toBe('selected'))
+    expect(result.current.scope.selectedSourceIds).toEqual(['src_2'])
+    await waitFor(() =>
+      expect(editorFixture.setScope).toHaveBeenCalledWith({
+        mode: 'selected',
+        sourceIds: ['src_2'],
+        noteIds: [],
+      }),
+    )
+  })
+
+  it('重开已有会话从服务端 turn 恢复冻结 document 档位', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    chatFixture.turns = [{ contextLevel: 'document' }]
+
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+    await waitFor(() => expect(result.current.conversation.contextLevel).toBe('document'))
+  })
+
+  it('重开已有会话在 turn 缺档位时从 sessionCards 的 context_level 恢复 document 档位', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    chatFixture.sessionCards = [{ context_level: 'document', status: 'failed' }]
+
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+    await waitFor(() => expect(result.current.conversation.contextLevel).toBe('document'))
+  })
+
+  it('R12：切换上下文档位实际变化时轮换 draftToken，重复设置同档位不再轮换', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+    expect(editorFixture.controller.rotateDraftToken).not.toHaveBeenCalled()
+
+    act(() => result.current.conversation.setContextLevel('document'))
+    expect(editorFixture.controller.rotateDraftToken).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(result.current.conversation.contextLevel).toBe('document'))
+    act(() => result.current.conversation.setContextLevel('document'))
+    expect(editorFixture.controller.rotateDraftToken).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.conversation.setContextLevel('focused'))
+    expect(editorFixture.controller.rotateDraftToken).toHaveBeenCalledTimes(2)
+  })
+
+  it('R12：确认模型实际切换时轮换 draftToken，初始化不轮换', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(editorFixture.controller.rotateDraftToken).not.toHaveBeenCalled())
+
+    globalModelFixture.confirmedModelId = 'model_2'
+    act(() => rerender())
+    await waitFor(() => expect(editorFixture.controller.rotateDraftToken).toHaveBeenCalledTimes(1))
   })
 })

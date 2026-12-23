@@ -2157,6 +2157,8 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
     draftText = '',
     onSendSession = vi.fn(async () => true),
     onConsumeFollowTailNotice,
+    onAdjustScope,
+    onNewSession,
   }: {
     sessionMeta?: ResearchChatSessionMeta | null
     submissionLookup?: ResearchSubmissionLookupSnapshot | null
@@ -2169,6 +2171,8 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
     draftText?: string
     onSendSession?: (query: string, selection: ResearchChatSelection) => Promise<boolean>
     onConsumeFollowTailNotice?: (notice: TargetFollowTailNotice | null) => boolean
+    onAdjustScope?: () => void
+    onNewSession?: () => void
     /** #1234（R-14）：提交状态卡位置（目标壳传 scrolled）。 */
     submissionStatusPlacement?: 'pinned' | 'scrolled'
     /** 可选的 React 包装（如 Profiler），用于断言每次 commit 的 DOM 状态。 */
@@ -2208,6 +2212,8 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
               onChangeScope={vi.fn()}
               onDraftChange={vi.fn()}
               onRetrySave={vi.fn()}
+              onAdjustScope={onAdjustScope}
+              onNewSession={onNewSession}
               submissionStatusPlacement={submissionStatusPlacement}
               />
             )}
@@ -2516,7 +2522,7 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
       )
     })
 
-    it('实时终态无 SSE 报告且查回 generation 不匹配时保持 Unknown（不串用旧报告）', () => {
+    it('#1731 F1：实时终态无 SSE 报告且查回 generation 不匹配时不渲染伪 Unknown 报告', () => {
       renderSessionPanel({
         conversation: conversationStub(liveTerminalTurn(null)),
         submissionLookup: {
@@ -2531,10 +2537,86 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
       })
       const status = screen.getByTestId('research-submission-status')
       expect(status).toHaveAttribute('data-kind', 'terminal')
-      const report = within(status).getByTestId('research-context-report')
-      expect(report).toHaveAttribute('data-status', 'unknown')
-      expect(report).toHaveAttribute('data-version', '1')
-      expect(within(status).queryByTestId('ctx-window')).not.toBeInTheDocument()
+      expect(within(status).queryByTestId('research-context-report')).toBeNull()
+      expect(within(status).queryByTestId('ctx-window')).toBeNull()
+    })
+
+    it('#1731 F3：409 submission_intent_conflict 终态不伪造 completed，显示可读冲突文案与恢复 CTA', () => {
+      const onAdjustScope = vi.fn()
+      const onNewSession = vi.fn()
+      const baseTerminal = liveTerminalTurn(null)
+      const conflictTurn = {
+        ...baseTerminal,
+        identity: {
+          ...baseTerminal.identity,
+          terminal: 'error',
+          generationId: null,
+        },
+        state: 'terminal',
+        sse: {
+          ...baseTerminal.sse,
+          terminal: 'error',
+          errorCode: 'submission_intent_conflict',
+          errorMessage: 'draft token consumed by another request',
+        },
+        errorCode: 'submission_intent_conflict',
+        errorMessage: 'draft token consumed by another request',
+      } as unknown as ConversationTurn
+      renderSessionPanel({
+        conversation: conversationStub(conflictTurn),
+        onAdjustScope,
+        onNewSession,
+      })
+      const status = screen.getByTestId('research-submission-status')
+      expect(status).toHaveAttribute('data-kind', 'terminal')
+      expect(within(status).getByTestId('submission-failure')).toHaveTextContent(
+        'research.errors.submissionIntentConflict',
+      )
+      expect(within(status).queryByText('research.submission.terminalCompleted')).toBeNull()
+      expect(within(status).queryByTestId('research-context-report')).toBeNull()
+      expect(
+        within(status).queryByRole('button', { name: 'research.submission.manualRetry' }),
+      ).toBeNull()
+      fireEvent.click(within(status).getByTestId('submission-adjust-scope'))
+      fireEvent.click(within(status).getByTestId('submission-new-session'))
+      expect(onAdjustScope).toHaveBeenCalledTimes(1)
+      expect(onNewSession).toHaveBeenCalledTimes(1)
+      const liveError = screen.getByTestId('chat-error')
+      expect(liveError).toHaveTextContent('research.errors.submissionIntentConflict')
+      expect(liveError).not.toHaveTextContent('completed')
+    })
+
+    it('#1731 F1：failed generation card 无 context_report 时不渲染报告，失败码可读并给恢复 CTA', () => {
+      const onAdjustScope = vi.fn()
+      const onNewSession = vi.fn()
+      renderSessionPanel({
+        sessionCards: [
+          {
+            generation_id: 'gen_ctx_fail',
+            job_id: null,
+            status: 'failed',
+            failure_code: 'context_limit_exceeded',
+            context_report: null,
+            context_level: 'document',
+            model_id: 'deepseek-v4.1-flash-hz',
+          },
+        ],
+        onAdjustScope,
+        onNewSession,
+      })
+      const card = screen.getByTestId('chat-generation-card')
+      expect(card).toHaveAttribute('data-status', 'failed')
+      expect(within(card).getByTestId('chat-generation-failure-code')).toHaveTextContent(
+        'research.errors.contextLimitExceeded',
+      )
+      expect(within(card).getByTestId('chat-generation-raw-code')).toHaveTextContent(
+        'context_limit_exceeded',
+      )
+      expect(within(card).queryByTestId('research-context-report')).toBeNull()
+      fireEvent.click(within(card).getByTestId('chat-generation-adjust-scope'))
+      fireEvent.click(within(card).getByTestId('chat-generation-new-session'))
+      expect(onAdjustScope).toHaveBeenCalledTimes(1)
+      expect(onNewSession).toHaveBeenCalledTimes(1)
     })
 
     it('实时终态无 SSE 报告但查回 generation 匹配时回退展示查回 v2 报告', () => {

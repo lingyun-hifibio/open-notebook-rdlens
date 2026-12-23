@@ -261,6 +261,8 @@ function sameCard(a: ResearchGlobalChatCard, b: ResearchGlobalChatCard): boolean
     && a.status === b.status
     && (a.job_id ?? null) === (b.job_id ?? null)
     && (a.failure_code ?? null) === (b.failure_code ?? null)
+    && (a.context_level ?? null) === (b.context_level ?? null)
+    && (a.model_id ?? null) === (b.model_id ?? null)
     && sameContextReport(
       a.context_report,
       (b as { context_report?: unknown }).context_report,

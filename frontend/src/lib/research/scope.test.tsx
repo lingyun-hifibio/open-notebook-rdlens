@@ -209,6 +209,79 @@ describe('ResearchScopeProvider', () => {
     })
   })
 
+  it('#1731 F2：hydrateScope 只更新内存/provider，不写 localStorage、不递增 hydrationVersion', () => {
+    const key = scopeStorageKey(userId, projectId)
+    const persisted = JSON.stringify({ version: 1, mode: 'all', sourceIds: [], noteIds: [] })
+    localStorage.setItem(key, persisted)
+    const { result } = renderHook(() => useResearchScope(), { wrapper })
+    const versionBefore = result.current.hydrationVersion
+
+    act(() => {
+      result.current.hydrateScope(
+        { mode: 'selected', sourceIds: ['src_server'], noteIds: ['note_server'], singleSourceId: null },
+        'sess_1',
+      )
+    })
+    expect(result.current.mode).toBe('selected')
+    expect(result.current.selectedSourceIds).toEqual(['src_server'])
+    expect(result.current.selectedNoteIds).toEqual(['note_server'])
+    expect(result.current.hydrationVersion).toBe(versionBefore)
+    expect(localStorage.getItem(key)).toBe(persisted)
+    expect(result.current.getSnapshot()).toEqual({
+      mode: 'selected',
+      sourceIds: ['src_server'],
+      noteIds: ['note_server'],
+      singleSourceId: null,
+    })
+
+    act(() => {
+      result.current.toggleSource('src_user')
+    })
+    expect(result.current.hydrationVersion).toBe(versionBefore + 1)
+    expect(localStorage.getItem(key)).not.toBe(persisted)
+  })
+
+  it('#1731 F2：hydrateScope 支持 singleSourceId 并绑定到会话', () => {
+    const { result } = renderHook(() => useResearchScope(), { wrapper })
+    act(() => {
+      result.current.hydrateScope(
+        { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: 'src_single' },
+        'sess_1',
+      )
+    })
+    expect(result.current.mode).toBe('single')
+    expect(result.current.getSnapshot()).toEqual({
+      mode: 'single',
+      sourceIds: [],
+      noteIds: [],
+      singleSourceId: 'src_single',
+    })
+    expect(result.current.singlePin?.boundSessionId).toBe('sess_1')
+  })
+
+  it('#1731 F2：restoreLocalPreferences 恢复本机偏好到内存（不写服务端/本地）', () => {
+    const key = scopeStorageKey(userId, projectId)
+    localStorage.setItem(
+      key,
+      JSON.stringify({ version: 1, mode: 'selected', sourceIds: ['src_local'], noteIds: ['note_local'] }),
+    )
+    const { result } = renderHook(() => useResearchScope(), { wrapper })
+    act(() => {
+      result.current.hydrateScope(
+        { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: null },
+        'sess_1',
+      )
+    })
+    expect(result.current.mode).toBe('all')
+    act(() => {
+      result.current.restoreLocalPreferences()
+    })
+    expect(result.current.mode).toBe('selected')
+    expect(result.current.selectedSourceIds).toEqual(['src_local'])
+    expect(result.current.selectedNoteIds).toEqual(['note_local'])
+    expect(result.current.singlePin).toBeNull()
+  })
+
   it('#1731 HIGH-2：能力明确支持 all+Note 时保持恢复的 Note', () => {
     resetResearchScopeCapabilities()
     setResearchScopeCapabilities({ allWithNote: true, known: true })

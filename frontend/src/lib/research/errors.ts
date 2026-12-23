@@ -53,6 +53,9 @@ export const RESEARCH_ERROR_USER_COPY: Record<string, string> = {
   outcome_unknown: 'research.errors.outcomeUnknown',
   generation_in_progress: 'research.errors.generationInProgress',
   revision_changed: 'research.errors.revisionChanged',
+  submission_intent_conflict: 'research.errors.submissionIntentConflict',
+  // #1731 F3：会话级并发冲突同样在提交链路上呈终态错误（不当作 completed）。
+  session_busy: 'research.sourceChat.conflictBusy',
 
   // ── Chat SSE / 客户端码 ──
   stream_lost: 'research.errors.streamLost',

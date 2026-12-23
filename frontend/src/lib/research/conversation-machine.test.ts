@@ -424,6 +424,7 @@ describe('conversation-machine：错误优先级', () => {
     [409, 'stream_identity_mismatch', null, 'unknown'],
     [409, 'session_context_changed', null, 'not_accepted'],
     [409, 'submission_intent_conflict', null, 'terminal'],
+    [409, 'session_busy', null, 'terminal'],
     [503, 'session_store_unavailable', 'unknown', 'unknown'],
     [500, 'internal', null, 'unknown'],
     [500, 'internal', 'not_accepted', 'not_accepted'],

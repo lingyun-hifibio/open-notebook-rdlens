@@ -867,8 +867,48 @@ describe('editor scope edits', () => {
       single_source_id: null,
     })
     expect(call.body.editor_state.note_ids).toEqual(['n1'])
-    // DESIGN §5.4：本地 token 只在文本变化时换新；范围改变影响的是提交意图。
-    expect(call.body.editor_state.draft.token).toBe(beforeToken)
+    // Issue #1731 R12：实际范围变化必须轮换 draft token，且新 token 随 PUT 持久化。
+    const afterToken = call.body.editor_state.draft.token
+    expect(afterToken).not.toBe(beforeToken)
+    expect(afterToken).toBe(harness.controller.getSnapshot().draftToken)
+    expect(call.body.editor_state.draft.text).toBe(harness.controller.getSnapshot().draftText)
+  })
+
+  it('相同范围再次 setScope 为 no-op：不轮换 token、不保存', async () => {
+    const harness = createHarness()
+    await loadHarness(harness)
+    const snapshot = harness.controller.getSnapshot()
+    const baseScope = snapshot.baseScope
+    if (baseScope === null) throw new Error('expected baseScope')
+    harness.controller.setScope({
+      mode: baseScope.mode === 'selected' ? 'selected' : 'all',
+      sourceIds: [...baseScope.sourceIds],
+      noteIds: [...snapshot.noteIds],
+    })
+    await advance(EDITOR_TEXT_DEBOUNCE_MS)
+    expect(harness.puts.length).toBe(0)
+    expect(harness.controller.getSnapshot().draftToken).toBe(snapshot.draftToken)
+    expect(harness.controller.getSnapshot().dirty).toBe(false)
+  })
+
+  it('rotateDraftToken 轮换 token 并持久化，不改变范围/文本', async () => {
+    const harness = createHarness()
+    await loadHarness(harness)
+    harness.controller.setDraftText('已有草稿')
+    await advance(EDITOR_TEXT_DEBOUNCE_MS)
+    const call = lastPut(harness)
+    call.response.resolve(saveResponse(call.body.mutation_id))
+    await flushMicrotasks()
+    const before = harness.controller.getSnapshot()
+    const putsBefore = harness.puts.length
+    harness.controller.rotateDraftToken()
+    await advance(EDITOR_TEXT_DEBOUNCE_MS)
+    expect(harness.puts.length).toBe(putsBefore + 1)
+    const rotated = harness.controller.getSnapshot()
+    expect(rotated.draftToken).not.toBe(before.draftToken)
+    expect(rotated.draftText).toBe(before.draftText)
+    expect(rotated.baseScope).toEqual(before.baseScope)
+    expect(lastPut(harness).body.editor_state.draft.token).toBe(rotated.draftToken)
   })
 
   it('service 端 position_unavailable 后关闭位置保存', async () => {

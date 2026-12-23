@@ -13,6 +13,8 @@
 
 import { useState } from 'react'
 
+import { userErrorMessageKey } from '@/lib/research/errors'
+
 import { useTranslation } from '@/lib/hooks/use-translation'
 import type { ResearchScopeSnapshot } from '@/lib/research/scope'
 import type {
@@ -72,7 +74,13 @@ export interface ResearchSubmissionStatusProps {
   readonly onRestore: (text: string) => void
   readonly onCopy: (text: string) => void
   readonly onRetryManually?: () => void
+  /** #1731 F1：失败恢复入口（调整范围/档位、新建会话）；不自动重试。 */
+  readonly onAdjustScope?: () => void
+  readonly onNewSession?: () => void
 }
+
+/** 失败码不可直接手动重试（同意图冲突/并发占用：先改意图或新开会话）。 */
+const NON_RETRYABLE_FAILURE_CODES = new Set(['submission_intent_conflict', 'session_busy'])
 
 function submittedTextOf(view: ResearchSubmissionStatusView): string | null {
   switch (view.kind) {
@@ -97,6 +105,8 @@ export function ResearchSubmissionStatus({
   onRestore,
   onCopy,
   onRetryManually,
+  onAdjustScope,
+  onNewSession,
 }: ResearchSubmissionStatusProps) {
   const { t } = useTranslation()
   const [showSubmitted, setShowSubmitted] = useState(false)
@@ -157,8 +167,18 @@ export function ResearchSubmissionStatus({
         && submissionView.outcome === 'failed'
         && typeof submissionView.failureCode === 'string'
         && submissionView.failureCode.length > 0 ? (
-          <p className="text-muted-foreground">{submissionView.failureCode}</p>
-        ) : null}
+        <div data-testid="submission-failure">
+          <p className="text-muted-foreground">
+            {t(userErrorMessageKey(submissionView.failureCode))}
+          </p>
+          <code
+            data-testid="submission-failure-code"
+            className="text-[11px] text-muted-foreground"
+          >
+            {submissionView.failureCode}
+          </code>
+        </div>
+      ) : null}
 
       {submissionView.kind === 'outcome_unknown' ? (
         <p className="text-muted-foreground">{t('research.submission.outcomeUnknownHint')}</p>
@@ -203,22 +223,48 @@ export function ResearchSubmissionStatus({
         </button>
         {(submissionView.kind === 'outcome_unknown'
           || (submissionView.kind === 'terminal' && submissionView.outcome === 'failed'))
-          && onRetryManually ? (
+          && onRetryManually
+          && !(submissionView.kind === 'terminal'
+            && typeof submissionView.failureCode === 'string'
+            && NON_RETRYABLE_FAILURE_CODES.has(submissionView.failureCode)) ? (
           <button type="button" className="underline" onClick={onRetryManually}>
             {t('research.submission.manualRetry')}
           </button>
         ) : null}
       </div>
 
-      {/* PR-5b（Codex 第 2 轮 P2-#11 / §7.3）：失败/未知/查回失败的提交状态卡
-          必须始终提供容量说明入口；缺失报告投影为 unknown，不得隐藏。 */}
-      {(contextReport !== null && contextReport !== undefined) ||
-      submissionView.kind === 'terminal' ||
-      submissionView.kind === 'outcome_unknown' ||
-      submissionView.kind === 'lookup_failed' ? (
+      {submissionView.kind === 'terminal'
+        && submissionView.outcome === 'failed'
+        && (onAdjustScope || onNewSession) ? (
+        <div className="flex flex-wrap items-center gap-2 pt-1" data-testid="submission-recovery">
+          {onAdjustScope ? (
+            <button
+              type="button"
+              data-testid="submission-adjust-scope"
+              className="underline"
+              onClick={onAdjustScope}
+            >
+              {t('research.submission.adjustScope')}
+            </button>
+          ) : null}
+          {onNewSession ? (
+            <button
+              type="button"
+              data-testid="submission-new-session"
+              className="underline"
+              onClick={onNewSession}
+            >
+              {t('research.submission.newSession')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* #1731 F1/F3：仅在服务端确实返回容量报告时渲染；null 不伪装成全 Unknown。 */}
+      {contextReport !== null && contextReport !== undefined ? (
         <div className="pt-1">
           <ResearchContextReport
-            report={contextReport ?? null}
+            report={contextReport}
             scopeSnapshot={scopeSnapshot ?? null}
             contextLevel={contextLevel ?? null}
             visibility={visibility}

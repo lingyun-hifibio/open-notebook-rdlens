@@ -1447,6 +1447,7 @@ export const zhTW = {
       outcomeUnknown: "The previous request may have been sent and its outcome is unknown. Do not resend the same request — start a new one.",
       generationInProgress: "A request with the same inputs is already running. Wait for it to finish.",
       revisionChanged: "The referenced revision changed. Refresh and try again.",
+      submissionIntentConflict: '此草稿已關聯另一份提交請求。請先檢視目前狀態，再決定是否重新傳送。',
       streamLost: "The connection was lost before the answer finished. Check your connection and try again.",
       streamIdleTimeout: 'The connection went quiet for too long, so the stream was closed. Retry to continue — the original attempt keeps its idempotency key.',
       streamProtocolError: 'The server did not return an event stream for this request. This is usually a deployment or proxy issue; retry, and contact an administrator if it persists.',
