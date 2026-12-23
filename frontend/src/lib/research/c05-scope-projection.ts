@@ -166,16 +166,26 @@ export interface ResearchMessageScopeProjection {
 /**
  * #1731：`resolved_scope`（C05 wire）→ 前端冻结范围快照。
  *
- * 按合同直接映射：`resolved_source_refs` 的 `document_id` 即实际检索到的
- * 来源集合；`note_ids`/`single_source_id` 原样透传。这里**不**复用请求侧
- * `readRowScopeSnapshot` 的互斥校验（C05 的 `all` 也会列出解析后的 refs）。
+ * 与 RDLens lookup `scope_snapshot` 及 Fork `parseSubmissionScopeSnapshot`/
+ * `readRowScopeSnapshot` 的互斥契约同形：
+ * - `selected`：`sourceIds` 取 `resolved_source_refs[].document_id`，
+ *   `singleSourceId` 恒为 null；
+ * - `all`/`single`：`sourceIds` 恒为空（C05 的 refs 是服务端解析结果，
+ *   不冒充用户显式选择）；
+ * - `singleSourceId` 仅在 `single` 时透传，其余 mode 为 null。
+ *
+ * `mode` 原样保留：lookup 契约对 `selected`/`single` 分别返回同名 mode，
+ * 不把 `single` 合并成 `selected`。
  */
 export function resolvedScopeToSnapshot(scope: C05ResolvedScope): ResearchScopeSnapshot {
   return {
     mode: scope.mode,
-    sourceIds: scope.resolved_source_refs.map((ref) => ref.document_id),
+    sourceIds:
+      scope.mode === 'selected'
+        ? scope.resolved_source_refs.map((ref) => ref.document_id)
+        : [],
     noteIds: [...scope.note_ids],
-    singleSourceId: scope.single_source_id,
+    singleSourceId: scope.mode === 'single' ? scope.single_source_id : null,
   }
 }
 

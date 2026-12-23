@@ -68,8 +68,8 @@ describe('extractScopeProjection', () => {
   })
 })
 
-describe('#1731 resolvedScopeToSnapshot', () => {
-  it('resolved_source_refs 的 document_id 映射为 sourceIds，note/single 透传', () => {
+describe('#1731 resolvedScopeToSnapshot（与 lookup scope_snapshot 同形）', () => {
+  it('selected：refs 的 document_id → sourceIds，singleSourceId 恒为 null', () => {
     const parsed = parseResolvedScope({
       ...VALID,
       mode: 'selected',
@@ -78,22 +78,50 @@ describe('#1731 resolvedScopeToSnapshot', () => {
         { document_id: 'doc_b', document_version: 'v1' },
       ],
       note_ids: ['note_1', 'note_2'],
-      single_source_id: 'doc_a',
+      single_source_id: null,
     })
     if (parsed.kind !== 'present') throw new Error('fixture invalid')
     expect(resolvedScopeToSnapshot(parsed.scope)).toEqual({
       mode: 'selected',
       sourceIds: ['doc_a', 'doc_b'],
       noteIds: ['note_1', 'note_2'],
-      singleSourceId: 'doc_a',
+      singleSourceId: null,
     })
   })
 
-  it('all 模式也按 resolved refs 映射（不由 mode 猜测范围）', () => {
+  it('all：sourceIds 恒为空、singleSourceId=null（不由 refs 推导来源数）', () => {
     const parsed = parseResolvedScope({ ...VALID, mode: 'all' })
     if (parsed.kind !== 'present') throw new Error('fixture invalid')
     expect(resolvedScopeToSnapshot(parsed.scope)).toEqual({
       mode: 'all',
+      sourceIds: [],
+      noteIds: [],
+      singleSourceId: null,
+    })
+  })
+
+  it('single：sourceIds 恒为空、singleSourceId 原样透传（与 lookup mode=single 一致）', () => {
+    const parsed = parseResolvedScope({
+      ...VALID,
+      mode: 'single',
+      resolved_source_refs: [{ document_id: 'doc_a', document_version: 'v2' }],
+      note_ids: ['note_1'],
+      single_source_id: 'doc_a',
+    })
+    if (parsed.kind !== 'present') throw new Error('fixture invalid')
+    expect(resolvedScopeToSnapshot(parsed.scope)).toEqual({
+      mode: 'single',
+      sourceIds: [],
+      noteIds: ['note_1'],
+      singleSourceId: 'doc_a',
+    })
+  })
+
+  it('非 single 不透传 wire 残留的 single_source_id（互斥约束）', () => {
+    const parsed = parseResolvedScope({ ...VALID, mode: 'selected', single_source_id: 'doc_a' })
+    if (parsed.kind !== 'present') throw new Error('fixture invalid')
+    expect(resolvedScopeToSnapshot(parsed.scope)).toEqual({
+      mode: 'selected',
       sourceIds: ['doc_a'],
       noteIds: [],
       singleSourceId: null,
@@ -111,7 +139,7 @@ describe('#1731 parseMessageScopes', () => {
       },
       msg_b: {
         scope_contract_version: 'c05-v1',
-        resolved_scope: { ...VALID, mode: 'selected', note_ids: ['note_1'], single_source_id: 'doc_a' },
+        resolved_scope: { ...VALID, mode: 'single', note_ids: ['note_1'], single_source_id: 'doc_a' },
       },
     })
     expect(result.get('msg_a')).toEqual({
@@ -125,8 +153,8 @@ describe('#1731 parseMessageScopes', () => {
     })
     expect(result.get('msg_b')).toEqual({
       scopeSnapshot: {
-        mode: 'selected',
-        sourceIds: ['doc_a'],
+        mode: 'single',
+        sourceIds: [],
         noteIds: ['note_1'],
         singleSourceId: 'doc_a',
       },

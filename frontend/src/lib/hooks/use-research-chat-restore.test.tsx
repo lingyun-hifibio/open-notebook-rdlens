@@ -375,7 +375,7 @@ describe('useResearchChat restore（Issue #302）', () => {
     expect(assistant2.contextLevel).toBe('document')
     expect(assistant2.scopeSnapshot).toEqual({
       mode: 'single',
-      sourceIds: ['doc_b'],
+      sourceIds: [],
       noteIds: [],
       singleSourceId: 'doc_b',
     })

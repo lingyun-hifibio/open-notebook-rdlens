@@ -3567,7 +3567,7 @@ describe('PR-5b（D2/D3）：会话元数据、submission marker 与未结算查
     expect(byId('msg_a2')?.contextLevel).toBeNull()
     expect(byId('msg_a2')?.scopeSnapshot).toEqual({
       mode: 'single',
-      sourceIds: ['doc_a', 'doc_b'],
+      sourceIds: [],
       noteIds: [],
       singleSourceId: 'doc_a',
     })
