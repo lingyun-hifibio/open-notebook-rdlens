@@ -635,8 +635,13 @@ export function useTargetConversation(options: {
           noteIds: editorSnapshot.noteIds,
           singleSourceId: editorSnapshot.singleSourceId,
         })
+  // Issue #1731 F2 review：只有真正 ready 的快照才是权威服务端 scope。
+  // idle/loading/error/blocked/conflict/readonly 下的 baseScope 可能只是
+  // createEditorState 的 all 占位；若据此水合会标记 hydrated key，等 GET
+  // 恢复 ready 后跳过水合并把占位 all 写回 editor（自动 PUT 覆盖服务端）。
   const editorScopeReady =
     editorSnapshot !== null &&
+    editorSnapshot.phase === 'ready' &&
     !editorSnapshot.loading &&
     !editorSnapshot.invalidated &&
     !editorSnapshot.readOnly

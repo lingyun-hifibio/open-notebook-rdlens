@@ -130,8 +130,10 @@ const editorFixture = vi.hoisted(() => {
   return {
     snapshot,
     reset(): void {
+      snapshot.ref = ref
       snapshot.phase = 'ready'
       snapshot.loading = false
+      snapshot.blocked = false
       snapshot.draftText = 'Question'
       snapshot.draftToken = 'tok_1'
       snapshot.baseScope = { mode: 'all', sourceIds: [], singleSourceId: null }
@@ -2100,5 +2102,89 @@ describe('useTargetConversation · #1731 F2/R12 服务端水合与意图轮换',
     globalModelFixture.confirmedModelId = 'model_2'
     act(() => rerender())
     await waitFor(() => expect(editorFixture.controller.rotateDraftToken).toHaveBeenCalledTimes(1))
+  })
+
+  it('phase error → 重试 ready：不水合占位 scope，恢复后 selected/Note/context 保留且不写回 editor', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    window.localStorage.setItem(
+      scopeStorageKey('user_1', 'proj_1'),
+      JSON.stringify({ version: 1, mode: 'selected', sourceIds: ['src_2'], noteIds: [] }),
+    )
+    chatFixture.turns = [{ contextLevel: 'document' }]
+    editorFixture.snapshot.phase = 'error'
+    editorFixture.snapshot.baseScope = { mode: 'all', sourceIds: [], singleSourceId: null }
+
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+    expect(result.current.scope.selectedSourceIds).toEqual(['src_2'])
+    expect(result.current.conversation.contextLevel).toBe('document')
+    expect(editorFixture.setScope).not.toHaveBeenCalled()
+    expect(editorFixture.controller.rotateDraftToken).not.toHaveBeenCalled()
+
+    editorFixture.snapshot.phase = 'ready'
+    editorFixture.snapshot.baseScope = { mode: 'selected', sourceIds: ['src_1'], singleSourceId: null }
+    editorFixture.snapshot.noteIds = ['note_1']
+    act(() => rerender())
+    await waitFor(() => expect(result.current.scope.selectedSourceIds).toEqual(['src_1']))
+    expect(result.current.scope.mode).toBe('selected')
+    expect(result.current.scope.selectedNoteIds).toEqual(['note_1'])
+    expect(result.current.conversation.contextLevel).toBe('document')
+    expect(editorFixture.setScope).not.toHaveBeenCalled()
+    expect(editorFixture.controller.rotateDraftToken).not.toHaveBeenCalled()
+    expect(editorFixture.snapshot.draftToken).toBe('tok_1')
+  })
+
+  it('phase blocked：不水合占位 scope，恢复后 single/Note 保留且不写回 editor', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    editorFixture.snapshot.phase = 'blocked'
+    editorFixture.snapshot.blocked = true
+    editorFixture.snapshot.baseScope = { mode: 'all', sourceIds: [], singleSourceId: null }
+
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+    expect(editorFixture.setScope).not.toHaveBeenCalled()
+
+    editorFixture.snapshot.phase = 'ready'
+    editorFixture.snapshot.blocked = false
+    editorFixture.snapshot.singleSourceId = 'src_1'
+    editorFixture.snapshot.noteIds = ['note_1']
+    act(() => rerender())
+    await waitFor(() => expect(result.current.scope.mode).toBe('single'))
+    expect(result.current.scope.singlePin?.sourceId).toBe('src_1')
+    expect(result.current.scope.selectedNoteIds).toEqual(['note_1'])
+    expect(editorFixture.setScope).not.toHaveBeenCalled()
+    expect(editorFixture.controller.rotateDraftToken).not.toHaveBeenCalled()
+    expect(editorFixture.snapshot.draftToken).toBe('tok_1')
+  })
+
+  it('load 后 conflict：不水合占位 scope，ready 后恢复 selected/Note/context 且不写回 editor', async () => {
+    enableDocumentModel()
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    window.localStorage.setItem(
+      scopeStorageKey('user_1', 'proj_1'),
+      JSON.stringify({ version: 1, mode: 'selected', sourceIds: ['src_2'], noteIds: [] }),
+    )
+    chatFixture.turns = [{ contextLevel: 'document' }]
+    editorFixture.snapshot.phase = 'conflict'
+    editorFixture.snapshot.baseScope = { mode: 'all', sourceIds: [], singleSourceId: null }
+
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.sessionWired).toBe(true))
+    expect(result.current.scope.selectedSourceIds).toEqual(['src_2'])
+    expect(result.current.conversation.contextLevel).toBe('document')
+    expect(editorFixture.setScope).not.toHaveBeenCalled()
+
+    editorFixture.snapshot.phase = 'ready'
+    editorFixture.snapshot.baseScope = { mode: 'selected', sourceIds: ['src_1'], singleSourceId: null }
+    editorFixture.snapshot.noteIds = ['note_1']
+    act(() => rerender())
+    await waitFor(() => expect(result.current.scope.selectedSourceIds).toEqual(['src_1']))
+    expect(result.current.scope.mode).toBe('selected')
+    expect(result.current.scope.selectedNoteIds).toEqual(['note_1'])
+    expect(result.current.conversation.contextLevel).toBe('document')
+    expect(editorFixture.setScope).not.toHaveBeenCalled()
+    expect(editorFixture.controller.rotateDraftToken).not.toHaveBeenCalled()
+    expect(editorFixture.snapshot.draftToken).toBe('tok_1')
   })
 })
