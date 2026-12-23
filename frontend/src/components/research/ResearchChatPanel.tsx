@@ -2368,19 +2368,18 @@ export function ResearchChatPanel({
                     </div>
                   )}
 
-                  {/* PR-5b（§7.3 / Codex P2-#11）：assistant 消息下方固定
-                      “上下文说明”折叠区；缺失/null = unknown（不填零、
-                      不显示“完整”），不得隐藏入口。 */}
-                  <ResearchContextReport
-                    report={
-                      (turn.contextReport as ResearchContextReportProjection | undefined) ??
-                      null
-                    }
-                    scopeSnapshot={turn.scopeSnapshot ?? null}
-                    contextLevel={turn.contextLevel ?? null}
-                    onAdjustScope={onAdjustScope}
-                    onNewSession={onNewSession}
-                  />
+                  {/* #1731 F3 残余：仅当服务端/本地确实有 contextReport 对象时才渲染
+                      inline 上下文说明；缺失/null（如 409 拒绝轮、无报告的失败轮）
+                      不得渲染成全 Unknown 占位伪报告。 */}
+                  {turn.contextReport != null ? (
+                    <ResearchContextReport
+                      report={turn.contextReport as ResearchContextReportProjection}
+                      scopeSnapshot={turn.scopeSnapshot ?? null}
+                      contextLevel={turn.contextLevel ?? null}
+                      onAdjustScope={onAdjustScope}
+                      onNewSession={onNewSession}
+                    />
+                  ) : null}
 
                   {(turn.usage || turn.resolvedMode || turn.workPurposeSource != null) && (
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

@@ -2574,6 +2574,9 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
       )
       expect(within(status).queryByText('research.submission.terminalCompleted')).toBeNull()
       expect(within(status).queryByTestId('research-context-report')).toBeNull()
+      // #1731 F3 残余：409 拒绝轮无 contextReport，消息流中也不得渲染 inline Unknown 伪报告
+      expect(screen.queryAllByTestId('research-context-report')).toHaveLength(0)
+      expect(screen.queryByText('research.capacity.status.unknown')).toBeNull()
       expect(
         within(status).queryByRole('button', { name: 'research.submission.manualRetry' }),
       ).toBeNull()
@@ -2584,6 +2587,60 @@ describe('ResearchChatPanel PR-5b：会话接线与解释 UI', () => {
       const liveError = screen.getByTestId('chat-error')
       expect(liveError).toHaveTextContent('research.errors.submissionIntentConflict')
       expect(liveError).not.toHaveTextContent('completed')
+    })
+
+    it('#1731 F3 残余：失败 turn 无 contextReport 时不在消息流渲染 inline Unknown 报告', () => {
+      const baseTerminal = liveTerminalTurn(null)
+      const failedTurn = {
+        ...baseTerminal,
+        identity: {
+          ...baseTerminal.identity,
+          terminal: 'error',
+          generationId: null,
+        },
+        state: 'terminal',
+        sse: {
+          ...baseTerminal.sse,
+          terminal: 'error',
+          errorCode: 'context_limit_exceeded',
+          errorMessage: 'context exceeds model limit',
+        },
+        errorCode: 'context_limit_exceeded',
+        errorMessage: 'context exceeds model limit',
+      } as unknown as ConversationTurn
+      renderSessionPanel({ conversation: conversationStub(failedTurn) })
+      expect(screen.getByTestId('chat-error')).toHaveTextContent(
+        'research.errors.contextLimitExceeded',
+      )
+      expect(screen.queryAllByTestId('research-context-report')).toHaveLength(0)
+      expect(screen.queryByText('research.capacity.status.unknown')).toBeNull()
+    })
+
+    it('#1731 F3 残余：失败 turn 带真实 contextReport 时仍渲染 inline 报告（非 Unknown 占位）', () => {
+      const baseTerminal = liveTerminalTurn(V2_REPORT)
+      const failedTurn = {
+        ...baseTerminal,
+        identity: {
+          ...baseTerminal.identity,
+          terminal: 'error',
+          generationId: null,
+        },
+        state: 'terminal',
+        sse: {
+          ...baseTerminal.sse,
+          terminal: 'error',
+          errorCode: 'context_limit_exceeded',
+        },
+        errorCode: 'context_limit_exceeded',
+      } as unknown as ConversationTurn
+      renderSessionPanel({ conversation: conversationStub(failedTurn) })
+      const reports = screen.getAllByTestId('research-context-report')
+      expect(reports.length).toBeGreaterThan(0)
+      for (const report of reports) {
+        expect(report).toHaveAttribute('data-version', '2')
+        expect(report).not.toHaveAttribute('data-status', 'unknown')
+      }
+      expect(screen.queryByText('research.capacity.status.unknown')).toBeNull()
     })
 
     it('#1731 F1：failed generation card 无 context_report 时不渲染报告，失败码可读并给恢复 CTA', () => {
