@@ -27,7 +27,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { MarkdownRenderer } from '@/components/ui/markdown-renderer'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import { formatResearchTimestamp } from '@/lib/research/format'
+import { formatResearchTimestamp, researchSourceTitle } from '@/lib/research/format'
 import {
   hasSearchRecordResultProjection,
   hitCitationStatus,
@@ -108,12 +108,15 @@ function sourceIdentity(
   sourceId: string | null,
   fallbackDocumentId: string,
   fallbackDocumentVersion: string,
-): { documentId: string; documentVersion: string; resolved: boolean } {
+): { documentId: string; displayTitle: string; documentVersion: string; resolved: boolean } {
   const resolved = sourceId === null
     ? undefined
     : sources.find((source) => source.source_id === sourceId)
   return {
     documentId: resolved?.document_id ?? fallbackDocumentId,
+    displayTitle: resolved !== undefined
+      ? researchSourceTitle(resolved)
+      : fallbackDocumentId,
     documentVersion: resolved?.document_version ?? fallbackDocumentVersion,
     resolved: resolved !== undefined,
   }
@@ -160,13 +163,13 @@ function ItemSourceMeta({
   source,
   pageIdx,
 }: {
-  source: { documentId: string; documentVersion: string }
+  source: { displayTitle: string; documentVersion: string }
   pageIdx: number | null
 }) {
   const { t } = useTranslation()
   return (
     <span className="text-xs text-muted-foreground">
-      {source.documentId}
+      {source.displayTitle}
       {source.documentVersion !== '' && (
         <span className="ml-1">· {source.documentVersion}</span>
       )}
@@ -449,7 +452,7 @@ export function SearchRecordDetail({
                       className="flex flex-wrap items-center gap-2 text-xs"
                       data-testid={`search-record-allowed-source-${index}`}
                     >
-                      <span>{identity.documentId}</span>
+                      <span>{identity.displayTitle}</span>
                       {identity.documentVersion !== '' && (
                         <span className="text-muted-foreground">· {identity.documentVersion}</span>
                       )}

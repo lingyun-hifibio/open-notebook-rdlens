@@ -290,6 +290,27 @@ describe('SourceListPanel', () => {
     expect(checkbox).toHaveAttribute('role', 'checkbox')
   })
 
+  it('title 存在时列表与复选框 aria 展示真实文件名，否则回退 document_id', async () => {
+    vi.mocked(researchApi.listSources).mockResolvedValue({
+      items: [
+        source({ document_id: 'doc_a', title: 'real-name.docx' }),
+        source({ source_id: 'src_2', document_id: 'doc_b', title: '   ' }),
+      ],
+      next_cursor: null,
+    })
+    const { wrapper } = makeWrapper()
+    render(<SourceListPanel />, { wrapper })
+    const rows = await screen.findByTestId('source-list-rows')
+    const items = within(rows).getAllByRole('listitem')
+    expect(within(items[0]).getByText('real-name.docx')).toBeInTheDocument()
+    expect(within(items[0]).queryByText('doc_a')).toBeNull()
+    expect(screen.getByTestId('source-scope-src_1')).toHaveAttribute(
+      'aria-label',
+      'research.sources.scopeSelect:real-name.docx',
+    )
+    expect(within(items[1]).getByText('doc_b')).toBeInTheDocument()
+  })
+
   it('加载失败展示错误状态与重试，绝不伪装为空数据', async () => {
     vi.mocked(researchApi.listSources)
       .mockRejectedValueOnce(new Error('network'))

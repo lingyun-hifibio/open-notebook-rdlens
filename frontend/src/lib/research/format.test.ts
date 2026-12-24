@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { formatResearchTimestamp, researchLanguageLabelKey } from './format'
+import {
+  formatResearchTimestamp,
+  researchLanguageLabelKey,
+  researchSourceTitle,
+} from './format'
 
 // RWV2-43（fork #47）Red：research 域展示格式化纯函数。
 // - 时间：ISO-8601 → 可读绝对时间；合法输入 + 钉定 timeZone:'UTC' 时输出
@@ -54,5 +58,26 @@ describe('researchLanguageLabelKey', () => {
   it('未知非 null 语言 → 返回原码（C-M1：不丢失信息，与 jobTypeLabelKey 先例一致）', () => {
     expect(researchLanguageLabelKey('ja')).toBe('ja')
     expect(researchLanguageLabelKey('fr')).toBe('fr')
+  })
+})
+
+describe('researchSourceTitle', () => {
+  it('优先用真实文件名（含扩展名）', () => {
+    expect(researchSourceTitle({ title: 'report.final.pdf', document_id: 'doc_1' })).toBe(
+      'report.final.pdf',
+    )
+  })
+
+  it('保留真实文件名中的合法首尾空白', () => {
+    expect(researchSourceTitle({ title: ' report.pdf ', document_id: 'doc_1' })).toBe(
+      ' report.pdf ',
+    )
+  })
+
+  it('title 缺失 / null / 空串 / 仅空白 → 回退 document_id', () => {
+    expect(researchSourceTitle({ document_id: 'doc_1' })).toBe('doc_1')
+    expect(researchSourceTitle({ title: null, document_id: 'doc_1' })).toBe('doc_1')
+    expect(researchSourceTitle({ title: '', document_id: 'doc_1' })).toBe('doc_1')
+    expect(researchSourceTitle({ title: '   ', document_id: 'doc_1' })).toBe('doc_1')
   })
 })
