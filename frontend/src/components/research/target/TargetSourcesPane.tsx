@@ -11,6 +11,7 @@ import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 import { useRequestIngest } from '@/lib/embedded/shell'
 import { useResearchSources, useResearchNotes } from '@/lib/hooks/use-research'
 import { useResearchScope, formatScopeLabel } from '@/lib/research/scope'
+import { researchSourceTitle } from '@/lib/research/format'
 import type { ResearchNote, ResearchSource, ResearchSourceStatus } from '@/lib/types/research'
 
 /**
@@ -108,7 +109,11 @@ export function TargetSourcesPane({
   const query = search.trim().toLowerCase()
   const filteredSources = useMemo(() => {
     if (query.length === 0) return items
-    return items.filter((item) => item.document_id.toLowerCase().includes(query))
+    return items.filter(
+      (item) =>
+        researchSourceTitle(item).toLowerCase().includes(query) ||
+        item.document_id.toLowerCase().includes(query),
+    )
   }, [items, query])
   const filteredNotes = useMemo(() => {
     if (query.length === 0) return notes
@@ -391,7 +396,7 @@ export function TargetSourcesPane({
                         else toggleSource(item.source_id)
                       }}
                       aria-label={t('research.target.sources.selectAria', {
-                        name: item.document_id,
+                        name: researchSourceTitle(item),
                       })}
                       title={selectable ? undefined : t('research.target.sources.notSelectable')}
                       className="shrink-0"
@@ -401,14 +406,14 @@ export function TargetSourcesPane({
                   <button
                     type="button"
                     className="min-w-0 flex-1 truncate text-left text-sm"
-                    aria-label={t('research.target.sources.openAria', { name: item.document_id })}
+                    aria-label={t('research.target.sources.openAria', { name: researchSourceTitle(item) })}
                     disabled={item.source_id === null}
                     onClick={(event) => {
                       if (item.source_id !== null) onOpenSource(item.source_id, event.currentTarget)
                     }}
                     data-testid="rdlens-target-source-open"
                   >
-                    {item.document_id}
+                    {researchSourceTitle(item)}
                   </button>
                   <span
                     className="shrink-0 text-xs"

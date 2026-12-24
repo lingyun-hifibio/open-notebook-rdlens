@@ -14,6 +14,11 @@ export interface ResearchSource {
   source_id: string | null
   document_id: string
   document_version: string
+  /**
+   * 来源列表展示名（RDLens 从 documents 元数据解析的真实文件名，保留扩展名）。
+   * 旧 host 可能缺此键 → UI 回退 `document_id`。
+   */
+  title?: string | null
   status: ResearchSourceStatus
   content_hash: string | null
   synced_at: string | null

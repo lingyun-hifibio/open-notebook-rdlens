@@ -29,6 +29,7 @@ import { useResearchEditor } from '@/lib/hooks/use-research-editor'
 import { researchModelBlockedHint, useResearchGlobalModel } from '@/lib/hooks/use-research-global-model'
 import { useResearchNotes, useResearchSources } from '@/lib/hooks/use-research'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
+import { researchSourceTitle } from '@/lib/research/format'
 import { useResearchJobsController } from './ResearchJobsProvider'
 import { ResearchSearchPanel } from './ResearchSearchPanel'
 import { ResearchChatPanel } from './ResearchChatPanel'
@@ -274,7 +275,7 @@ export function ResearchWorkspace({
         )
         .map((source) => ({
           sourceId: source.source_id,
-          title: source.document_id,
+          title: researchSourceTitle(source),
           unavailable: source.status !== 'ready',
         })),
     [sources],

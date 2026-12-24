@@ -8,6 +8,8 @@
  * - 语言：transformation result 的 response_language 只可能 en/zh
  *   （RWV2-31 前恒 null / legacy）；未知非 null 码回退原码展示，不丢失
  *   信息——与 `jobTypeLabelKey`（jobs.ts）「未知类型回退 raw」先例一致。
+ * - 来源标题：RDLens 列表/详情 `title` 为真实文件名；缺失或空白时回退
+ *   `document_id`，兼容旧 host 与无文档元数据的来源行。
  *
  * 本模块只服务 research 域，不服务 standalone 全局界面（评审 F14）。
  * `t()` 由调用方在组件层调用；本模块保持纯函数（不依赖 react-i18next）。
@@ -65,4 +67,16 @@ export function formatResearchTimestamp(
 export function researchLanguageLabelKey(code: string | null): string | null {
   if (code === null || code === '') return null
   return RESEARCH_LANGUAGE_LABEL_KEYS[code] ?? code
+}
+
+/**
+ * 来源列表/详情的统一展示名：`title`（真实文件名，含扩展名）优先，
+ * 缺失/空白/仅空白字符时回退 `document_id`。
+ */
+export function researchSourceTitle(source: {
+  readonly title?: string | null
+  readonly document_id: string
+}): string {
+  const title = source.title
+  return title && title.trim() ? title : source.document_id
 }

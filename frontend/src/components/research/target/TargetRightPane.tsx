@@ -9,7 +9,7 @@ import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 import { useResearchSources } from '@/lib/hooks/use-research'
 import { useResearchJobsController } from '@/components/research/ResearchJobsProvider'
 import type { UseResearchSessionsResult } from '@/lib/hooks/use-research-sessions'
-import { formatResearchTimestamp } from '@/lib/research/format'
+import { formatResearchTimestamp, researchSourceTitle } from '@/lib/research/format'
 import type { ResearchJob } from '@/lib/research/types'
 import type { ResearchJobDetails } from '@/lib/hooks/use-research-jobs'
 import { resolveJobStage } from '@/lib/research/jobs'
@@ -446,7 +446,7 @@ function SourcePreview({
           {t('research.target.rightPane.citationSource')}
         </p>
         <p className="text-sm" data-testid="rdlens-target-source-preview-name">
-          {source.document_id}
+          {researchSourceTitle(source)}
         </p>
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">

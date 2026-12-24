@@ -11,7 +11,7 @@ import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 import { useResearchSources } from '@/lib/hooks/use-research'
 import { useResearchScope } from '@/lib/research/scope'
 import { useRequestIngest } from '@/lib/embedded/shell'
-import { formatResearchTimestamp } from '@/lib/research/format'
+import { formatResearchTimestamp, researchSourceTitle } from '@/lib/research/format'
 import type { ResearchSource, ResearchSourceStatus } from '@/lib/types/research'
 
 /**
@@ -139,7 +139,7 @@ export function SourceListPanel({
                   selectedCount === 1 &&
                   selected
                 }
-                aria-label={t('research.sources.scopeSelect', { name: item.document_id })}
+                aria-label={t('research.sources.scopeSelect', { name: researchSourceTitle(item) })}
                 data-testid={`source-scope-${item.source_id ?? `doc-${item.document_id}-${item.document_version}`}`}
                 className="shrink-0"
               />
@@ -147,7 +147,7 @@ export function SourceListPanel({
                 {t(config.labelKey)}
               </Badge>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm">{item.document_id}</p>
+                <p className="truncate text-sm">{researchSourceTitle(item)}</p>
                 {/* D-33：版本号常显（不放 tooltip、不断点隐藏） */}
                 <p className="truncate text-xs text-muted-foreground" data-testid="source-row-version">
                   {item.document_version}

@@ -14,6 +14,7 @@ import { useResearchEditor } from '@/lib/hooks/use-research-editor'
 import { useResearchD1e } from '@/lib/hooks/use-research-c05'
 import { extractResearchErrorCode, userErrorMessageKey } from '@/lib/research/errors'
 import { getSourceFile, getSourcePageImage } from '@/lib/research/api'
+import { researchSourceTitle } from '@/lib/research/format'
 import {
   classifySourceMediaFailure,
   sourceMediaProfile,
@@ -365,7 +366,10 @@ export function SourceDetailPanel({
           documentVersion,
         })
         const fallbackName = buildSourceFileName(
-          data?.title ?? data?.document_id ?? sourceId,
+          researchSourceTitle({
+            document_id: data?.document_id ?? sourceId,
+            title: data?.title,
+          }),
           mediaProfile.fileExtension,
         )
         triggerBlobDownload(blob, filename ?? fallbackName)
@@ -874,7 +878,7 @@ export function SourceDetailPanel({
     <div ref={rootRef} className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <h2 ref={headingRef} tabIndex={-1} className="text-base font-semibold">
-          {data.title || data.document_id}
+          {researchSourceTitle(data)}
         </h2>
         <div className="flex shrink-0 items-center gap-2">
           <Badge variant="secondary">{data.document_version}</Badge>

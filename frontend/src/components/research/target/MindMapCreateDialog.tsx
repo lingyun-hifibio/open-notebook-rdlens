@@ -24,6 +24,7 @@ import { useResearchGlobalModel } from '@/lib/hooks/use-research-global-model'
 import { useResearchSources } from '@/lib/hooks/use-research'
 import { useResearchJobsController } from '../ResearchJobsProvider'
 import { newIdempotencyKey } from '@/lib/research/api'
+import { researchSourceTitle } from '@/lib/research/format'
 import { MIND_MAP_MAX_SOURCES, mindMapFailureKey } from '@/lib/research/mind-map'
 import { useTranslation } from '@/lib/hooks/use-translation'
 
@@ -43,6 +44,7 @@ export interface MindMapCreateDialogProps {
 interface SourceRow {
   source_id?: string | null
   document_id: string
+  title?: string | null
   document_version: string
   status?: string | null
 }
@@ -247,13 +249,13 @@ export function MindMapCreateDialog({
                         <Checkbox
                           checked={checked}
                           disabled={!selectable}
-                          aria-label={source.document_id}
+                          aria-label={researchSourceTitle(source)}
                           onCheckedChange={() => {
                             if (selectable && sourceId !== null) toggleSource(sourceId)
                           }}
                         />
                         <span className="min-w-0 flex-1 break-words">
-                          {source.document_id}
+                          {researchSourceTitle(source)}
                           {unavailableReason !== null ? (
                             <span className="ml-1">· {unavailableReason}</span>
                           ) : null}
