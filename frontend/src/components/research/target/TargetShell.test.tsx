@@ -1620,6 +1620,251 @@ describe('composer（UI-10，§5.5）', () => {
 })
 
 describe('左资料栏（UI-04，§5.3）', () => {
+  describe('资料全名提示', () => {
+    // jsdom 不做布局。只通知实际观察该按钮的实例（含 Radix 定位层）。
+    const observers = new Set<{ resize(target: Element): void }>()
+
+    beforeEach(() => {
+      vi.stubGlobal('ResizeObserver', class {
+        private elements = new Set<Element>()
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(element: Element) {
+          this.elements.add(element)
+          observers.add(this)
+        }
+        unobserve(element: Element) {
+          this.elements.delete(element)
+        }
+        disconnect() {
+          observers.delete(this)
+        }
+        resize(target: Element) {
+          if (this.elements.has(target)) this.callback([{ target } as ResizeObserverEntry], this)
+        }
+      })
+    })
+
+    afterEach(() => {
+      cleanup()
+      observers.clear()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    })
+
+    function setTitleWidth(button: HTMLElement, width: number) {
+      Object.defineProperties(button, {
+        scrollWidth: { value: 200, configurable: true },
+        clientWidth: { value: width, configurable: true },
+      })
+    }
+
+    function titleButton(width: number) {
+      renderShell()
+      const button = screen.getAllByTestId('rdlens-target-source-open')[0]
+      setTitleWidth(button, width)
+      return button
+    }
+
+    function expectClosed(button: HTMLElement) {
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      expect(button).toHaveAttribute('data-state', 'closed')
+      expect(button).not.toHaveAttribute('aria-describedby')
+    }
+
+    it('标题恰好放下时聚焦不显示提示', () => {
+      const button = titleButton(200)
+      act(() => button.focus())
+      expectClosed(button)
+    })
+
+    it('截断时聚焦显示全名，Esc 关闭并保留焦点', () => {
+      const button = titleButton(100)
+      act(() => button.focus())
+      expect(screen.getByRole('tooltip').textContent).toBe(button.textContent)
+      fireEvent.keyDown(button, { key: 'Escape' })
+      expectClosed(button)
+      expect(button).toHaveFocus()
+    })
+
+    it('右栏预览打开时，首次 Esc 只关闭另一行的全名提示，再按 Esc 关闭预览', async () => {
+      renderShell()
+      const [first, second] = screen.getAllByTestId('rdlens-target-source-open')
+      fireEvent.click(first)
+      const preview = await screen.findByTestId('rdlens-target-source-preview-name')
+      expect(preview).toHaveTextContent('doc_ready')
+
+      setTitleWidth(second, 100)
+      act(() => second.focus())
+      expect(screen.getByRole('tooltip').textContent).toBe(second.textContent)
+      fireEvent.keyDown(second, { key: 'Escape' })
+      expectClosed(second)
+      expect(preview).toBeInTheDocument()
+      expect(second).toHaveFocus()
+
+      fireEvent.keyDown(second, { key: 'Escape' })
+      expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull()
+      await waitFor(() => expect(first).toHaveFocus())
+    })
+
+    it.each([
+      { width: 100, truncated: true },
+      { width: 200, truncated: false },
+    ])('仅悬停等待时，首次 Esc 只为截断标题保留预览 (width=$width)', async ({ width, truncated }) => {
+      renderShell()
+      const [first, second] = screen.getAllByTestId('rdlens-target-source-open')
+      fireEvent.click(first)
+      const preview = await screen.findByTestId('rdlens-target-source-preview-name')
+      const search = screen.getByTestId('rdlens-target-sources-search')
+      act(() => search.focus())
+      setTitleWidth(second, width)
+      vi.useFakeTimers()
+      fireEvent.pointerOver(second, { relatedTarget: document.body, pointerType: 'mouse' })
+      act(() => vi.advanceTimersByTime(150))
+      expectClosed(second)
+      fireEvent.keyDown(search, { key: 'Escape' })
+      if (truncated) {
+        expect(preview).toBeInTheDocument()
+        expect(search).toHaveFocus()
+        act(() => vi.advanceTimersByTime(300))
+        expectClosed(second)
+        fireEvent.keyDown(search, { key: 'Escape' })
+      }
+      expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull()
+    })
+
+    it('Esc 同时取消另一行尚未到期的悬停，重新进入才再次计时', () => {
+      renderShell()
+      const [first, second] = screen.getAllByTestId('rdlens-target-source-open')
+      setTitleWidth(first, 100)
+      setTitleWidth(second, 100)
+      vi.useFakeTimers()
+      act(() => first.focus())
+      expect(screen.getByRole('tooltip').textContent).toBe(first.textContent)
+      fireEvent.pointerOver(second, { relatedTarget: document.body, pointerType: 'mouse' })
+      act(() => vi.advanceTimersByTime(150))
+      fireEvent.keyDown(first, { key: 'Escape' })
+      expectClosed(first)
+      act(() => vi.advanceTimersByTime(300))
+      expectClosed(second)
+      expect(first).toHaveFocus()
+
+      fireEvent.pointerOut(second, { relatedTarget: document.body })
+      fireEvent.pointerOver(second, { relatedTarget: document.body, pointerType: 'mouse' })
+      act(() => vi.advanceTimersByTime(299))
+      expectClosed(second)
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.getByRole('tooltip').textContent).toBe(second.textContent)
+    })
+
+    it('聚焦第一行再悬停第二行只保留第二个提示，一次 Esc 全部关闭', () => {
+      renderShell()
+      const [first, second] = screen.getAllByTestId('rdlens-target-source-open')
+      setTitleWidth(first, 100)
+      setTitleWidth(second, 100)
+      vi.useFakeTimers()
+      act(() => first.focus())
+      expect(screen.getByRole('tooltip').textContent).toBe(first.textContent)
+      fireEvent.pointerOver(second, { relatedTarget: document.body, pointerType: 'mouse' })
+      fireEvent.pointerMove(second, { pointerType: 'mouse' })
+      act(() => vi.advanceTimersByTime(300))
+      expect(screen.getByRole('tooltip').textContent).toBe(second.textContent)
+      expect(first).not.toHaveAttribute('aria-describedby')
+      expect(first).toHaveAttribute('data-state', 'closed')
+      fireEvent.keyDown(first, { key: 'Escape' })
+      expectClosed(first)
+      expectClosed(second)
+      expect(first).toHaveFocus()
+    })
+
+    it('标题更新后即使按钮等宽也会关闭已能放下的提示', () => {
+      const row = fixtureRows.sources[0]
+      try {
+        const button = titleButton(100)
+        act(() => button.focus())
+        expect(screen.getByRole('tooltip')).toBeInTheDocument()
+        Object.assign(row, { title: 'doc' })
+        Object.defineProperty(button, 'scrollWidth', { value: 100 })
+        fireEvent.change(screen.getByTestId('rdlens-target-sources-search'), {
+          target: { value: 'doc' },
+        })
+        expect(button).toHaveTextContent('doc')
+        expect(button).toHaveFocus()
+        expectClosed(button)
+      } finally {
+        Reflect.deleteProperty(row, 'title')
+      }
+    })
+
+    it('完整标题悬停后收窄侧栏，再次悬停仍需等待 300ms', () => {
+      const button = titleButton(200)
+      vi.useFakeTimers()
+      fireEvent.pointerOver(button, { relatedTarget: document.body })
+      fireEvent.pointerMove(button, { pointerType: 'mouse' })
+      act(() => vi.advanceTimersByTime(300))
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      expect(button).toHaveAttribute('data-state', 'closed')
+      fireEvent.pointerOut(button, { relatedTarget: document.body })
+      Object.defineProperty(button, 'clientWidth', { value: 100 })
+      fireEvent.pointerOver(button, { relatedTarget: document.body })
+      fireEvent.pointerMove(button, { pointerType: 'mouse' })
+      act(() => vi.advanceTimersByTime(299))
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.getByRole('tooltip').textContent).toBe(button.textContent)
+    })
+
+    it('悬停中途离开取消计时，重新进入后从头等待', () => {
+      const button = titleButton(100)
+      vi.useFakeTimers()
+      fireEvent.pointerOver(button, { relatedTarget: document.body })
+      act(() => vi.advanceTimersByTime(150))
+      fireEvent.pointerOut(button, { relatedTarget: document.body })
+      act(() => vi.advanceTimersByTime(300))
+      expectClosed(button)
+      fireEvent.pointerOver(button, { relatedTarget: document.body })
+      act(() => vi.advanceTimersByTime(299))
+      expectClosed(button)
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.getByRole('tooltip').textContent).toBe(button.textContent)
+    })
+
+    it('保持焦点时加宽侧栏关闭提示，Esc 后收窄不会自行重开', () => {
+      const button = titleButton(100)
+      function resize(width: number) {
+        Object.defineProperty(button, 'clientWidth', { value: width })
+        act(() => [...observers].forEach((observer) => observer.resize(button)))
+      }
+
+      act(() => button.focus())
+      expect(screen.getByRole('tooltip')).toBeInTheDocument()
+      resize(200)
+      expect(button).toHaveFocus()
+      expectClosed(button)
+      fireEvent.keyDown(button, { key: 'Escape' })
+      resize(100)
+      expectClosed(button)
+      act(() => button.blur())
+      act(() => button.focus())
+      expect(screen.getByRole('tooltip')).toBeInTheDocument()
+    })
+
+    it('无 source_id 时仍能聚焦查看全名，点击不会打开预览', () => {
+      const row = fixtureRows.sources[0]
+      const originalId = row.source_id
+      try {
+        Object.assign(row, { source_id: null })
+        const button = titleButton(100)
+        expect(button).toHaveAttribute('aria-disabled', 'true')
+        act(() => button.focus())
+        expect(screen.getByRole('tooltip').textContent).toBe(button.textContent)
+        fireEvent.click(button)
+        expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull()
+      } finally {
+        row.source_id = originalId
+      }
+    })
+  })
+
   it('搜索过滤资料；无匹配显示空态与清除搜索', () => {
     renderShell()
     const search = screen.getByTestId('rdlens-target-sources-search')

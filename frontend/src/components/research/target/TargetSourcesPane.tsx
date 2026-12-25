@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -57,6 +58,125 @@ function CheckboxHitArea({ children }: { children: React.ReactNode }) {
   )
 }
 
+function SourceTitleButton({
+  item,
+  openTitleKey,
+  setOpenTitleKey,
+  onOpenSource,
+}: {
+  item: ResearchSource
+  openTitleKey: string | null
+  setOpenTitleKey: React.Dispatch<React.SetStateAction<string | null>>
+  onOpenSource: (sourceId: string, trigger: HTMLElement) => void
+}) {
+  const { t } = useTranslation()
+  const title = researchSourceTitle(item)
+  const button = useRef<HTMLButtonElement>(null)
+  const key = rowKey(item)
+  const open = openTitleKey === key
+  const [hovering, setHovering] = useState(false)
+
+  const showIfTruncated = useCallback(() => {
+    const el = button.current
+    if (el && el.scrollWidth > el.clientWidth) setOpenTitleKey(key)
+  }, [key, setOpenTitleKey])
+
+  // 旧行的关闭回调不能关闭刚打开的新行。搜索过滤掉当前行时也清理它。
+  const close = useCallback(() => {
+    setOpenTitleKey((current) => (current === key ? null : current))
+  }, [key, setOpenTitleKey])
+
+  useEffect(() => {
+    if (open) return close
+  }, [open, close])
+
+  // 宽度变化可从外部关闭提示，独立计时避免 Radix 跳过下一次悬停延迟。
+  useEffect(() => {
+    if (!hovering) return
+    const timer = window.setTimeout(() => {
+      setHovering(false)
+      showIfTruncated()
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [hovering, showIfTruncated])
+
+  useEffect(() => {
+    if (!hovering) return
+    // 已显示的提示由 Radix 处理 Esc。仅有截断标题待显示时，首次 Esc 留给它。
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setHovering(false)
+      const el = button.current
+      if (openTitleKey === null && el && el.scrollWidth > el.clientWidth) {
+        event.stopPropagation()
+      }
+    }
+    // 在 Radix 的 document 捕获监听器关闭旧行、触发重新渲染前取消计时。
+    window.addEventListener('keydown', cancelOnEscape, true)
+    return () => window.removeEventListener('keydown', cancelOnEscape, true)
+  }, [hovering, openTitleKey])
+
+  useEffect(() => {
+    const el = button.current
+    if (!open || !el) return
+
+    const checkWidth = () => {
+      if (el.scrollWidth <= el.clientWidth) close()
+    }
+    checkWidth()
+    const observer = new ResizeObserver(checkWidth)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [open, title, close])
+
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(show) => {
+        setHovering(false)
+        if (show) showIfTruncated()
+        else close()
+      }}
+    >
+      <TooltipTrigger
+        asChild
+        // 仅跳过 Radix 内置的悬停计时，保留聚焦、Esc 和移出处理。
+        onPointerMove={(event) => event.preventDefault()}
+        onPointerEnter={(event) => {
+          if (event.pointerType !== 'touch' && !open) setHovering(true)
+        }}
+        onPointerLeave={() => setHovering(false)}
+        onPointerDown={() => setHovering(false)}
+      >
+        <button
+          ref={button}
+          type="button"
+          className="min-w-0 flex-1 truncate text-left text-sm"
+          aria-label={t('research.target.sources.openAria', { name: title })}
+          aria-disabled={item.source_id === null || undefined}
+          onClick={(event) => {
+            if (item.source_id !== null) onOpenSource(item.source_id, event.currentTarget)
+          }}
+          data-testid="rdlens-target-source-open"
+        >
+          {title}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent
+        // 让 Radix 关闭提示，避免同一次 Esc 继续触发工作台的右栏关闭快捷键。
+        onEscapeKeyDown={(event) => event.stopPropagation()}
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        collisionPadding={8}
+        className="w-max max-w-[calc(100vw-16px)] whitespace-normal text-wrap [overflow-wrap:anywhere]"
+      >
+        {title}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 export function TargetSourcesPane({
   onOpenSource,
   scopeFocusRequest = 0,
@@ -94,6 +214,7 @@ export function TargetSourcesPane({
   } = useResearchScope()
   const requestIngest = useRequestIngest()
   const [search, setSearch] = useState('')
+  const [openTitleKey, setOpenTitleKey] = useState<string | null>(null)
   const scopeRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const selectedCount = selectedSourceIds.length + selectedNoteIds.length
@@ -403,18 +524,12 @@ export function TargetSourcesPane({
                       data-testid={`rdlens-target-source-select-${item.source_id ?? `doc-${item.document_id}-${item.document_version}`}`}
                     />
                   </CheckboxHitArea>
-                  <button
-                    type="button"
-                    className="min-w-0 flex-1 truncate text-left text-sm"
-                    aria-label={t('research.target.sources.openAria', { name: researchSourceTitle(item) })}
-                    disabled={item.source_id === null}
-                    onClick={(event) => {
-                      if (item.source_id !== null) onOpenSource(item.source_id, event.currentTarget)
-                    }}
-                    data-testid="rdlens-target-source-open"
-                  >
-                    {researchSourceTitle(item)}
-                  </button>
+                  <SourceTitleButton
+                    item={item}
+                    openTitleKey={openTitleKey}
+                    setOpenTitleKey={setOpenTitleKey}
+                    onOpenSource={onOpenSource}
+                  />
                   <span
                     className="shrink-0 text-xs"
                     style={{ color: 'var(--rdlens-ink-muted)' }}
