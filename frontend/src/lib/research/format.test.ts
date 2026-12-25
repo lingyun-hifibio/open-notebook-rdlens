@@ -80,4 +80,10 @@ describe('researchSourceTitle', () => {
     expect(researchSourceTitle({ title: '', document_id: 'doc_1' })).toBe('doc_1')
     expect(researchSourceTitle({ title: '   ', document_id: 'doc_1' })).toBe('doc_1')
   })
+
+  it('非字符串 title（契约外输入）→ 回退 document_id', () => {
+    expect(researchSourceTitle({ title: 42 as unknown as string, document_id: 'doc_1' })).toBe(
+      'doc_1',
+    )
+  })
 })

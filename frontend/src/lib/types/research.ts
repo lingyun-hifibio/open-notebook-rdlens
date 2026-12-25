@@ -47,6 +47,10 @@ export interface ResearchChunk {
 }
 
 export interface ResearchSourceDetail extends ResearchSource {
+  /**
+   * 详情响应恒包含 `title` 键（值可为 `null`）；列表侧声明为可选只是为
+   * 兼容旧 host。展示名统一走 `researchSourceTitle`，缺失时回退 `document_id`。
+   */
   title: string | null
   markdown_chunks: ResearchChunk[]
   /**

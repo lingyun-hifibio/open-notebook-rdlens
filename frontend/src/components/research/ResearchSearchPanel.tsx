@@ -742,7 +742,7 @@ export function ResearchSearchPanel({
             受理路径与终态重放携带投影；fresh 主路径不携带时如实说明"服务端
             未返回范围详情"，不猜测、不显示 stale 计数。 */}
         {(result !== null || background !== null) && (
-          <ScopeWarningSummary projection={scopeProjection} />
+          <ScopeWarningSummary projection={scopeProjection} sources={sources} />
         )}
 
         {result && (

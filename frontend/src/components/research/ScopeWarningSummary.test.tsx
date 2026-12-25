@@ -9,6 +9,7 @@ import type {
   C05ProjectionResult,
   C05ScopeWarning,
 } from '@/lib/research/c05-scope-projection'
+import type { ResearchSource } from '@/lib/types/research'
 
 /**
  * PR5（D-01 / D-14 / D-17）：范围投影与警告**有界呈现**的组件断言。
@@ -64,6 +65,19 @@ function excludedWarning(index: number, docs = 1): C05ScopeWarning {
       used_version: '',
       skipped_version: 'v9',
     })),
+  }
+}
+
+function sourceEntry(document_id: string, title?: string | null): ResearchSource {
+  return {
+    source_id: `src_${document_id}`,
+    document_id,
+    document_version: 'v1',
+    ...(title === undefined ? {} : { title }),
+    status: 'ready',
+    content_hash: null,
+    synced_at: null,
+    last_error: null,
   }
 }
 
@@ -184,6 +198,41 @@ describe('ScopeWarningSummary（D-17 有界呈现）', () => {
     expect(screen.queryByTestId('scope-warning-summary')).toBeNull()
     expect(screen.queryByTestId('scope-warning-detail')).toBeNull()
     expect(screen.queryByTestId('scope-warning-truncated')).toBeNull()
+  })
+
+  it('警告明细优先显示来源 title，缺失/空白/未命中回退 document_id', () => {
+    const warnings: C05ScopeWarning[] = [
+      {
+        code: 'stale_fallback',
+        message: 'warn-title',
+        documents: [{ document_id: 'doc_title', used_version: 'v2', skipped_version: 'v3' }],
+      },
+      {
+        code: 'stale_fallback',
+        message: 'warn-blank',
+        documents: [{ document_id: 'doc_blank', used_version: 'v2', skipped_version: 'v3' }],
+      },
+      {
+        code: 'stale_fallback',
+        message: 'warn-unknown',
+        documents: [{ document_id: 'doc_unknown', used_version: '', skipped_version: 'v9' }],
+      },
+    ]
+    const { container } = render(
+      <ScopeWarningSummary
+        projection={scopeWith(warnings)}
+        sources={[
+          sourceEntry('doc_title', 'protocol.final.pdf'),
+          sourceEntry('doc_blank', '   '),
+        ]}
+      />,
+    )
+
+    const items = container.querySelectorAll('[data-testid="scope-warning-detail"] li')
+    expect(items[0]).toHaveTextContent('warn-title (protocol.final.pdf · v2)')
+    expect(items[1]).toHaveTextContent('warn-blank (doc_blank · v2)')
+    expect(items[2]).toHaveTextContent('warn-unknown (doc_unknown · —)')
+    expect(container.textContent).not.toContain('doc_title')
   })
 
   it('detailLimit 可注入（折叠展开的上限同样受控）', () => {

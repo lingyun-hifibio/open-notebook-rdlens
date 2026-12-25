@@ -224,6 +224,24 @@ describe('SearchRecordDetail：completed v2 六分区', () => {
     )
   })
 
+  it('允许来源标题优先显示 title，缺失时回退 document_id', () => {
+    renderDetail(
+      {},
+      {
+        sources: [
+          { ...SOURCES[0], title: 'protocol.final.pdf' },
+          SOURCES[1],
+        ],
+      },
+    )
+
+    expect(screen.getByTestId('search-record-allowed-source-0').textContent).toContain(
+      'protocol.final.pdf',
+    )
+    expect(screen.getByTestId('search-record-allowed-source-0').textContent).not.toContain('doc_a')
+    expect(screen.getByTestId('search-record-allowed-source-1').textContent).toContain('doc_b')
+  })
+
   it('命中项按 (document_version, chunk_id) 标记已引用/未引用（不跨版本/不跨 chunk）', () => {
     renderDetail()
     expect(screen.getByTestId('search-record-hit-cited-0').textContent).toBe(

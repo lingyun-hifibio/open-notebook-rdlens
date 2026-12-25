@@ -78,5 +78,5 @@ export function researchSourceTitle(source: {
   readonly document_id: string
 }): string {
   const title = source.title
-  return title && title.trim() ? title : source.document_id
+  return typeof title === 'string' && title.trim() ? title : source.document_id
 }
