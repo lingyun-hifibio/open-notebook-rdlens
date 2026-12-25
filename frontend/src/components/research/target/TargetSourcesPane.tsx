@@ -68,24 +68,39 @@ function SourceTitleButton({
   const { t } = useTranslation()
   const title = researchSourceTitle(item)
   const button = useRef<HTMLButtonElement>(null)
-  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(false)
+  const [truncated, setTruncated] = useState(false)
+
+  // 完整标题不启动 Radix 计时，避免消耗下一次悬停的延迟。
+  function skipIfVisible(event: React.SyntheticEvent) {
+    const el = button.current
+    if (el && el.scrollWidth <= el.clientWidth) event.preventDefault()
+  }
+
+  useEffect(() => {
+    const el = button.current
+    if (!active || !el) return
+
+    const measure = () => setTruncated(el.scrollWidth > el.clientWidth)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [active, title])
 
   return (
     <Tooltip
       delayDuration={300}
-      open={open}
-      onOpenChange={(show) => {
-        const el = button.current
-        setOpen(show && !!el && el.scrollWidth > el.clientWidth)
-      }}
+      onOpenChange={setActive}
+      disableHoverableContent={!truncated}
     >
-      <TooltipTrigger asChild>
+      <TooltipTrigger asChild onPointerMove={skipIfVisible} onFocus={skipIfVisible}>
         <button
           ref={button}
           type="button"
           className="min-w-0 flex-1 truncate text-left text-sm"
           aria-label={t('research.target.sources.openAria', { name: title })}
-          disabled={item.source_id === null}
+          aria-disabled={item.source_id === null || undefined}
           onClick={(event) => {
             if (item.source_id !== null) onOpenSource(item.source_id, event.currentTarget)
           }}
@@ -94,15 +109,17 @@ function SourceTitleButton({
           {title}
         </button>
       </TooltipTrigger>
-      <TooltipContent
-        side="bottom"
-        align="start"
-        sideOffset={6}
-        collisionPadding={8}
-        className="w-max max-w-[calc(100vw-16px)] whitespace-normal text-wrap [overflow-wrap:anywhere]"
-      >
-        {title}
-      </TooltipContent>
+      {active && truncated && (
+        <TooltipContent
+          side="bottom"
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+          className="w-max max-w-[calc(100vw-16px)] whitespace-normal text-wrap [overflow-wrap:anywhere]"
+        >
+          {title}
+        </TooltipContent>
+      )}
     </Tooltip>
   )
 }
