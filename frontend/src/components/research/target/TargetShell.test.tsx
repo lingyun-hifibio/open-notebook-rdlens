@@ -1661,10 +1661,16 @@ describe('左资料栏（UI-04，§5.3）', () => {
       return button
     }
 
+    function expectClosed(button: HTMLElement) {
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      expect(button).toHaveAttribute('data-state', 'closed')
+      expect(button).not.toHaveAttribute('aria-describedby')
+    }
+
     it('标题恰好放下时聚焦不显示提示', () => {
       const button = titleButton(200)
       act(() => button.focus())
-      expect(screen.queryByRole('tooltip')).toBeNull()
+      expectClosed(button)
     })
 
     it('截断时聚焦显示全名，Esc 关闭并保留焦点', () => {
@@ -1679,12 +1685,14 @@ describe('左资料栏（UI-04，§5.3）', () => {
     it('完整标题悬停后收窄侧栏，再次悬停仍需等待 300ms', () => {
       const button = titleButton(200)
       vi.useFakeTimers()
+      fireEvent.pointerOver(button, { relatedTarget: document.body })
       fireEvent.pointerMove(button, { pointerType: 'mouse' })
       act(() => vi.advanceTimersByTime(300))
       expect(screen.queryByRole('tooltip')).toBeNull()
       expect(button).toHaveAttribute('data-state', 'closed')
-      fireEvent.pointerLeave(button)
+      fireEvent.pointerOut(button, { relatedTarget: document.body })
       Object.defineProperty(button, 'clientWidth', { value: 100 })
+      fireEvent.pointerOver(button, { relatedTarget: document.body })
       fireEvent.pointerMove(button, { pointerType: 'mouse' })
       act(() => vi.advanceTimersByTime(299))
       expect(screen.queryByRole('tooltip')).toBeNull()
@@ -1692,14 +1700,39 @@ describe('左资料栏（UI-04，§5.3）', () => {
       expect(screen.getByRole('tooltip').textContent).toBe(button.textContent)
     })
 
-    it('保持焦点时加宽侧栏，标题完整可见后隐藏提示', () => {
+    it('悬停中途离开取消计时，重新进入后从头等待', () => {
       const button = titleButton(100)
+      vi.useFakeTimers()
+      fireEvent.pointerOver(button, { relatedTarget: document.body })
+      act(() => vi.advanceTimersByTime(150))
+      fireEvent.pointerOut(button, { relatedTarget: document.body })
+      act(() => vi.advanceTimersByTime(300))
+      expectClosed(button)
+      fireEvent.pointerOver(button, { relatedTarget: document.body })
+      act(() => vi.advanceTimersByTime(299))
+      expectClosed(button)
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.getByRole('tooltip').textContent).toBe(button.textContent)
+    })
+
+    it('保持焦点时加宽侧栏关闭提示，Esc 后收窄不会自行重开', () => {
+      const button = titleButton(100)
+      function resize(width: number) {
+        Object.defineProperty(button, 'clientWidth', { value: width })
+        act(() => [...observers].forEach((observer) => observer.resize(button)))
+      }
+
       act(() => button.focus())
       expect(screen.getByRole('tooltip')).toBeInTheDocument()
-      Object.defineProperty(button, 'clientWidth', { value: 200 })
-      act(() => [...observers].forEach((observer) => observer.resize(button)))
+      resize(200)
       expect(button).toHaveFocus()
-      expect(screen.queryByRole('tooltip')).toBeNull()
+      expectClosed(button)
+      fireEvent.keyDown(button, { key: 'Escape' })
+      resize(100)
+      expectClosed(button)
+      act(() => button.blur())
+      act(() => button.focus())
+      expect(screen.getByRole('tooltip')).toBeInTheDocument()
     })
 
     it('无 source_id 时仍能聚焦查看全名，点击不会打开预览', () => {

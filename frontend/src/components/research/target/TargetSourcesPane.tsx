@@ -68,33 +68,50 @@ function SourceTitleButton({
   const { t } = useTranslation()
   const title = researchSourceTitle(item)
   const button = useRef<HTMLButtonElement>(null)
-  const [active, setActive] = useState(false)
-  const [truncated, setTruncated] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [hovering, setHovering] = useState(false)
 
-  // 完整标题不启动 Radix 计时，避免消耗下一次悬停的延迟。
-  function skipIfVisible(event: React.SyntheticEvent) {
+  function showIfTruncated() {
     const el = button.current
-    if (el && el.scrollWidth <= el.clientWidth) event.preventDefault()
+    setOpen(!!el && el.scrollWidth > el.clientWidth)
   }
+
+  // 宽度变化可从外部关闭提示，独立计时避免 Radix 跳过下一次悬停延迟。
+  useEffect(() => {
+    if (!hovering) return
+    const timer = window.setTimeout(showIfTruncated, 300)
+    return () => window.clearTimeout(timer)
+  }, [hovering])
 
   useEffect(() => {
     const el = button.current
-    if (!active || !el) return
+    if (!open || !el) return
 
-    const measure = () => setTruncated(el.scrollWidth > el.clientWidth)
-    measure()
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver(() => {
+      if (el.scrollWidth <= el.clientWidth) setOpen(false)
+    })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [active, title])
+  }, [open])
 
   return (
     <Tooltip
-      delayDuration={300}
-      onOpenChange={setActive}
-      disableHoverableContent={!truncated}
+      open={open}
+      onOpenChange={(show) => {
+        setHovering(false)
+        if (show) showIfTruncated()
+        else setOpen(false)
+      }}
     >
-      <TooltipTrigger asChild onPointerMove={skipIfVisible} onFocus={skipIfVisible}>
+      <TooltipTrigger
+        asChild
+        onPointerMove={(event) => event.preventDefault()}
+        onPointerEnter={(event) => {
+          if (event.pointerType !== 'touch' && !open) setHovering(true)
+        }}
+        onPointerLeave={() => setHovering(false)}
+        onPointerDown={() => setHovering(false)}
+      >
         <button
           ref={button}
           type="button"
@@ -109,17 +126,15 @@ function SourceTitleButton({
           {title}
         </button>
       </TooltipTrigger>
-      {active && truncated && (
-        <TooltipContent
-          side="bottom"
-          align="start"
-          sideOffset={6}
-          collisionPadding={8}
-          className="w-max max-w-[calc(100vw-16px)] whitespace-normal text-wrap [overflow-wrap:anywhere]"
-        >
-          {title}
-        </TooltipContent>
-      )}
+      <TooltipContent
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        collisionPadding={8}
+        className="w-max max-w-[calc(100vw-16px)] whitespace-normal text-wrap [overflow-wrap:anywhere]"
+      >
+        {title}
+      </TooltipContent>
     </Tooltip>
   )
 }
