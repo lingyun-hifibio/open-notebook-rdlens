@@ -17,7 +17,7 @@ import type { ResearchNote, ResearchSource, ResearchSourceStatus } from '@/lib/t
 /**
  * UI-04 左资料栏（W1 #1104；UI 规格 v1 §5.3）。
  *
- * - 固定 282px、独立滚动（宽度与滚动由 shell 负责，本组件只渲染内容）；
+ * - 宽度由 shell 负责（默认 282px，可调 240–480px，2026-12-25 增补），独立滚动；
  * - 标题「资料」+ 添加入口（复用 `useRequestIngest` 宿主入库对话框，不重复
  *   实现上传/访问校验）；
  * - 搜索框：本地过滤当前项目资料与笔记；无匹配显示空态 + 清除搜索（不留白）；
