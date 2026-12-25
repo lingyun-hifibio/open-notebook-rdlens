@@ -7,7 +7,7 @@ import {
 
 // 左栏可调宽度（2026-12-25 增补）：localStorage 持久化的读写与容错。
 // 组件挂载时读一次、操作结束时写一次；存储层只做数值合法性校验，
-// 范围夹紧（240–480 与中央列 ≥640）由 target-layout.ts 负责。
+// 范围夹紧（240–640 与中央列 ≥640）由 target-layout.ts 负责。
 
 beforeEach(() => {
   window.localStorage.clear()

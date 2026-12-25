@@ -86,33 +86,33 @@ describe('resolveTargetLayout（§3.3）', () => {
 })
 
 describe('左栏可调宽度（2026-12-25 增补 §3.2/§3.3）', () => {
-  it('常量：默认 282 / 最小 240 / 最大 480', () => {
+  it('常量：默认 282 / 最小 240 / 最大 640', () => {
     expect(TARGET_LEFT_PANE_WIDTH).toBe(282)
     expect(TARGET_LEFT_PANE_MIN_WIDTH).toBe(240)
-    expect(TARGET_LEFT_PANE_MAX_WIDTH).toBe(480)
+    expect(TARGET_LEFT_PANE_MAX_WIDTH).toBe(640)
   })
 
   it('默认输入与既有布局一致：leftPaneWidth=282，1024 无右栏上限 384', () => {
     const layout = resolveTargetLayout({ breakpoint: 'compact', rightPaneOpen: false })
     expect(layout.leftPaneWidth).toBe(282)
     expect(layout.leftPaneMinWidth).toBe(240)
-    // 1024 − 640 = 384，比全局上限 480 更紧
+    // 1024 − 640 = 384，比全局上限 640 更紧
     expect(layout.leftPaneMaxWidth).toBe(384)
     expect(layout.centerColumnWidth).toBe(742)
   })
 
-  it('期望宽度在 240–480 内直接生效：视口 1440 宽屏、无右栏', () => {
+  it('期望宽度在 240–640 内直接生效：视口 1440 宽屏、无右栏', () => {
     const layout = resolveTargetLayout({
       breakpoint: 'wide',
       rightPaneOpen: false,
       viewportWidth: 1440,
-      leftPaneWidth: 400,
+      leftPaneWidth: 560,
     })
-    expect(layout.leftPaneWidth).toBe(400)
-    expect(layout.centerColumnWidth).toBe(1040)
+    expect(layout.leftPaneWidth).toBe(560)
+    expect(layout.centerColumnWidth).toBe(880)
   })
 
-  it('越界期望宽度夹紧到 240 / 480', () => {
+  it('越界期望宽度夹紧到 240 / 640', () => {
     const small = resolveTargetLayout({
       breakpoint: 'wide',
       rightPaneOpen: false,
@@ -126,7 +126,7 @@ describe('左栏可调宽度（2026-12-25 增补 §3.2/§3.3）', () => {
       viewportWidth: 1440,
       leftPaneWidth: 999,
     })
-    expect(large.leftPaneWidth).toBe(480)
+    expect(large.leftPaneWidth).toBe(640)
   })
 
   it('非有限期望宽度回落默认 282；有限越界值夹紧（0/负数 → 240）', () => {
@@ -186,23 +186,23 @@ describe('左栏可调宽度（2026-12-25 增补 §3.2/§3.3）', () => {
     expect(layout.centerColumnWidth).toBe(640)
   })
 
-  it('compact + 右栏打开：左栏临时收起，不占宽度且上限保持 480（不按隐藏夹紧）', () => {
+  it('compact + 右栏打开：左栏临时收起，不占宽度且上限保持 640（不按隐藏夹紧）', () => {
     const layout = resolveTargetLayout({
       breakpoint: 'compact',
       rightPaneOpen: true,
       viewportWidth: 1024,
-      leftPaneWidth: 480,
+      leftPaneWidth: 640,
     })
     expect(layout.leftPaneVisible).toBe(false)
-    expect(layout.leftPaneMaxWidth).toBe(480)
-    expect(layout.leftPaneWidth).toBe(480)
+    expect(layout.leftPaneMaxWidth).toBe(640)
+    expect(layout.leftPaneWidth).toBe(640)
     expect(layout.centerColumnWidth).toBe(669)
   })
 
   it('任意视口/右栏组合：中央列始终 ≥640（下限 240 兜底）', () => {
     for (const viewportWidth of [1024, 1100, 1200, 1279, 1280, 1366, 1440, 1600, 1920]) {
       for (const rightPaneOpen of [false, true]) {
-        for (const leftPaneWidth of [240, 282, 360, 480]) {
+        for (const leftPaneWidth of [240, 282, 360, 480, 560, 640]) {
           const layout = resolveTargetLayout({
             breakpoint: viewportWidth >= TARGET_THREE_COLUMN_VIEWPORT ? 'wide' : 'compact',
             rightPaneOpen,
