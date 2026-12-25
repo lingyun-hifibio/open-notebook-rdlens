@@ -10,10 +10,16 @@
  *   ≥1280 三栏；≥1600 固定侧栏、正文列限宽居中。
  * - §3.3：中央列宽 = 视口宽 − 左栏（若显示）− 右栏（若打开）；中央列最小
  *   可读宽度 640px；三栏阈值 = 282 + 640 + 355 = 1277 → 1280。
+ * - §3.2/§3.3（2026-12-25 左栏可调宽度增补）：左栏默认 282px、可调
+ *   240–480px，且任何状态下中央列 ≥640px（上限随视口与右栏打开夹紧）。
  */
 
-/** §3.2 左资料栏宽度（UI-04，固定）。 */
+/** §3.2 左资料栏默认宽度（UI-04）。 */
 export const TARGET_LEFT_PANE_WIDTH = 282
+/** §3.2/§3.3 左资料栏可调宽度下限（2026-12-25 增补）。 */
+export const TARGET_LEFT_PANE_MIN_WIDTH = 240
+/** §3.2/§3.3 左资料栏可调宽度上限（2026-12-25 增补）。 */
+export const TARGET_LEFT_PANE_MAX_WIDTH = 480
 /** §3.2 右栏宽度（UI-12，固定）。 */
 export const TARGET_RIGHT_PANE_WIDTH = 355
 /** §3.3 中央列最小可读宽度。 */
@@ -36,6 +42,11 @@ export interface TargetLayoutInput {
    * 1440 等宽视口得到正确的中央列宽度（F19）。
    */
   viewportWidth?: number
+  /**
+   * 用户期望的左资料栏宽度（px，可调 240–480；缺省/非有限时回落默认 282，有限越界夹紧）。
+   * 生效宽度按当前视口与右栏状态夹紧后返回为 `leftPaneWidth`。
+   */
+  leftPaneWidth?: number
 }
 
 export interface TargetLayout {
@@ -46,6 +57,12 @@ export interface TargetLayout {
   leftPaneTemporarilyCollapsed: boolean
   /** 右栏是否显示 */
   rightPaneVisible: boolean
+  /** 生效的左资料栏宽度（已按当前视口与右栏约束夹紧；默认 282） */
+  leftPaneWidth: number
+  /** 当前约束下左资料栏最小宽度 */
+  leftPaneMinWidth: number
+  /** 当前约束下左资料栏最大宽度（保证中央列 ≥640px） */
+  leftPaneMaxWidth: number
   /** 由规格推导的中央列可用宽度（含中央列最小宽兜底） */
   centerColumnWidth: number
   /** 中央列是否达到最小可读宽度（未达时不做三栏/不裁切正文） */
@@ -67,21 +84,39 @@ export function targetBreakpointForWidth(viewportWidth: number): TargetBreakpoin
  *
  * - compact + 右栏打开：左栏收起（不占宽度），右栏 355，中央自适应；
  * - compact + 右栏关闭 / wide 任意：左栏显示（wide 右栏打开时三栏并排）。
+ * - 左栏可见时生效宽度夹紧到 [240, min(480, 视口 − 右栏 − 640)]；隐藏时
+ *   上限保持 480（不按中央列夹紧，避免隐藏期间覆盖用户期望值）。
  */
 export function resolveTargetLayout(input: TargetLayoutInput): TargetLayout {
   const { breakpoint, rightPaneOpen } = input
   const leftPaneTemporarilyCollapsed = breakpoint === 'compact' && rightPaneOpen
   const leftPaneVisible = !leftPaneTemporarilyCollapsed
   const rightPaneVisible = rightPaneOpen
+  // 视口宽度取整后再推导：`window.innerWidth` 是整数，但纯函数调用方可能传小数；
+  // 取整可保证上限、生效宽度与中央列宽度全部为整数（aria-valuenow ≤ aria-valuemax）。
   const viewport =
     input.viewportWidth !== undefined && Number.isFinite(input.viewportWidth) && input.viewportWidth > 0
-      ? input.viewportWidth
+      ? Math.floor(input.viewportWidth)
       : breakpoint === 'wide'
         ? TARGET_THREE_COLUMN_VIEWPORT
         : TARGET_MIN_VIEWPORT
+  const leftPaneMinWidth = TARGET_LEFT_PANE_MIN_WIDTH
+  const leftPaneMaxWidth = leftPaneVisible
+    ? Math.max(
+        TARGET_LEFT_PANE_MIN_WIDTH,
+        Math.min(
+          TARGET_LEFT_PANE_MAX_WIDTH,
+          viewport - (rightPaneVisible ? TARGET_RIGHT_PANE_WIDTH : 0) - TARGET_CENTER_MIN_WIDTH,
+        ),
+      )
+    : TARGET_LEFT_PANE_MAX_WIDTH
+  const leftPaneWidth = clampTargetLeftPaneWidth(input.leftPaneWidth, {
+    leftPaneMinWidth,
+    leftPaneMaxWidth,
+  })
   const available =
     viewport -
-    (leftPaneVisible ? TARGET_LEFT_PANE_WIDTH : 0) -
+    (leftPaneVisible ? leftPaneWidth : 0) -
     (rightPaneVisible ? TARGET_RIGHT_PANE_WIDTH : 0)
   const centerColumnWidth = Math.max(available, TARGET_CENTER_MIN_WIDTH)
   return {
@@ -89,10 +124,29 @@ export function resolveTargetLayout(input: TargetLayoutInput): TargetLayout {
     leftPaneVisible,
     leftPaneTemporarilyCollapsed,
     rightPaneVisible,
+    leftPaneWidth,
+    leftPaneMinWidth,
+    leftPaneMaxWidth,
     centerColumnWidth,
     centerColumnMinMet: available >= TARGET_CENTER_MIN_WIDTH,
     composerShowsCompactScope: breakpoint === 'compact' && rightPaneOpen,
   }
+}
+
+/**
+ * 把期望左栏宽度夹紧到当前布局允许范围。
+ *
+ * - 缺省 / 非有限数（undefined、NaN、±Infinity）回落默认 282；
+ * - 有限数一律夹紧（包括拖拽越过左缘产生的 0 或负值 → 夹到下限 240）；
+ *   存储层已把非法字符串/非正数读成 undefined，因此负值只来自拖拽过程。
+ */
+export function clampTargetLeftPaneWidth(
+  requested: number | undefined,
+  layout: Pick<TargetLayout, 'leftPaneMinWidth' | 'leftPaneMaxWidth'>,
+): number {
+  const base =
+    requested !== undefined && Number.isFinite(requested) ? requested : TARGET_LEFT_PANE_WIDTH
+  return Math.round(Math.min(Math.max(base, layout.leftPaneMinWidth), layout.leftPaneMaxWidth))
 }
 
 // ---------------------------------------------------------------------------

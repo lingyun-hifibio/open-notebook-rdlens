@@ -1,6 +1,10 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent,
+} from 'react'
 
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { translateOrFallback } from '@/lib/locales/translate-or-fallback'
@@ -62,17 +66,26 @@ import {
   type TargetReaderOpenRequest,
 } from './target-reader-state'
 import {
+  TARGET_LEFT_PANE_WIDTH,
   TARGET_MIN_VIEWPORT,
   TARGET_THREE_COLUMN_VIEWPORT,
+  clampTargetLeftPaneWidth,
   resolveTargetLayout,
   targetBreakpointForWidth,
 } from './target-layout'
+import {
+  readStoredTargetLeftPaneWidth,
+  writeStoredTargetLeftPaneWidth,
+} from './target-left-pane-storage'
 import {
   TARGET_RIGHT_PANE_TITLE_KEYS,
   type TargetCenterView,
   type TargetCitationPreview,
   type TargetRightPaneKind,
 } from './target-types'
+
+/** 左栏分隔条键盘步进（§3.2 左栏可调宽度：←/→ 每次 16px）。 */
+const LEFT_PANE_RESIZE_STEP = 16
 
 /** 实际视口宽度（F19：中央列宽度/内边距按真实宽度推导，不止断点下限）。 */
 function useViewportWidth(): number {
@@ -130,11 +143,13 @@ export function closeHistoryThenJump(
 /**
  * 目标工作台壳（W1 #1104；UI 规格 v1 §2.2/§3/§5/§7）。
  *
- * 布局：UI-02 顶栏（72px）＋ UI-04 左资料栏（282px）＋ UI-07 中央对话 ＋
- * UI-12 按需右栏（355px，默认收起）。断点：
+ * 布局：UI-02 顶栏（72px）＋ UI-04 左资料栏（默认 282px，可调 240–480px，
+ * 2026-12-25）＋ UI-07 中央对话 ＋ UI-12 按需右栏（355px，默认收起）。断点：
  * - 1024–1279：右栏打开时左栏**临时收起**（状态保留），关闭后恢复左栏；
  * - ≥1280：三栏并排，左栏不收起；
  * - 中央列最小 640px；页面无横向滚动。
+ * - 左栏右缘分隔条：拖拽 / ←→（16px）/ Home·End / 双击复位 282px，
+ *   宽度写入 localStorage；左栏收起时不渲染分隔条。
  *
  * 键盘：跳过链接 → 输入区；右栏打开焦点进面板标题/关闭，`Esc` 关闭并
  * 焦点返回触发控件（A11Y-02，含 citation/source 预览与 compact 左栏恢复，
@@ -257,6 +272,10 @@ function TargetShellBody({
     : targetBreakpointForWidth(viewportWidth)
 
   const [rightPane, setRightPane] = useState<TargetRightPaneKind | null>(null)
+  // —— 2026-12-25 左栏可调宽度：用户期望宽度（localStorage 记忆，缺省回落 282） ——
+  const [leftPaneWidthWanted, setLeftPaneWidthWanted] = useState<number | undefined>(() =>
+    readStoredTargetLeftPaneWidth(),
+  )
   const [citationPreview, setCitationPreview] = useState<TargetCitationPreview | null>(null)
   const [sourcePreviewId, setSourcePreviewId] = useState<string | null>(null)
   /** W2 #1077（计划 §2.3-3）：引用跳转的 `page_idx` 作为资料预览的初始页提示；
@@ -451,7 +470,137 @@ function TargetShellBody({
     breakpoint,
     rightPaneOpen: rightPane !== null,
     viewportWidth,
+    leftPaneWidth: leftPaneWidthWanted,
   })
+
+  // —— 2026-12-25 左栏可调宽度：约束由 resolveTargetLayout 统一夹紧；这里只
+  // 记录用户期望宽度，仅在操作结束时把生效宽度写入 localStorage（视口收缩
+  // 只夹紧生效宽度，不覆盖已保存的期望值）。 ——
+  const leftPaneDragRef = useRef<{
+    pointerId: number
+    startX: number
+    startWidth: number
+    lastWidth: number
+    /** 拖拽期间生效宽度是否曾偏离起始值；false 的结束事件不写存储（零位移单击/在夹紧上限外拖拽）。 */
+    changed: boolean
+  } | null>(null)
+  const leftPaneDragBodyStyleRef = useRef<{ cursor: string; userSelect: string } | null>(null)
+  const leftPaneDragWindowCleanupRef = useRef<(() => void) | null>(null)
+
+  /**
+   * 结束/中断当前拖拽：移除窗口级兜底监听、恢复 body 原样式并清空拖拽状态。
+   * 是否把宽度写回存储由调用方决定。
+   */
+  const clearLeftPaneDrag = useCallback((): void => {
+    leftPaneDragRef.current = null
+    leftPaneDragWindowCleanupRef.current?.()
+    leftPaneDragWindowCleanupRef.current = null
+    const saved = leftPaneDragBodyStyleRef.current
+    if (saved !== null && typeof document !== 'undefined') {
+      leftPaneDragBodyStyleRef.current = null
+      document.body.style.cursor = saved.cursor
+      document.body.style.userSelect = saved.userSelect
+    }
+  }, [])
+
+  const applyLeftPaneWidth = (requested: number, persist: boolean): void => {
+    const clamped = clampTargetLeftPaneWidth(requested, layout)
+    setLeftPaneWidthWanted(clamped)
+    if (persist) writeStoredTargetLeftPaneWidth(clamped)
+  }
+
+  const handleLeftPanePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) return
+    // 活动拖拽保护：多指针/手写笔场景下第二个 pointerdown 不劫持当前拖拽。
+    if (leftPaneDragRef.current !== null) return
+    event.preventDefault()
+    // preventDefault 会跳过默认的“按下聚焦”；拖拽后用方向键调整要求焦点留在分隔条。
+    event.currentTarget.focus({ preventScroll: true })
+    const startWidth = layout.leftPaneWidth
+    leftPaneDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth,
+      lastWidth: startWidth,
+      changed: false,
+    }
+    const pointerId = event.pointerId
+    // 窗口级兜底：指针捕获不可用或分隔条在拖拽中途卸载时，松手/取消仍能清理状态。
+    if (typeof window !== 'undefined') {
+      const endFromWindow = (windowEvent: PointerEvent): void => {
+        if (windowEvent.pointerId !== pointerId) return
+        const drag = leftPaneDragRef.current
+        if (drag === null || drag.pointerId !== pointerId) return
+        const { changed, lastWidth } = drag
+        clearLeftPaneDrag()
+        if (changed) applyLeftPaneWidth(lastWidth, true)
+      }
+      window.addEventListener('pointerup', endFromWindow)
+      window.addEventListener('pointercancel', endFromWindow)
+      leftPaneDragWindowCleanupRef.current = () => {
+        window.removeEventListener('pointerup', endFromWindow)
+        window.removeEventListener('pointercancel', endFromWindow)
+      }
+    }
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+    } catch {
+      // jsdom/旧浏览器不支持指针捕获：仍由窗口级 pointerup/pointercancel 兜底结束拖拽。
+    }
+    if (typeof document !== 'undefined' && leftPaneDragBodyStyleRef.current === null) {
+      leftPaneDragBodyStyleRef.current = {
+        cursor: document.body.style.cursor,
+        userSelect: document.body.style.userSelect,
+      }
+      document.body.style.cursor = 'col-resize'
+      document.body.style.userSelect = 'none'
+    }
+  }
+
+  const handleLeftPanePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = leftPaneDragRef.current
+    if (drag === null || drag.pointerId !== event.pointerId) return
+    const next = clampTargetLeftPaneWidth(drag.startWidth + (event.clientX - drag.startX), layout)
+    // 在夹紧上限外拖拽：生效宽度没有变化，不更新期望宽度（保留用户已保存的值）。
+    if (next === drag.startWidth && !drag.changed) return
+    if (next !== drag.startWidth) drag.changed = true
+    drag.lastWidth = next
+    setLeftPaneWidthWanted(next)
+  }
+
+  const handleLeftPanePointerEnd = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = leftPaneDragRef.current
+    if (drag === null || drag.pointerId !== event.pointerId) return
+    try {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture?.(event.pointerId)
+      }
+    } catch {
+      // 捕获不可用时忽略。
+    }
+    const { changed, lastWidth } = drag
+    clearLeftPaneDrag()
+    if (changed) applyLeftPaneWidth(lastWidth, true)
+  }
+
+  const handleLeftPaneResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    let requested: number
+    if (event.key === 'ArrowLeft') requested = layout.leftPaneWidth - LEFT_PANE_RESIZE_STEP
+    else if (event.key === 'ArrowRight') requested = layout.leftPaneWidth + LEFT_PANE_RESIZE_STEP
+    else if (event.key === 'Home') requested = layout.leftPaneMinWidth
+    else if (event.key === 'End') requested = layout.leftPaneMaxWidth
+    else return
+    event.preventDefault()
+    applyLeftPaneWidth(requested, true)
+  }
+
+  // 分隔条在拖拽过程中被卸载（视口跨断点 / 右栏打开导致左栏临时收起）：中断拖拽
+  // 并恢复样式，不把中途宽度写回（隐藏期间不覆盖用户期望值）。
+  useEffect(() => {
+    if (!layout.leftPaneVisible) clearLeftPaneDrag()
+  }, [layout.leftPaneVisible, clearLeftPaneDrag])
+
+  useEffect(() => () => clearLeftPaneDrag(), [clearLeftPaneDrag])
 
   // —— F4/BEH-03：空 selected 同时阻断 composer 与证据搜索/比较 ——
   const scopeSnapshot = scopeApi.getSnapshot()
@@ -869,6 +1018,7 @@ function TargetShellBody({
       data-testid="rdlens-target-shell"
       data-breakpoint={breakpoint}
       data-center-width={layout.centerColumnWidth}
+      data-left-pane-width={layout.leftPaneWidth}
       data-right-pane-open={rightPane !== null ? 'true' : undefined}
       data-left-pane-collapsed={layout.leftPaneTemporarilyCollapsed ? 'true' : undefined}
     >
@@ -929,10 +1079,14 @@ function TargetShellBody({
         <aside
           aria-label={t('research.target.a11y.sources')}
           aria-hidden={layout.leftPaneVisible ? undefined : true}
-          className={`h-full min-h-0 w-[282px] shrink-0 flex-col border-r ${
+          className={`relative h-full min-h-0 max-w-full shrink-0 flex-col border-r ${
             layout.leftPaneVisible ? 'flex' : 'hidden'
           }`}
-          style={{ borderColor: 'var(--rdlens-line)', backgroundColor: 'var(--rdlens-surface-subtle)' }}
+          style={{
+            width: layout.leftPaneWidth,
+            borderColor: 'var(--rdlens-line)',
+            backgroundColor: 'var(--rdlens-surface-subtle)',
+          }}
           data-testid="rdlens-target-sources-aside"
         >
           <TargetSourcesPane
@@ -941,6 +1095,26 @@ function TargetShellBody({
             purposeInferenceAvailable={conversation.purposeInferenceAvailable}
             onSetWorkPurpose={conversation.setWorkPurpose}
           />
+          {layout.leftPaneVisible && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t('research.layout.resizeSource')}
+              aria-valuemin={layout.leftPaneMinWidth}
+              aria-valuemax={layout.leftPaneMaxWidth}
+              aria-valuenow={layout.leftPaneWidth}
+              tabIndex={0}
+              data-testid="rdlens-target-left-pane-resize"
+              className="absolute inset-y-0 right-[-4px] z-10 w-2 cursor-col-resize touch-none select-none outline-none after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:bg-transparent hover:after:bg-[var(--rdlens-evidence)] focus-visible:after:bg-[var(--rdlens-evidence)]"
+              onPointerDown={handleLeftPanePointerDown}
+              onPointerMove={handleLeftPanePointerMove}
+              onPointerUp={handleLeftPanePointerEnd}
+              onPointerCancel={handleLeftPanePointerEnd}
+              onLostPointerCapture={handleLeftPanePointerEnd}
+              onKeyDown={handleLeftPaneResizeKeyDown}
+              onDoubleClick={() => applyLeftPaneWidth(TARGET_LEFT_PANE_WIDTH, true)}
+            />
+          )}
         </aside>
 
         <main

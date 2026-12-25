@@ -2946,3 +2946,348 @@ describe('#1718 PR-1 统一顶栏与宿主顶栏协议显示', () => {
     expect(setTopbarAvailable).toHaveBeenLastCalledWith(false)
   })
 })
+
+describe('左栏可调宽度（2026-12-25 增补 §3.2/§3.3）', () => {
+  const STORAGE_KEY = 'rdlens.research.target.left-pane-width'
+  let originalInnerWidth = 1024
+
+  beforeEach(() => {
+    originalInnerWidth = window.innerWidth
+  })
+
+  afterEach(() => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth })
+  })
+
+  function useViewport(width: number): void {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+  }
+
+  function pointerEvent(
+    type: string,
+    init: { pointerId?: number; button?: number; clientX?: number } = {},
+  ): Event {
+    // jsdom 没有 PointerEvent：fireEvent.pointerDown 走通用 Event 构造器会丢掉
+    // clientX/pointerId；这里手工构造 Event 再补齐 React 合成事件读取的字段。
+    const event = new Event(type, { bubbles: true, cancelable: true })
+    Object.assign(event, { pointerId: 1, button: 0, clientX: 0, ...init })
+    return event
+  }
+
+  const shell = () => screen.getByTestId('rdlens-target-shell')
+  const aside = () => screen.getByTestId('rdlens-target-sources-aside')
+
+  it('默认 282px 并渲染可聚焦分隔条（role=separator + aria 值），不再使用固定 w-[282px]', () => {
+    renderShell()
+    expect(shell()).toHaveAttribute('data-left-pane-width', '282')
+    expect(aside()).toHaveStyle({ width: '282px' })
+    expect(aside().className).not.toContain('w-[282px]')
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    expect(handle).toHaveAttribute('role', 'separator')
+    expect(handle).toHaveAttribute('aria-orientation', 'vertical')
+    expect(handle).toHaveAttribute('aria-label', 'research.layout.resizeSource')
+    expect(handle).toHaveAttribute('aria-valuemin', '240')
+    // 默认 jsdom 视口 1024 + compact 无右栏：上限 = 1024 − 640 = 384
+    expect(handle).toHaveAttribute('aria-valuemax', '384')
+    expect(handle).toHaveAttribute('aria-valuenow', '282')
+    expect(handle).toHaveAttribute('tabindex', '0')
+    expect(handle.className).toContain('cursor-col-resize')
+    handle.focus()
+    expect(handle).toHaveFocus()
+  })
+
+  it('拖拽分隔条实时调整左栏宽度，pointerup 才写入 localStorage', () => {
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    expect(document.body.style.cursor).toBe('col-resize')
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 560 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '342')
+    expect(aside()).toHaveStyle({ width: '342px' })
+    expect(shell()).toHaveAttribute('data-center-width', '682')
+    // 拖拽过程中不落盘
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
+    fireEvent(handle, pointerEvent('pointerup', { clientX: 560 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('342')
+    expect(document.body.style.cursor).toBe('')
+    // 结束后的 pointermove 不再生效
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 700 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '342')
+  })
+
+  it('拖拽夹紧到 240–480 且中央列 ≥640（1024 无右栏上限 384）', () => {
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 900 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '384')
+    expect(shell()).toHaveAttribute('data-center-width', '640')
+    fireEvent(handle, pointerEvent('pointerup', { clientX: 900 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('384')
+
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 0 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '240')
+    expect(handle).toHaveAttribute('aria-valuenow', '240')
+    fireEvent(handle, pointerEvent('pointerup', { clientX: 0 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('240')
+  })
+
+  it('非主键按下 / pointerId 不匹配的事件被忽略，不中断活动拖拽', () => {
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(handle, pointerEvent('pointerdown', { button: 2, clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { button: 2, clientX: 600 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '282')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { pointerId: 2, clientX: 600 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '282')
+    // 非活动指针的 pointerup 不结束拖拽：随后活动指针的移动仍生效
+    fireEvent(handle, pointerEvent('pointerup', { pointerId: 2, clientX: 600 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 520 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '302')
+    fireEvent(handle, pointerEvent('pointerup', { clientX: 520 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 600 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '302')
+  })
+
+  it('键盘：←/→ 步进 16px，Home/End 到最小/最大，越界不再变化，逐步持久化', () => {
+    useViewport(1440)
+    media.wide = true
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    handle.focus()
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(shell()).toHaveAttribute('data-left-pane-width', '298')
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('298')
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(shell()).toHaveAttribute('data-left-pane-width', '282')
+    fireEvent.keyDown(handle, { key: 'Home' })
+    expect(shell()).toHaveAttribute('data-left-pane-width', '240')
+    expect(handle).toHaveAttribute('aria-valuenow', '240')
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(shell()).toHaveAttribute('data-left-pane-width', '240')
+    fireEvent.keyDown(handle, { key: 'End' })
+    expect(shell()).toHaveAttribute('data-left-pane-width', '480')
+    expect(handle).toHaveAttribute('aria-valuenow', '480')
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('480')
+    // 无关键不改变宽度也不写存储
+    fireEvent.keyDown(handle, { key: 'ArrowUp' })
+    expect(shell()).toHaveAttribute('data-left-pane-width', '480')
+  })
+
+  it('双击分隔条复位 282px 并持久化', () => {
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent.keyDown(handle, { key: 'End' })
+    expect(shell()).toHaveAttribute('data-left-pane-width', '384')
+    fireEvent.doubleClick(handle)
+    expect(shell()).toHaveAttribute('data-left-pane-width', '282')
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('282')
+  })
+
+  it('挂载时恢复 localStorage：合法值生效、非法值回落 282、越界值夹紧且不写回覆盖', () => {
+    window.localStorage.setItem(STORAGE_KEY, '360')
+    renderShell()
+    expect(shell()).toHaveAttribute('data-left-pane-width', '360')
+    expect(aside()).toHaveStyle({ width: '360px' })
+    cleanup()
+
+    window.localStorage.setItem(STORAGE_KEY, 'abc')
+    renderShell()
+    expect(shell()).toHaveAttribute('data-left-pane-width', '282')
+    cleanup()
+
+    window.localStorage.setItem(STORAGE_KEY, '120')
+    renderShell()
+    expect(shell()).toHaveAttribute('data-left-pane-width', '240')
+    // 读取时只夹紧生效宽度，不回写覆盖保存的期望值
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('120')
+  })
+
+  it('视口约束收紧只夹紧生效宽度，不改写已保存的期望宽度；放宽后恢复期望值', async () => {
+    useViewport(1440)
+    media.wide = true
+    window.localStorage.setItem(STORAGE_KEY, '450')
+    renderShell()
+    expect(shell()).toHaveAttribute('data-left-pane-width', '450')
+    expect(shell()).toHaveAttribute('data-center-width', '990')
+
+    // 宽屏 + 右栏打开：上限 1440−355−640=445 → 生效 445、存储仍 450
+    fireEvent.click(screen.getByTestId('rdlens-target-tasks-trigger'))
+    await waitFor(() =>
+      expect(screen.getByTestId('rdlens-target-right-pane')).toBeInTheDocument(),
+    )
+    expect(shell()).toHaveAttribute('data-left-pane-width', '445')
+    expect(shell()).toHaveAttribute('data-center-width', '640')
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('450')
+
+    // 关闭右栏后恢复期望 450
+    fireEvent.click(screen.getByTestId('rdlens-target-right-pane-close'))
+    await waitFor(() => expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull())
+    expect(shell()).toHaveAttribute('data-left-pane-width', '450')
+  })
+
+  it('compact + 右栏打开左栏临时收起时不渲染分隔条，关闭右栏后恢复且宽度保留', async () => {
+    renderShell()
+    fireEvent.keyDown(screen.getByTestId('rdlens-target-left-pane-resize'), { key: 'ArrowRight' })
+    expect(shell()).toHaveAttribute('data-left-pane-width', '298')
+    fireEvent.click(screen.getByTestId('rdlens-target-topbar-history-trigger'))
+    await waitFor(() =>
+      expect(screen.getByTestId('rdlens-target-right-pane')).toBeInTheDocument(),
+    )
+    expect(screen.queryByTestId('rdlens-target-left-pane-resize')).toBeNull()
+    expect(aside()).toHaveClass('hidden')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull())
+    expect(screen.getByTestId('rdlens-target-left-pane-resize')).toBeInTheDocument()
+    expect(aside()).toHaveClass('flex')
+    expect(shell()).toHaveAttribute('data-left-pane-width', '298')
+  })
+
+  it('pointerdown 即把焦点移到分隔条（preventDefault 不阻断键盘调整）', () => {
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    expect(handle).toHaveFocus()
+    fireEvent(handle, pointerEvent('pointerup', { clientX: 500 }))
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(shell()).toHaveAttribute('data-left-pane-width', '298')
+  })
+
+  it('活动拖拽期间第二个 pointerdown 被忽略，不劫持当前拖拽', () => {
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(handle, pointerEvent('pointerdown', { pointerId: 1, clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { pointerId: 1, clientX: 540 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '322')
+    fireEvent(handle, pointerEvent('pointerdown', { pointerId: 2, clientX: 100 }))
+    fireEvent(handle, pointerEvent('pointermove', { pointerId: 2, clientX: 900 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '322')
+    fireEvent(handle, pointerEvent('pointermove', { pointerId: 1, clientX: 560 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '342')
+    fireEvent(handle, pointerEvent('pointerup', { pointerId: 1, clientX: 560 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('342')
+  })
+
+  it('分隔条收不到 pointerup / pointercancel 时由窗口级兜底结束拖拽并恢复样式', () => {
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 550 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '332')
+    fireEvent(window, pointerEvent('pointerup', { clientX: 550 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('332')
+    expect(document.body.style.cursor).toBe('')
+    expect(document.body.style.userSelect).toBe('')
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 700 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '332')
+
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 530 }))
+    fireEvent(window, pointerEvent('pointercancel', { clientX: 530 }))
+    // 第二次拖拽从已保存的 332 起步：+30 → 362
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('362')
+    expect(document.body.style.cursor).toBe('')
+    expect(document.body.style.userSelect).toBe('')
+  })
+
+  it('pointercancel / lostpointercapture 结束拖拽：恢复样式并持久化', () => {
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 540 }))
+    fireEvent(handle, pointerEvent('pointercancel', { clientX: 540 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('322')
+    expect(document.body.style.cursor).toBe('')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 560 }))
+    fireEvent(handle, pointerEvent('lostpointercapture', { clientX: 560 }))
+    // 第二次拖拽从已保存的 322 起步：+60 → 382
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('382')
+    expect(document.body.style.cursor).toBe('')
+  })
+
+  it('拖拽结束恢复 body 原有内联样式，而不是一律清空', () => {
+    document.body.style.cursor = 'text'
+    document.body.style.userSelect = 'all'
+    try {
+      renderShell()
+      const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+      fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+      expect(document.body.style.cursor).toBe('col-resize')
+      expect(document.body.style.userSelect).toBe('none')
+      fireEvent(handle, pointerEvent('pointerup', { clientX: 500 }))
+      expect(document.body.style.cursor).toBe('text')
+      expect(document.body.style.userSelect).toBe('all')
+    } finally {
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+  })
+
+  it('拖拽中左栏因右栏打开临时收起：中断拖拽、恢复样式且不写回中途宽度', async () => {
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 560 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '342')
+    expect(document.body.style.cursor).toBe('col-resize')
+
+    fireEvent.click(screen.getByTestId('rdlens-target-topbar-history-trigger'))
+    await waitFor(() =>
+      expect(screen.getByTestId('rdlens-target-right-pane')).toBeInTheDocument(),
+    )
+    expect(screen.queryByTestId('rdlens-target-left-pane-resize')).toBeNull()
+    expect(document.body.style.cursor).toBe('')
+    expect(document.body.style.userSelect).toBe('')
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull())
+    const restoredHandle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(restoredHandle, pointerEvent('pointermove', { clientX: 700 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '342')
+    fireEvent(restoredHandle, pointerEvent('pointerup', { clientX: 700 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
+  })
+
+  it('组件在拖拽中卸载：恢复 body 样式并移除窗口兜底，后续 pointerup 不写存储', () => {
+    const { unmount } = renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 560 }))
+    expect(document.body.style.cursor).toBe('col-resize')
+    unmount()
+    expect(document.body.style.cursor).toBe('')
+    expect(document.body.style.userSelect).toBe('')
+    fireEvent(window, pointerEvent('pointerup', { clientX: 560 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
+  })
+
+  it('零位移单击 / 在夹紧上限外拖拽不写回存储，已保存的期望宽度不被覆盖', async () => {
+    useViewport(1440)
+    media.wide = true
+    window.localStorage.setItem(STORAGE_KEY, '450')
+    renderShell()
+    fireEvent.click(screen.getByTestId('rdlens-target-tasks-trigger'))
+    await waitFor(() =>
+      expect(screen.getByTestId('rdlens-target-right-pane')).toBeInTheDocument(),
+    )
+    // 上限 1440−355−640=445，期望 450 被夹紧为 445
+    expect(shell()).toHaveAttribute('data-left-pane-width', '445')
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 445 }))
+    fireEvent(handle, pointerEvent('pointerup', { clientX: 445 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('450')
+    // 在夹紧上限处继续向右拖：生效宽度不变，同样不写存储
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 445 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 500 }))
+    fireEvent(handle, pointerEvent('pointerup', { clientX: 500 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('450')
+    // 关闭右栏后恢复期望值 450
+    fireEvent.click(screen.getByTestId('rdlens-target-right-pane-close'))
+    await waitFor(() => expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull())
+    expect(shell()).toHaveAttribute('data-left-pane-width', '450')
+  })
+})

@@ -5,6 +5,8 @@ import {
   TARGET_EDITOR_ASIDE_WIDTH,
   TARGET_EDITOR_BACK_BAR_HEIGHT,
   TARGET_EDITOR_BODY_MAX_WIDTH,
+  TARGET_LEFT_PANE_MAX_WIDTH,
+  TARGET_LEFT_PANE_MIN_WIDTH,
   TARGET_LEFT_PANE_WIDTH,
   TARGET_READER_ASIDE_BREAKPOINT,
   TARGET_READER_ASIDE_MAX_WIDTH,
@@ -14,6 +16,7 @@ import {
   TARGET_READER_BODY_MAX_WIDTH,
   TARGET_RIGHT_PANE_WIDTH,
   TARGET_THREE_COLUMN_VIEWPORT,
+  clampTargetLeftPaneWidth,
   resolveTargetEditorLayout,
   resolveTargetLayout,
   resolveTargetReaderLayout,
@@ -79,6 +82,181 @@ describe('resolveTargetLayout（§3.3）', () => {
     expect(layout.leftPaneVisible).toBe(true)
     expect(layout.rightPaneVisible).toBe(false)
     expect(layout.centerColumnWidth).toBe(998)
+  })
+})
+
+describe('左栏可调宽度（2026-12-25 增补 §3.2/§3.3）', () => {
+  it('常量：默认 282 / 最小 240 / 最大 480', () => {
+    expect(TARGET_LEFT_PANE_WIDTH).toBe(282)
+    expect(TARGET_LEFT_PANE_MIN_WIDTH).toBe(240)
+    expect(TARGET_LEFT_PANE_MAX_WIDTH).toBe(480)
+  })
+
+  it('默认输入与既有布局一致：leftPaneWidth=282，1024 无右栏上限 384', () => {
+    const layout = resolveTargetLayout({ breakpoint: 'compact', rightPaneOpen: false })
+    expect(layout.leftPaneWidth).toBe(282)
+    expect(layout.leftPaneMinWidth).toBe(240)
+    // 1024 − 640 = 384，比全局上限 480 更紧
+    expect(layout.leftPaneMaxWidth).toBe(384)
+    expect(layout.centerColumnWidth).toBe(742)
+  })
+
+  it('期望宽度在 240–480 内直接生效：视口 1440 宽屏、无右栏', () => {
+    const layout = resolveTargetLayout({
+      breakpoint: 'wide',
+      rightPaneOpen: false,
+      viewportWidth: 1440,
+      leftPaneWidth: 400,
+    })
+    expect(layout.leftPaneWidth).toBe(400)
+    expect(layout.centerColumnWidth).toBe(1040)
+  })
+
+  it('越界期望宽度夹紧到 240 / 480', () => {
+    const small = resolveTargetLayout({
+      breakpoint: 'wide',
+      rightPaneOpen: false,
+      viewportWidth: 1440,
+      leftPaneWidth: 100,
+    })
+    expect(small.leftPaneWidth).toBe(240)
+    const large = resolveTargetLayout({
+      breakpoint: 'wide',
+      rightPaneOpen: false,
+      viewportWidth: 1440,
+      leftPaneWidth: 999,
+    })
+    expect(large.leftPaneWidth).toBe(480)
+  })
+
+  it('非有限期望宽度回落默认 282；有限越界值夹紧（0/负数 → 240）', () => {
+    for (const leftPaneWidth of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const layout = resolveTargetLayout({
+        breakpoint: 'compact',
+        rightPaneOpen: false,
+        leftPaneWidth,
+      })
+      expect(layout.leftPaneWidth).toBe(282)
+    }
+    for (const leftPaneWidth of [0, -10]) {
+      const layout = resolveTargetLayout({
+        breakpoint: 'compact',
+        rightPaneOpen: false,
+        leftPaneWidth,
+      })
+      expect(layout.leftPaneWidth).toBe(240)
+    }
+  })
+
+  it('1024 无右栏：上限被中央列 640 夹到 384，中央恰为 640', () => {
+    const layout = resolveTargetLayout({
+      breakpoint: 'compact',
+      rightPaneOpen: false,
+      viewportWidth: 1024,
+      leftPaneWidth: 480,
+    })
+    expect(layout.leftPaneMaxWidth).toBe(384)
+    expect(layout.leftPaneWidth).toBe(384)
+    expect(layout.centerColumnWidth).toBe(640)
+    expect(layout.centerColumnMinMet).toBe(true)
+  })
+
+  it('1440 宽屏 + 右栏打开：上限 1440−355−640=445，左栏 445 时中央 640', () => {
+    const layout = resolveTargetLayout({
+      breakpoint: 'wide',
+      rightPaneOpen: true,
+      viewportWidth: 1440,
+      leftPaneWidth: 480,
+    })
+    expect(layout.leftPaneMaxWidth).toBe(445)
+    expect(layout.leftPaneWidth).toBe(445)
+    expect(layout.centerColumnWidth).toBe(640)
+    expect(layout.centerColumnMinMet).toBe(true)
+  })
+
+  it('1280 宽屏 + 右栏打开：上限 1280−355−640=285', () => {
+    const layout = resolveTargetLayout({
+      breakpoint: 'wide',
+      rightPaneOpen: true,
+      viewportWidth: 1280,
+      leftPaneWidth: 480,
+    })
+    expect(layout.leftPaneMaxWidth).toBe(285)
+    expect(layout.leftPaneWidth).toBe(285)
+    expect(layout.centerColumnWidth).toBe(640)
+  })
+
+  it('compact + 右栏打开：左栏临时收起，不占宽度且上限保持 480（不按隐藏夹紧）', () => {
+    const layout = resolveTargetLayout({
+      breakpoint: 'compact',
+      rightPaneOpen: true,
+      viewportWidth: 1024,
+      leftPaneWidth: 480,
+    })
+    expect(layout.leftPaneVisible).toBe(false)
+    expect(layout.leftPaneMaxWidth).toBe(480)
+    expect(layout.leftPaneWidth).toBe(480)
+    expect(layout.centerColumnWidth).toBe(669)
+  })
+
+  it('任意视口/右栏组合：中央列始终 ≥640（下限 240 兜底）', () => {
+    for (const viewportWidth of [1024, 1100, 1200, 1279, 1280, 1366, 1440, 1600, 1920]) {
+      for (const rightPaneOpen of [false, true]) {
+        for (const leftPaneWidth of [240, 282, 360, 480]) {
+          const layout = resolveTargetLayout({
+            breakpoint: viewportWidth >= TARGET_THREE_COLUMN_VIEWPORT ? 'wide' : 'compact',
+            rightPaneOpen,
+            viewportWidth,
+            leftPaneWidth,
+          })
+          expect(layout.leftPaneWidth).toBeGreaterThanOrEqual(layout.leftPaneMinWidth)
+          expect(layout.leftPaneWidth).toBeLessThanOrEqual(layout.leftPaneMaxWidth)
+          expect(layout.centerColumnWidth).toBeGreaterThanOrEqual(TARGET_CENTER_MIN_WIDTH)
+          if (layout.leftPaneVisible) {
+            const available =
+              viewportWidth -
+              layout.leftPaneWidth -
+              (layout.rightPaneVisible ? TARGET_RIGHT_PANE_WIDTH : 0)
+            expect(layout.centerColumnWidth).toBe(Math.max(available, TARGET_CENTER_MIN_WIDTH))
+          }
+        }
+      }
+    }
+  })
+
+  it('clampTargetLeftPaneWidth：缺省/非法回落 282，越界夹紧', () => {
+    const bounds = { leftPaneMinWidth: 240, leftPaneMaxWidth: 445 }
+    expect(clampTargetLeftPaneWidth(undefined, bounds)).toBe(282)
+    expect(clampTargetLeftPaneWidth(Number.NaN, bounds)).toBe(282)
+    expect(clampTargetLeftPaneWidth(Number.POSITIVE_INFINITY, bounds)).toBe(282)
+    expect(clampTargetLeftPaneWidth(0, bounds)).toBe(240)
+    expect(clampTargetLeftPaneWidth(-500, bounds)).toBe(240)
+    expect(clampTargetLeftPaneWidth(100, bounds)).toBe(240)
+    expect(clampTargetLeftPaneWidth(480, bounds)).toBe(445)
+    expect(clampTargetLeftPaneWidth(300, bounds)).toBe(300)
+  })
+
+  it('小数视口先取整：上限与生效宽度同为整数，aria-valuenow 不超过 aria-valuemax', () => {
+    const compact = resolveTargetLayout({
+      breakpoint: 'compact',
+      rightPaneOpen: false,
+      viewportWidth: 1023.6,
+      leftPaneWidth: 383.6,
+    })
+    expect(compact.leftPaneMaxWidth).toBe(383)
+    expect(compact.leftPaneWidth).toBe(383)
+    expect(compact.centerColumnWidth).toBe(640)
+    expect(compact.centerColumnMinMet).toBe(true)
+
+    const wide = resolveTargetLayout({
+      breakpoint: 'wide',
+      rightPaneOpen: true,
+      viewportWidth: 1440.9,
+      leftPaneWidth: 445.6,
+    })
+    expect(wide.leftPaneMaxWidth).toBe(445)
+    expect(wide.leftPaneWidth).toBe(445)
+    expect(wide.centerColumnWidth).toBe(640)
   })
 })
 
