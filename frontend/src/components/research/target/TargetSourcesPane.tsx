@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -54,6 +55,55 @@ function rowKey(item: ResearchSource): string {
 function CheckboxHitArea({ children }: { children: React.ReactNode }) {
   return (
     <span className="flex h-6 w-6 shrink-0 items-center justify-center">{children}</span>
+  )
+}
+
+function SourceTitleButton({
+  item,
+  onOpenSource,
+}: {
+  item: ResearchSource
+  onOpenSource: (sourceId: string, trigger: HTMLElement) => void
+}) {
+  const { t } = useTranslation()
+  const title = researchSourceTitle(item)
+  const button = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+
+  return (
+    <Tooltip
+      delayDuration={300}
+      open={open}
+      onOpenChange={(show) => {
+        const el = button.current
+        setOpen(show && !!el && el.scrollWidth > el.clientWidth)
+      }}
+    >
+      <TooltipTrigger asChild>
+        <button
+          ref={button}
+          type="button"
+          className="min-w-0 flex-1 truncate text-left text-sm"
+          aria-label={t('research.target.sources.openAria', { name: title })}
+          disabled={item.source_id === null}
+          onClick={(event) => {
+            if (item.source_id !== null) onOpenSource(item.source_id, event.currentTarget)
+          }}
+          data-testid="rdlens-target-source-open"
+        >
+          {title}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        collisionPadding={8}
+        className="w-max max-w-[calc(100vw-16px)] whitespace-normal text-wrap [overflow-wrap:anywhere]"
+      >
+        {title}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -403,18 +453,7 @@ export function TargetSourcesPane({
                       data-testid={`rdlens-target-source-select-${item.source_id ?? `doc-${item.document_id}-${item.document_version}`}`}
                     />
                   </CheckboxHitArea>
-                  <button
-                    type="button"
-                    className="min-w-0 flex-1 truncate text-left text-sm"
-                    aria-label={t('research.target.sources.openAria', { name: researchSourceTitle(item) })}
-                    disabled={item.source_id === null}
-                    onClick={(event) => {
-                      if (item.source_id !== null) onOpenSource(item.source_id, event.currentTarget)
-                    }}
-                    data-testid="rdlens-target-source-open"
-                  >
-                    {researchSourceTitle(item)}
-                  </button>
+                  <SourceTitleButton item={item} onOpenSource={onOpenSource} />
                   <span
                     className="shrink-0 text-xs"
                     style={{ color: 'var(--rdlens-ink-muted)' }}
