@@ -60,12 +60,12 @@ function CheckboxHitArea({ children }: { children: React.ReactNode }) {
 
 function SourceTitleButton({
   item,
-  open,
+  openTitleKey,
   setOpenTitleKey,
   onOpenSource,
 }: {
   item: ResearchSource
-  open: boolean
+  openTitleKey: string | null
   setOpenTitleKey: React.Dispatch<React.SetStateAction<string | null>>
   onOpenSource: (sourceId: string, trigger: HTMLElement) => void
 }) {
@@ -73,6 +73,7 @@ function SourceTitleButton({
   const title = researchSourceTitle(item)
   const button = useRef<HTMLButtonElement>(null)
   const key = rowKey(item)
+  const open = openTitleKey === key
   const [hovering, setHovering] = useState(false)
 
   const showIfTruncated = useCallback(() => {
@@ -92,20 +93,28 @@ function SourceTitleButton({
   // 宽度变化可从外部关闭提示，独立计时避免 Radix 跳过下一次悬停延迟。
   useEffect(() => {
     if (!hovering) return
-    // 焦点可能仍在另一行，当前提示会拦截 Esc 的冒泡。
-    const cancelOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setHovering(false)
-    }
-    document.addEventListener('keydown', cancelOnEscape, true)
     const timer = window.setTimeout(() => {
       setHovering(false)
       showIfTruncated()
     }, 300)
-    return () => {
-      window.clearTimeout(timer)
-      document.removeEventListener('keydown', cancelOnEscape, true)
-    }
+    return () => window.clearTimeout(timer)
   }, [hovering, showIfTruncated])
+
+  useEffect(() => {
+    if (!hovering) return
+    // 已显示的提示由 Radix 处理 Esc。仅有截断标题待显示时，首次 Esc 留给它。
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setHovering(false)
+      const el = button.current
+      if (openTitleKey === null && el && el.scrollWidth > el.clientWidth) {
+        event.stopPropagation()
+      }
+    }
+    // 在 Radix 的 document 捕获监听器关闭旧行、触发重新渲染前取消计时。
+    window.addEventListener('keydown', cancelOnEscape, true)
+    return () => window.removeEventListener('keydown', cancelOnEscape, true)
+  }, [hovering, openTitleKey])
 
   useEffect(() => {
     const el = button.current
@@ -517,7 +526,7 @@ export function TargetSourcesPane({
                   </CheckboxHitArea>
                   <SourceTitleButton
                     item={item}
-                    open={openTitleKey === rowKey(item)}
+                    openTitleKey={openTitleKey}
                     setOpenTitleKey={setOpenTitleKey}
                     onOpenSource={onOpenSource}
                   />

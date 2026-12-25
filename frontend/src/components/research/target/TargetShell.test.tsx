@@ -1706,6 +1706,32 @@ describe('左资料栏（UI-04，§5.3）', () => {
       await waitFor(() => expect(first).toHaveFocus())
     })
 
+    it.each([
+      { width: 100, truncated: true },
+      { width: 200, truncated: false },
+    ])('仅悬停等待时，首次 Esc 只为截断标题保留预览 (width=$width)', async ({ width, truncated }) => {
+      renderShell()
+      const [first, second] = screen.getAllByTestId('rdlens-target-source-open')
+      fireEvent.click(first)
+      const preview = await screen.findByTestId('rdlens-target-source-preview-name')
+      const search = screen.getByTestId('rdlens-target-sources-search')
+      act(() => search.focus())
+      setTitleWidth(second, width)
+      vi.useFakeTimers()
+      fireEvent.pointerOver(second, { relatedTarget: document.body, pointerType: 'mouse' })
+      act(() => vi.advanceTimersByTime(150))
+      expectClosed(second)
+      fireEvent.keyDown(search, { key: 'Escape' })
+      if (truncated) {
+        expect(preview).toBeInTheDocument()
+        expect(search).toHaveFocus()
+        act(() => vi.advanceTimersByTime(300))
+        expectClosed(second)
+        fireEvent.keyDown(search, { key: 'Escape' })
+      }
+      expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull()
+    })
+
     it('Esc 同时取消另一行尚未到期的悬停，重新进入才再次计时', () => {
       renderShell()
       const [first, second] = screen.getAllByTestId('rdlens-target-source-open')
