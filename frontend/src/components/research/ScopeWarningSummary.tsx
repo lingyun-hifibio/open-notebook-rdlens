@@ -33,23 +33,36 @@ import {
   refCountSummary,
   summarizeWarnings,
 } from '@/lib/research/c05-warning-summary'
+import { researchSourceTitle } from '@/lib/research/format'
+import type { ResearchSource } from '@/lib/types/research'
 
 export interface ScopeWarningSummaryProps {
   projection: C05ProjectionResult
+  /**
+   * 工作区来源列表：按 `document_id` 把警告里的内部 ID 解析为真实文件名。
+   * 缺失或未命中时回退 `document_id`（可选，默认 []）。
+   */
+  sources?: readonly ResearchSource[]
   /** 明细上限（测试可注入；默认 `WARNING_DETAIL_LIMIT`） */
   detailLimit?: number
 }
 
-function detailLine(warning: C05ScopeWarning): string {
+function detailLine(
+  warning: C05ScopeWarning,
+  sources: readonly ResearchSource[],
+): string {
   const docs = warning.documents ?? []
   if (docs.length === 0) return warning.message
   const first = docs[0]
   const used = first.used_version === '' ? '—' : first.used_version
-  return `${warning.message} (${first.document_id} · ${used})`
+  const source = sources.find((item) => item.document_id === first.document_id)
+  const name = source === undefined ? first.document_id : researchSourceTitle(source)
+  return `${warning.message} (${name} · ${used})`
 }
 
 export function ScopeWarningSummary({
   projection,
+  sources = [],
   detailLimit = WARNING_DETAIL_LIMIT,
 }: ScopeWarningSummaryProps) {
   const { t } = useTranslation()
@@ -113,7 +126,7 @@ export function ScopeWarningSummary({
             data-testid="scope-warning-detail"
           >
             {summary.detail.map((warning, index) => (
-              <li key={`${warning.code}-${index}`}>{detailLine(warning)}</li>
+              <li key={`${warning.code}-${index}`}>{detailLine(warning, sources)}</li>
             ))}
           </ul>
           {summary.truncated > 0 && (

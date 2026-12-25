@@ -100,7 +100,8 @@ function evaluateRecordJump(
 }
 
 /**
- * 来源展示身份：wire 无名称字段，只能按 `source_id` 从 `sources` 解析；
+ * 来源展示身份：记录内不携带名称字段，按 `source_id` 从 `sources` 解析；
+ * 展示名走 `researchSourceTitle`（title 优先，缺失/空白回退 document_id）；
  * 解析失败回退记录内 `document_id`/`document_version`（跳转同时被禁用）。
  */
 function sourceIdentity(
