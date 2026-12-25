@@ -61,4 +61,14 @@ describe('target-left-pane-storage', () => {
     expect(readStoredTargetLeftPaneWidth()).toBeUndefined()
     expect(() => writeStoredTargetLeftPaneWidth(300)).not.toThrow()
   })
+
+  it('SSR（window 未定义）时读回 undefined、写入静默忽略', () => {
+    vi.stubGlobal('window', undefined)
+    try {
+      expect(readStoredTargetLeftPaneWidth()).toBeUndefined()
+      expect(() => writeStoredTargetLeftPaneWidth(300)).not.toThrow()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

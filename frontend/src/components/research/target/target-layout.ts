@@ -92,9 +92,11 @@ export function resolveTargetLayout(input: TargetLayoutInput): TargetLayout {
   const leftPaneTemporarilyCollapsed = breakpoint === 'compact' && rightPaneOpen
   const leftPaneVisible = !leftPaneTemporarilyCollapsed
   const rightPaneVisible = rightPaneOpen
+  // 视口宽度取整后再推导：`window.innerWidth` 是整数，但纯函数调用方可能传小数；
+  // 取整可保证上限、生效宽度与中央列宽度全部为整数（aria-valuenow ≤ aria-valuemax）。
   const viewport =
     input.viewportWidth !== undefined && Number.isFinite(input.viewportWidth) && input.viewportWidth > 0
-      ? input.viewportWidth
+      ? Math.floor(input.viewportWidth)
       : breakpoint === 'wide'
         ? TARGET_THREE_COLUMN_VIEWPORT
         : TARGET_MIN_VIEWPORT

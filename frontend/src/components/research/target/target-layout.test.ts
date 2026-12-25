@@ -235,6 +235,29 @@ describe('左栏可调宽度（2026-12-25 增补 §3.2/§3.3）', () => {
     expect(clampTargetLeftPaneWidth(480, bounds)).toBe(445)
     expect(clampTargetLeftPaneWidth(300, bounds)).toBe(300)
   })
+
+  it('小数视口先取整：上限与生效宽度同为整数，aria-valuenow 不超过 aria-valuemax', () => {
+    const compact = resolveTargetLayout({
+      breakpoint: 'compact',
+      rightPaneOpen: false,
+      viewportWidth: 1023.6,
+      leftPaneWidth: 383.6,
+    })
+    expect(compact.leftPaneMaxWidth).toBe(383)
+    expect(compact.leftPaneWidth).toBe(383)
+    expect(compact.centerColumnWidth).toBe(640)
+    expect(compact.centerColumnMinMet).toBe(true)
+
+    const wide = resolveTargetLayout({
+      breakpoint: 'wide',
+      rightPaneOpen: true,
+      viewportWidth: 1440.9,
+      leftPaneWidth: 445.6,
+    })
+    expect(wide.leftPaneMaxWidth).toBe(445)
+    expect(wide.leftPaneWidth).toBe(445)
+    expect(wide.centerColumnWidth).toBe(640)
+  })
 })
 
 describe('真实视口宽度推导中央列（F19）', () => {

@@ -481,7 +481,27 @@ function TargetShellBody({
     startX: number
     startWidth: number
     lastWidth: number
+    /** 拖拽期间生效宽度是否曾偏离起始值；false 的结束事件不写存储（零位移单击/在夹紧上限外拖拽）。 */
+    changed: boolean
   } | null>(null)
+  const leftPaneDragBodyStyleRef = useRef<{ cursor: string; userSelect: string } | null>(null)
+  const leftPaneDragWindowCleanupRef = useRef<(() => void) | null>(null)
+
+  /**
+   * 结束/中断当前拖拽：移除窗口级兜底监听、恢复 body 原样式并清空拖拽状态。
+   * 是否把宽度写回存储由调用方决定。
+   */
+  const clearLeftPaneDrag = useCallback((): void => {
+    leftPaneDragRef.current = null
+    leftPaneDragWindowCleanupRef.current?.()
+    leftPaneDragWindowCleanupRef.current = null
+    const saved = leftPaneDragBodyStyleRef.current
+    if (saved !== null && typeof document !== 'undefined') {
+      leftPaneDragBodyStyleRef.current = null
+      document.body.style.cursor = saved.cursor
+      document.body.style.userSelect = saved.userSelect
+    }
+  }, [])
 
   const applyLeftPaneWidth = (requested: number, persist: boolean): void => {
     const clamped = clampTargetLeftPaneWidth(requested, layout)
@@ -491,20 +511,47 @@ function TargetShellBody({
 
   const handleLeftPanePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) return
+    // 活动拖拽保护：多指针/手写笔场景下第二个 pointerdown 不劫持当前拖拽。
+    if (leftPaneDragRef.current !== null) return
     event.preventDefault()
+    // preventDefault 会跳过默认的“按下聚焦”；拖拽后用方向键调整要求焦点留在分隔条。
+    event.currentTarget.focus({ preventScroll: true })
     const startWidth = layout.leftPaneWidth
     leftPaneDragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startWidth,
       lastWidth: startWidth,
+      changed: false,
+    }
+    const pointerId = event.pointerId
+    // 窗口级兜底：指针捕获不可用或分隔条在拖拽中途卸载时，松手/取消仍能清理状态。
+    if (typeof window !== 'undefined') {
+      const endFromWindow = (windowEvent: PointerEvent): void => {
+        if (windowEvent.pointerId !== pointerId) return
+        const drag = leftPaneDragRef.current
+        if (drag === null || drag.pointerId !== pointerId) return
+        const { changed, lastWidth } = drag
+        clearLeftPaneDrag()
+        if (changed) applyLeftPaneWidth(lastWidth, true)
+      }
+      window.addEventListener('pointerup', endFromWindow)
+      window.addEventListener('pointercancel', endFromWindow)
+      leftPaneDragWindowCleanupRef.current = () => {
+        window.removeEventListener('pointerup', endFromWindow)
+        window.removeEventListener('pointercancel', endFromWindow)
+      }
     }
     try {
       event.currentTarget.setPointerCapture?.(event.pointerId)
     } catch {
-      // jsdom/旧浏览器不支持指针捕获：仍由分隔条自身接收 pointermove。
+      // jsdom/旧浏览器不支持指针捕获：仍由窗口级 pointerup/pointercancel 兜底结束拖拽。
     }
-    if (typeof document !== 'undefined') {
+    if (typeof document !== 'undefined' && leftPaneDragBodyStyleRef.current === null) {
+      leftPaneDragBodyStyleRef.current = {
+        cursor: document.body.style.cursor,
+        userSelect: document.body.style.userSelect,
+      }
       document.body.style.cursor = 'col-resize'
       document.body.style.userSelect = 'none'
     }
@@ -514,6 +561,9 @@ function TargetShellBody({
     const drag = leftPaneDragRef.current
     if (drag === null || drag.pointerId !== event.pointerId) return
     const next = clampTargetLeftPaneWidth(drag.startWidth + (event.clientX - drag.startX), layout)
+    // 在夹紧上限外拖拽：生效宽度没有变化，不更新期望宽度（保留用户已保存的值）。
+    if (next === drag.startWidth && !drag.changed) return
+    if (next !== drag.startWidth) drag.changed = true
     drag.lastWidth = next
     setLeftPaneWidthWanted(next)
   }
@@ -521,11 +571,6 @@ function TargetShellBody({
   const handleLeftPanePointerEnd = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const drag = leftPaneDragRef.current
     if (drag === null || drag.pointerId !== event.pointerId) return
-    leftPaneDragRef.current = null
-    if (typeof document !== 'undefined') {
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-    }
     try {
       if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
         event.currentTarget.releasePointerCapture?.(event.pointerId)
@@ -533,7 +578,9 @@ function TargetShellBody({
     } catch {
       // 捕获不可用时忽略。
     }
-    applyLeftPaneWidth(drag.lastWidth, true)
+    const { changed, lastWidth } = drag
+    clearLeftPaneDrag()
+    if (changed) applyLeftPaneWidth(lastWidth, true)
   }
 
   const handleLeftPaneResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
@@ -547,15 +594,13 @@ function TargetShellBody({
     applyLeftPaneWidth(requested, true)
   }
 
-  useEffect(
-    () => () => {
-      if (typeof document !== 'undefined') {
-        document.body.style.cursor = ''
-        document.body.style.userSelect = ''
-      }
-    },
-    [],
-  )
+  // 分隔条在拖拽过程中被卸载（视口跨断点 / 右栏打开导致左栏临时收起）：中断拖拽
+  // 并恢复样式，不把中途宽度写回（隐藏期间不覆盖用户期望值）。
+  useEffect(() => {
+    if (!layout.leftPaneVisible) clearLeftPaneDrag()
+  }, [layout.leftPaneVisible, clearLeftPaneDrag])
+
+  useEffect(() => () => clearLeftPaneDrag(), [clearLeftPaneDrag])
 
   // —— F4/BEH-03：空 selected 同时阻断 composer 与证据搜索/比较 ——
   const scopeSnapshot = scopeApi.getSnapshot()
