@@ -1686,6 +1686,26 @@ describe('左资料栏（UI-04，§5.3）', () => {
       expect(button).toHaveFocus()
     })
 
+    it('右栏预览打开时，首次 Esc 只关闭另一行的全名提示，再按 Esc 关闭预览', async () => {
+      renderShell()
+      const [first, second] = screen.getAllByTestId('rdlens-target-source-open')
+      fireEvent.click(first)
+      const preview = await screen.findByTestId('rdlens-target-source-preview-name')
+      expect(preview).toHaveTextContent('doc_ready')
+
+      setTitleWidth(second, 100)
+      act(() => second.focus())
+      expect(screen.getByRole('tooltip').textContent).toBe(second.textContent)
+      fireEvent.keyDown(second, { key: 'Escape' })
+      expectClosed(second)
+      expect(preview).toBeInTheDocument()
+      expect(second).toHaveFocus()
+
+      fireEvent.keyDown(second, { key: 'Escape' })
+      expect(screen.queryByTestId('rdlens-target-right-pane')).toBeNull()
+      await waitFor(() => expect(first).toHaveFocus())
+    })
+
     it('聚焦第一行再悬停第二行只保留第二个提示，一次 Esc 全部关闭', () => {
       renderShell()
       const [first, second] = screen.getAllByTestId('rdlens-target-source-open')

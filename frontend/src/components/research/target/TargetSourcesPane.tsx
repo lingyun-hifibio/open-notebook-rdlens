@@ -143,6 +143,8 @@ function SourceTitleButton({
         </button>
       </TooltipTrigger>
       <TooltipContent
+        // 让 Radix 关闭提示，避免同一次 Esc 继续触发工作台的右栏关闭快捷键。
+        onEscapeKeyDown={(event) => event.stopPropagation()}
         side="bottom"
         align="start"
         sideOffset={6}
