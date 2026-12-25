@@ -10,16 +10,20 @@
  *   ≥1280 三栏；≥1600 固定侧栏、正文列限宽居中。
  * - §3.3：中央列宽 = 视口宽 − 左栏（若显示）− 右栏（若打开）；中央列最小
  *   可读宽度 640px；三栏阈值 = 282 + 640 + 355 = 1277 → 1280。
- * - §3.2/§3.3（2026-12-25 左栏可调宽度增补）：左栏默认 282px、可调
- *   240–480px，且任何状态下中央列 ≥640px（上限随视口与右栏打开夹紧）。
+ * - §3.2/§3.3（2026-12-25 左栏可调宽度增补；上限调大到 640）：左栏默认
+ *   282px、可调 240–640px，且任何状态下中央列 ≥640px（上限随视口与右栏
+ *   打开夹紧）。
  */
 
 /** §3.2 左资料栏默认宽度（UI-04）。 */
 export const TARGET_LEFT_PANE_WIDTH = 282
 /** §3.2/§3.3 左资料栏可调宽度下限（2026-12-25 增补）。 */
 export const TARGET_LEFT_PANE_MIN_WIDTH = 240
-/** §3.2/§3.3 左资料栏可调宽度上限（2026-12-25 增补）。 */
-export const TARGET_LEFT_PANE_MAX_WIDTH = 480
+/**
+ * §3.2/§3.3 左资料栏可调宽度上限（2026-12-25 增补，上限调大到中央列最小宽
+ * 640px；视口更窄或右栏打开时仍按中央列 ≥640px 自动夹紧）。
+ */
+export const TARGET_LEFT_PANE_MAX_WIDTH = 640
 /** §3.2 右栏宽度（UI-12，固定）。 */
 export const TARGET_RIGHT_PANE_WIDTH = 355
 /** §3.3 中央列最小可读宽度。 */
@@ -43,7 +47,7 @@ export interface TargetLayoutInput {
    */
   viewportWidth?: number
   /**
-   * 用户期望的左资料栏宽度（px，可调 240–480；缺省/非有限时回落默认 282，有限越界夹紧）。
+   * 用户期望的左资料栏宽度（px，可调 240–640；缺省/非有限时回落默认 282，有限越界夹紧）。
    * 生效宽度按当前视口与右栏状态夹紧后返回为 `leftPaneWidth`。
    */
   leftPaneWidth?: number
@@ -84,8 +88,8 @@ export function targetBreakpointForWidth(viewportWidth: number): TargetBreakpoin
  *
  * - compact + 右栏打开：左栏收起（不占宽度），右栏 355，中央自适应；
  * - compact + 右栏关闭 / wide 任意：左栏显示（wide 右栏打开时三栏并排）。
- * - 左栏可见时生效宽度夹紧到 [240, min(480, 视口 − 右栏 − 640)]；隐藏时
- *   上限保持 480（不按中央列夹紧，避免隐藏期间覆盖用户期望值）。
+ * - 左栏可见时生效宽度夹紧到 [240, min(640, 视口 − 右栏 − 640)]；隐藏时
+ *   上限保持 640（不按中央列夹紧，避免隐藏期间覆盖用户期望值）。
  */
 export function resolveTargetLayout(input: TargetLayoutInput): TargetLayout {
   const { breakpoint, rightPaneOpen } = input

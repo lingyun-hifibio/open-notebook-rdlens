@@ -3015,7 +3015,7 @@ describe('左栏可调宽度（2026-12-25 增补 §3.2/§3.3）', () => {
     expect(shell()).toHaveAttribute('data-left-pane-width', '342')
   })
 
-  it('拖拽夹紧到 240–480 且中央列 ≥640（1024 无右栏上限 384）', () => {
+  it('拖拽夹紧到 240–640 且中央列 ≥640（1024 无右栏上限 384）', () => {
     renderShell()
     const handle = screen.getByTestId('rdlens-target-left-pane-resize')
     fireEvent(handle, pointerEvent('pointerdown', { clientX: 500 }))
@@ -3068,12 +3068,12 @@ describe('左栏可调宽度（2026-12-25 增补 §3.2/§3.3）', () => {
     fireEvent.keyDown(handle, { key: 'ArrowLeft' })
     expect(shell()).toHaveAttribute('data-left-pane-width', '240')
     fireEvent.keyDown(handle, { key: 'End' })
-    expect(shell()).toHaveAttribute('data-left-pane-width', '480')
-    expect(handle).toHaveAttribute('aria-valuenow', '480')
-    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('480')
+    expect(shell()).toHaveAttribute('data-left-pane-width', '640')
+    expect(handle).toHaveAttribute('aria-valuenow', '640')
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('640')
     // 无关键不改变宽度也不写存储
     fireEvent.keyDown(handle, { key: 'ArrowUp' })
-    expect(shell()).toHaveAttribute('data-left-pane-width', '480')
+    expect(shell()).toHaveAttribute('data-left-pane-width', '640')
   })
 
   it('双击分隔条复位 282px 并持久化', () => {
@@ -3084,6 +3084,21 @@ describe('左栏可调宽度（2026-12-25 增补 §3.2/§3.3）', () => {
     fireEvent.doubleClick(handle)
     expect(shell()).toHaveAttribute('data-left-pane-width', '282')
     expect(window.localStorage.getItem(STORAGE_KEY)).toBe('282')
+  })
+
+  it('1440 宽屏无右栏：分隔条上限为 640，拖拽可达新上限且中央列 800', () => {
+    useViewport(1440)
+    media.wide = true
+    renderShell()
+    const handle = screen.getByTestId('rdlens-target-left-pane-resize')
+    expect(handle).toHaveAttribute('aria-valuemax', '640')
+    fireEvent(handle, pointerEvent('pointerdown', { clientX: 282 }))
+    fireEvent(handle, pointerEvent('pointermove', { clientX: 2000 }))
+    expect(shell()).toHaveAttribute('data-left-pane-width', '640')
+    expect(handle).toHaveAttribute('aria-valuenow', '640')
+    expect(shell()).toHaveAttribute('data-center-width', '800')
+    fireEvent(handle, pointerEvent('pointerup', { clientX: 2000 }))
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('640')
   })
 
   it('挂载时恢复 localStorage：合法值生效、非法值回落 282、越界值夹紧且不写回覆盖', () => {
