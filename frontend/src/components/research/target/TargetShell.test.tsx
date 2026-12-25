@@ -1706,6 +1706,30 @@ describe('左资料栏（UI-04，§5.3）', () => {
       await waitFor(() => expect(first).toHaveFocus())
     })
 
+    it('Esc 同时取消另一行尚未到期的悬停，重新进入才再次计时', () => {
+      renderShell()
+      const [first, second] = screen.getAllByTestId('rdlens-target-source-open')
+      setTitleWidth(first, 100)
+      setTitleWidth(second, 100)
+      vi.useFakeTimers()
+      act(() => first.focus())
+      expect(screen.getByRole('tooltip').textContent).toBe(first.textContent)
+      fireEvent.pointerOver(second, { relatedTarget: document.body, pointerType: 'mouse' })
+      act(() => vi.advanceTimersByTime(150))
+      fireEvent.keyDown(first, { key: 'Escape' })
+      expectClosed(first)
+      act(() => vi.advanceTimersByTime(300))
+      expectClosed(second)
+      expect(first).toHaveFocus()
+
+      fireEvent.pointerOut(second, { relatedTarget: document.body })
+      fireEvent.pointerOver(second, { relatedTarget: document.body, pointerType: 'mouse' })
+      act(() => vi.advanceTimersByTime(299))
+      expectClosed(second)
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.getByRole('tooltip').textContent).toBe(second.textContent)
+    })
+
     it('聚焦第一行再悬停第二行只保留第二个提示，一次 Esc 全部关闭', () => {
       renderShell()
       const [first, second] = screen.getAllByTestId('rdlens-target-source-open')

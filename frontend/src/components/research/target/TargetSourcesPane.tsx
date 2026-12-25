@@ -92,8 +92,19 @@ function SourceTitleButton({
   // 宽度变化可从外部关闭提示，独立计时避免 Radix 跳过下一次悬停延迟。
   useEffect(() => {
     if (!hovering) return
-    const timer = window.setTimeout(showIfTruncated, 300)
-    return () => window.clearTimeout(timer)
+    // 焦点可能仍在另一行，当前提示会拦截 Esc 的冒泡。
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setHovering(false)
+    }
+    document.addEventListener('keydown', cancelOnEscape, true)
+    const timer = window.setTimeout(() => {
+      setHovering(false)
+      showIfTruncated()
+    }, 300)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('keydown', cancelOnEscape, true)
+    }
   }, [hovering, showIfTruncated])
 
   useEffect(() => {
