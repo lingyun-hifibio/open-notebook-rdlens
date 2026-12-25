@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -60,39 +60,54 @@ function CheckboxHitArea({ children }: { children: React.ReactNode }) {
 
 function SourceTitleButton({
   item,
+  open,
+  setOpenTitleKey,
   onOpenSource,
 }: {
   item: ResearchSource
+  open: boolean
+  setOpenTitleKey: React.Dispatch<React.SetStateAction<string | null>>
   onOpenSource: (sourceId: string, trigger: HTMLElement) => void
 }) {
   const { t } = useTranslation()
   const title = researchSourceTitle(item)
   const button = useRef<HTMLButtonElement>(null)
-  const [open, setOpen] = useState(false)
+  const key = rowKey(item)
   const [hovering, setHovering] = useState(false)
 
-  function showIfTruncated() {
+  const showIfTruncated = useCallback(() => {
     const el = button.current
-    setOpen(!!el && el.scrollWidth > el.clientWidth)
-  }
+    if (el && el.scrollWidth > el.clientWidth) setOpenTitleKey(key)
+  }, [key, setOpenTitleKey])
+
+  // 旧行的关闭回调不能关闭刚打开的新行。搜索过滤掉当前行时也清理它。
+  const close = useCallback(() => {
+    setOpenTitleKey((current) => (current === key ? null : current))
+  }, [key, setOpenTitleKey])
+
+  useEffect(() => {
+    if (open) return close
+  }, [open, close])
 
   // 宽度变化可从外部关闭提示，独立计时避免 Radix 跳过下一次悬停延迟。
   useEffect(() => {
     if (!hovering) return
     const timer = window.setTimeout(showIfTruncated, 300)
     return () => window.clearTimeout(timer)
-  }, [hovering])
+  }, [hovering, showIfTruncated])
 
   useEffect(() => {
     const el = button.current
     if (!open || !el) return
 
-    const observer = new ResizeObserver(() => {
-      if (el.scrollWidth <= el.clientWidth) setOpen(false)
-    })
+    const checkWidth = () => {
+      if (el.scrollWidth <= el.clientWidth) close()
+    }
+    checkWidth()
+    const observer = new ResizeObserver(checkWidth)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [open])
+  }, [open, title, close])
 
   return (
     <Tooltip
@@ -100,11 +115,12 @@ function SourceTitleButton({
       onOpenChange={(show) => {
         setHovering(false)
         if (show) showIfTruncated()
-        else setOpen(false)
+        else close()
       }}
     >
       <TooltipTrigger
         asChild
+        // 仅跳过 Radix 内置的悬停计时，保留聚焦、Esc 和移出处理。
         onPointerMove={(event) => event.preventDefault()}
         onPointerEnter={(event) => {
           if (event.pointerType !== 'touch' && !open) setHovering(true)
@@ -176,6 +192,7 @@ export function TargetSourcesPane({
   } = useResearchScope()
   const requestIngest = useRequestIngest()
   const [search, setSearch] = useState('')
+  const [openTitleKey, setOpenTitleKey] = useState<string | null>(null)
   const scopeRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const selectedCount = selectedSourceIds.length + selectedNoteIds.length
@@ -485,7 +502,12 @@ export function TargetSourcesPane({
                       data-testid={`rdlens-target-source-select-${item.source_id ?? `doc-${item.document_id}-${item.document_version}`}`}
                     />
                   </CheckboxHitArea>
-                  <SourceTitleButton item={item} onOpenSource={onOpenSource} />
+                  <SourceTitleButton
+                    item={item}
+                    open={openTitleKey === rowKey(item)}
+                    setOpenTitleKey={setOpenTitleKey}
+                    onOpenSource={onOpenSource}
+                  />
                   <span
                     className="shrink-0 text-xs"
                     style={{ color: 'var(--rdlens-ink-muted)' }}

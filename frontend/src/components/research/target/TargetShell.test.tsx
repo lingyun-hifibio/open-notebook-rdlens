@@ -1651,13 +1651,17 @@ describe('左资料栏（UI-04，§5.3）', () => {
       vi.unstubAllGlobals()
     })
 
+    function setTitleWidth(button: HTMLElement, width: number) {
+      Object.defineProperties(button, {
+        scrollWidth: { value: 200, configurable: true },
+        clientWidth: { value: width, configurable: true },
+      })
+    }
+
     function titleButton(width: number) {
       renderShell()
       const button = screen.getAllByTestId('rdlens-target-source-open')[0]
-      Object.defineProperties(button, {
-        scrollWidth: { value: 200 },
-        clientWidth: { value: width, configurable: true },
-      })
+      setTitleWidth(button, width)
       return button
     }
 
@@ -1678,8 +1682,47 @@ describe('左资料栏（UI-04，§5.3）', () => {
       act(() => button.focus())
       expect(screen.getByRole('tooltip').textContent).toBe(button.textContent)
       fireEvent.keyDown(button, { key: 'Escape' })
-      expect(screen.queryByRole('tooltip')).toBeNull()
+      expectClosed(button)
       expect(button).toHaveFocus()
+    })
+
+    it('聚焦第一行再悬停第二行只保留第二个提示，一次 Esc 全部关闭', () => {
+      renderShell()
+      const [first, second] = screen.getAllByTestId('rdlens-target-source-open')
+      setTitleWidth(first, 100)
+      setTitleWidth(second, 100)
+      vi.useFakeTimers()
+      act(() => first.focus())
+      expect(screen.getByRole('tooltip').textContent).toBe(first.textContent)
+      fireEvent.pointerOver(second, { relatedTarget: document.body, pointerType: 'mouse' })
+      fireEvent.pointerMove(second, { pointerType: 'mouse' })
+      act(() => vi.advanceTimersByTime(300))
+      expect(screen.getByRole('tooltip').textContent).toBe(second.textContent)
+      expect(first).not.toHaveAttribute('aria-describedby')
+      expect(first).toHaveAttribute('data-state', 'closed')
+      fireEvent.keyDown(first, { key: 'Escape' })
+      expectClosed(first)
+      expectClosed(second)
+      expect(first).toHaveFocus()
+    })
+
+    it('标题更新后即使按钮等宽也会关闭已能放下的提示', () => {
+      const row = fixtureRows.sources[0]
+      try {
+        const button = titleButton(100)
+        act(() => button.focus())
+        expect(screen.getByRole('tooltip')).toBeInTheDocument()
+        Object.assign(row, { title: 'doc' })
+        Object.defineProperty(button, 'scrollWidth', { value: 100 })
+        fireEvent.change(screen.getByTestId('rdlens-target-sources-search'), {
+          target: { value: 'doc' },
+        })
+        expect(button).toHaveTextContent('doc')
+        expect(button).toHaveFocus()
+        expectClosed(button)
+      } finally {
+        Reflect.deleteProperty(row, 'title')
+      }
     })
 
     it('完整标题悬停后收窄侧栏，再次悬停仍需等待 300ms', () => {
