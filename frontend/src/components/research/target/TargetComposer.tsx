@@ -126,9 +126,9 @@ export function TargetComposer({
   onWorkPurposeChange: (purpose: ResearchWorkPurpose | null) => void
   /** 后端严格 `purpose_inference === true` 才放行空 selected（UI 已移除） */
   purposeInferenceAvailable: boolean
-  /** #1766 PR 1：用途浮层已移除；保留签名兼容 TargetConversation。 */
-  purposeMenuOpen: boolean
-  onPurposeMenuOpenChange: (open: boolean) => void
+  /** #1766 PR 1：用途浮层已移除；保留为可选签名兼容。 */
+  purposeMenuOpen?: boolean
+  onPurposeMenuOpenChange?: (open: boolean) => void
   /** #1731 R12：当前上下文档位（默认 focused；仅后端协商时可选 document）。 */
   contextLevel?: ResearchContextLevel
   /** #1731 R12：后端协商的可用档位（focused 恒在首位）。 */
