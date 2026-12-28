@@ -311,4 +311,81 @@ describe('ResearchGlobalModelBar（RWV2-UIOPT-A 紧凑 Trigger）', () => {
     expect(trigger.textContent).not.toContain('research.globalModel.external')
     expect(screen.queryByTestId('global-model-summary-visibility')).toBeNull()
   })
+
+  it('#1766：模型详情不展示模型窗口/已验证窗口/预算方式（窗口信息缺席断言）', () => {
+    // 目录即使携带窗口/预算事实，模型详情也不得展示；用哨兵值验证不借用目录值。
+    const withWindowMetadata: ResearchModelOption[] = [
+      {
+        model_id: GLOBAL_MODEL_STUB_ID,
+        display_name: 'Local M',
+        data_egress: false,
+        provider_is_external: false,
+        interactive_context_levels: ['focused', 'document'],
+        context_window: 987654,
+        interactive_input_cap: 123456,
+      },
+    ]
+    setGlobalModelStub({
+      models: withWindowMetadata,
+      confirmedModelId: GLOBAL_MODEL_STUB_ID,
+      draftModelId: GLOBAL_MODEL_STUB_ID,
+    })
+    const { container } = render(<ResearchGlobalModelBar />)
+    openPopover()
+
+    // 先证明 Trigger 与详情弹层已真实渲染且常规内容在位，缺席断言不是对空 DOM 取样。
+    const trigger = screen.getByTestId('global-model-summary-trigger')
+    const popover = screen.getByTestId('global-model-popover')
+    expect(trigger.textContent).toContain('Local M')
+    expect(popover.textContent).toContain('research.globalModel.label')
+    const select = screen.getByTestId('global-model-select') as HTMLSelectElement
+    const optionTexts = Array.from(select.options).map((option) => option.textContent)
+    // 普通模型名与 Local 标记保留，不误伤合理文案。
+    expect(optionTexts).toContain('Local M (research.globalModel.local)')
+    expect(screen.getByTestId('global-model-save')).toBeTruthy()
+    expect(screen.getByTestId('global-model-clear')).toBeTruthy()
+
+    // Trigger（container）与弹层（Portal 到 body）的渲染文本合并检查。
+    const text = `${trigger.textContent ?? ''}\n${popover.textContent ?? ''}`
+    // 模型窗口 / 已验证窗口 / 预算方式相关 i18n key 不得出现（测试中 t() 映射为 key）。
+    for (const key of [
+      'research.target.composer.contextLevel.plan.window',
+      'research.target.composer.contextLevel.plan.verifiedWindow',
+      'research.target.composer.contextLevel.plan.budget',
+      'research.capacity.window',
+      'research.capacity.verifiedWindow',
+      'research.capacity.budgetMethod',
+    ]) {
+      expect(text).not.toContain(key)
+    }
+    // 即便未来改用真实译文或硬编码文案，也不得出现这些用户可见标签。
+    for (const label of [
+      '模型窗口',
+      '已验证窗口',
+      '预算方式',
+      'Model window',
+      'Verified window',
+      'Budget method',
+    ]) {
+      expect(text).not.toContain(label)
+    }
+    // 目录事实里的窗口/预算数值（哨兵）不得出现在模型详情。
+    expect(text).not.toContain('987654')
+    expect(text).not.toContain('123456')
+    // 窗口/预算计划区对应的 data-testid 与 data-plan-* 标记同样缺席。
+    for (const root of [container, popover]) {
+      expect(root.querySelector('[data-testid="rdlens-target-context-plan"]')).toBeNull()
+      expect(
+        root.querySelector('[data-testid="rdlens-target-context-plan-window"]'),
+      ).toBeNull()
+      expect(
+        root.querySelector('[data-testid="rdlens-target-context-plan-verified-window"]'),
+      ).toBeNull()
+      expect(
+        root.querySelector('[data-testid="rdlens-target-context-plan-budget"]'),
+      ).toBeNull()
+      expect(root.querySelector('[data-plan-window]')).toBeNull()
+      expect(root.querySelector('[data-plan-budget]')).toBeNull()
+    }
+  })
 })

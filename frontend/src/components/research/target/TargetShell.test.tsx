@@ -1129,24 +1129,6 @@ describe('目标壳布局与地标（§3）', () => {
     expect(document.activeElement).toBe(screen.getByTestId('rdlens-target-composer'))
   })
 
-  it('A11Y-02：purpose 浮层 Escape 只关闭浮层并把焦点还给 purpose trigger', async () => {
-    conversationFixture.flags.purposeInferenceAvailable = true
-    renderShell()
-    fireEvent.click(screen.getByTestId('rdlens-target-topbar-history-trigger'))
-    await waitFor(() => expect(screen.getByTestId('rdlens-target-right-pane')).toBeInTheDocument())
-    const toggle = screen.getByTestId('rdlens-target-purpose-toggle')
-    toggle.focus()
-    fireEvent.click(toggle)
-    expect(screen.getByTestId('rdlens-target-purpose-options')).toBeInTheDocument()
-    // 真实浏览器以 document 为 React 根，同一节点上的右栏 Esc 监听会在
-    // stopPropagation 后仍被触发；把事件派发到 document，覆盖该路径。
-    fireEvent.keyDown(document.body, { key: 'Escape' })
-    expect(screen.queryByTestId('rdlens-target-purpose-options')).toBeNull()
-    expect(document.activeElement).toBe(toggle)
-    // Escape 归浮层：底层右栏不被顺带关闭，焦点也不被抢回 history trigger。
-    expect(screen.getByTestId('rdlens-target-right-pane')).toBeInTheDocument()
-  })
-
   it('1024–1279 + 右栏打开：左栏临时收起但不卸载；关闭后恢复且状态保留', async () => {
     media.wide = false
     renderShell()
@@ -1505,10 +1487,9 @@ describe('composer（UI-10，§5.5）', () => {
     )
   })
 
-  it('#1718 F3：工具栏合并用途/研究按钮/发送，状态行合并快捷键/空输入说明/深入研究原因', () => {
+  it('#1718 F3：工具栏合并研究按钮/发送，状态行合并快捷键/空输入说明/深入研究原因', () => {
     renderShell()
     const toolbar = screen.getByTestId('research-draft-toolbar')
-    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-purpose'))
     expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-compare'))
     expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-mind-map'))
     expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-deep-research'))
@@ -2269,36 +2250,11 @@ describe('真实 harness 发送缺陷回归（冷启动查回阻断发送）', (
   })
 })
 
-// W1 #1106 PR-B（UI-11 / D5 / D6）：composer「本次用途」与空 selected 放行。
-describe('#1106 本次用途（UI-11）', () => {
-  it('能力可用：摘要+展开三选，选择回传显式 purpose', () => {
-    conversationFixture.flags.purposeInferenceAvailable = true
+// W1 #1106 PR-B（UI-11 用途 UI 已于 #1766 PR 1 移除）：保留 D5/D6/D7 的空
+// selected 放行与阻断门禁回归。
+describe('#1106 D5/D6/D7：空 selected 放行与阻断门禁', () => {
+  it('能力关闭：不显示假控件/空 selected 纠正动作', () => {
     renderShell()
-    const container = screen.getByTestId('rdlens-target-purpose')
-    expect(container).toHaveAttribute('data-purpose-inference', 'true')
-    expect(container).toHaveAttribute('data-purpose', 'auto')
-    fireEvent.click(screen.getByTestId('rdlens-target-purpose-toggle'))
-    for (const id of ['auto', 'document_qa', 'exploration', 'writing']) {
-      expect(screen.getByTestId(`rdlens-target-purpose-option-${id}`)).toBeInTheDocument()
-    }
-    // 写作诚实标注 W3（不主张写作产物）
-    expect(screen.getByTestId('rdlens-target-purpose-writing-hint')).toHaveTextContent(
-      'research.target.composer.purpose.writingHint',
-    )
-    fireEvent.click(screen.getByTestId('rdlens-target-purpose-option-exploration'))
-    expect(conversationFixture.flags.setWorkPurpose).toHaveBeenCalledWith('exploration')
-  })
-
-  it('能力关闭：显示「默认（资料问答）」静态摘要，不显示假控件/空 selected 纠正动作', () => {
-    renderShell()
-    expect(screen.getByTestId('rdlens-target-purpose')).toHaveAttribute(
-      'data-purpose-inference',
-      'false',
-    )
-    expect(screen.getByTestId('rdlens-target-purpose-default')).toHaveTextContent(
-      'research.target.composer.purpose.defaultSummary',
-    )
-    expect(screen.queryByTestId('rdlens-target-purpose-toggle')).toBeNull()
     // 空 selected：仅原有两个动作，不渲染 exploration/writing
     fireEvent.click(screen.getByTestId('rdlens-target-source-select-src_ready'))
     fireEvent.click(screen.getByTestId('rdlens-target-source-select-src_ready'))
@@ -2332,14 +2288,10 @@ describe('#1106 本次用途（UI-11）', () => {
     )
   })
 
-  it('显式 exploration 作用下一请求：摘要与空 selected 放行同步（D5/D7）', () => {
+  it('显式 exploration 作用下一请求：空 selected 放行（D5/D7）', () => {
     conversationFixture.flags.purposeInferenceAvailable = true
     conversationFixture.flags.workPurpose = 'exploration'
     renderShell()
-    expect(screen.getByTestId('rdlens-target-purpose')).toHaveAttribute(
-      'data-purpose',
-      'exploration',
-    )
     fireEvent.click(screen.getByTestId('rdlens-target-source-select-src_ready'))
     fireEvent.click(screen.getByTestId('rdlens-target-source-select-src_ready'))
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: '讨论' } })

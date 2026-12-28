@@ -22,10 +22,13 @@ import type {
   ResearchWorkPurpose,
 } from '@/lib/research/types'
 import { deriveResearchDraftGate } from '../ResearchDraftComposer'
+import { enUS } from '@/lib/locales/en-US'
+import { zhCN } from '@/lib/locales/zh-CN'
+import { zhTW } from '@/lib/locales/zh-TW'
 
-// W1 #1106 PR-B（UI-11）：composer「本次用途」专属测试——
-// 摘要/展开三选/自动判断控件态/能力关闭静态摘要/写作 W3 诚实文案/
-// 键盘 Esc+焦点/状态非仅颜色（aria-pressed）。
+// issue #1766（PR 1）：composer 移除「本次用途」与模型窗口/预算展示（UI3），
+// 保留聚焦/整篇文档手动档位与计划上下文；次级操作仍保留可访问禁用原因。
+// 原 W1 #1106 PR-B（UI-11）用途专属测试改写为缺席断言（公开 props 仍兼容）。
 
 const editorStub = {
   snapshot: null,
@@ -58,6 +61,7 @@ function Harness({
   editorSnapshot = null,
   selectionChip = null,
   compact = false,
+  onSend = vi.fn(async () => true),
   noActiveSession = false,
   compareAvailable = true,
   compareBlockedReason = null,
@@ -83,6 +87,7 @@ function Harness({
     onRemove: () => void
   } | null
   compact?: boolean
+  onSend?: (text: string) => Promise<boolean>
   noActiveSession?: boolean
   compareAvailable?: boolean
   compareBlockedReason?: string | null
@@ -119,7 +124,7 @@ function Harness({
       noActiveSession={noActiveSession}
       sendError={null}
       onClearSendError={() => {}}
-      onSend={async () => true}
+      onSend={onSend}
       onOpenCompare={() => {}}
       compareAvailable={compareAvailable}
       compareBlockedReason={compareBlockedReason}
@@ -164,110 +169,48 @@ afterEach(() => {
   cleanup()
 })
 
-describe('TargetComposer #1106 本次用途', () => {
-  it('默认自动判断：摘要显示自动判断，展开后四选项、auto aria-pressed', () => {
-    renderComposer()
-    const container = screen.getByTestId('rdlens-target-purpose')
-    expect(container).toHaveAttribute('data-purpose', 'auto')
-    expect(container).toHaveAttribute('data-purpose-inference', 'true')
-    const toggle = screen.getByTestId('rdlens-target-purpose-toggle')
-    expect(toggle).toHaveTextContent('research.target.composer.purpose.summary')
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    // LOW：未展开时不得输出悬空 aria-controls。
-    expect(toggle).not.toHaveAttribute('aria-controls')
-
-    fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    expect(toggle).toHaveAttribute('aria-controls', 'rdlens-target-purpose-options')
-    expect(screen.getByTestId('rdlens-target-purpose-options')).toBeInTheDocument()
-    for (const id of ['auto', 'document_qa', 'exploration', 'writing']) {
-      expect(screen.getByTestId(`rdlens-target-purpose-option-${id}`)).toBeInTheDocument()
-    }
-    expect(screen.getByTestId('rdlens-target-purpose-option-auto')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
-    expect(screen.getByTestId('rdlens-target-purpose-option-exploration')).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    )
-  })
-
-  it('选择探索讨论 → 回调 exploration、摘要更新、菜单收起', () => {
-    const onChange = vi.fn()
-    renderComposer({ onChange })
-    fireEvent.click(screen.getByTestId('rdlens-target-purpose-toggle'))
-    fireEvent.click(screen.getByTestId('rdlens-target-purpose-option-exploration'))
-    expect(onChange).toHaveBeenCalledWith('exploration')
-    expect(screen.getByTestId('rdlens-target-purpose')).toHaveAttribute(
-      'data-purpose',
-      'exploration',
-    )
-    expect(screen.getByTestId('rdlens-target-purpose-toggle')).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    )
-    expect(screen.queryByTestId('rdlens-target-purpose-options')).toBeNull()
-  })
-
-  it('写作选项展示诚实 W3 文案；选择写作 → writing', () => {
-    const onChange = vi.fn()
-    renderComposer({ onChange })
-    fireEvent.click(screen.getByTestId('rdlens-target-purpose-toggle'))
-    expect(screen.getByTestId('rdlens-target-purpose-writing-hint')).toHaveTextContent(
-      'research.target.composer.purpose.writingHint',
-    )
-    fireEvent.click(screen.getByTestId('rdlens-target-purpose-option-writing'))
-    expect(onChange).toHaveBeenCalledWith('writing')
-  })
-
-  it('显式态下选择自动判断 → null（省略字段由服务端推断）', () => {
-    const onChange = vi.fn()
-    renderComposer({ initialPurpose: 'exploration', onChange })
-    expect(screen.getByTestId('rdlens-target-purpose')).toHaveAttribute(
-      'data-purpose',
-      'exploration',
-    )
-    fireEvent.click(screen.getByTestId('rdlens-target-purpose-toggle'))
-    fireEvent.click(screen.getByTestId('rdlens-target-purpose-option-auto'))
-    expect(onChange).toHaveBeenCalledWith(null)
-  })
-
-  it('能力位非严格 true：只显示「默认（资料问答）」静态摘要，不渲染假控件', () => {
-    renderComposer({ capability: false })
-    const container = screen.getByTestId('rdlens-target-purpose')
-    expect(container).toHaveAttribute('data-purpose', 'default')
-    expect(container).toHaveAttribute('data-purpose-inference', 'false')
-    expect(screen.getByTestId('rdlens-target-purpose-default')).toHaveTextContent(
-      'research.target.composer.purpose.defaultSummary',
-    )
+describe('TargetComposer · issue #1766 移除本次用途 UI', () => {
+  it('用途控件整体移除：能力开启/菜单请求打开也不再渲染 purpose 容器、开关、菜单或默认摘要', () => {
+    const { container } = renderComposer({ capability: true, initialMenuOpen: true })
+    expect(screen.queryByTestId('rdlens-target-purpose')).toBeNull()
     expect(screen.queryByTestId('rdlens-target-purpose-toggle')).toBeNull()
     expect(screen.queryByTestId('rdlens-target-purpose-options')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-purpose-option-auto')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-purpose-default')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-purpose-writing-hint')).toBeNull()
+    expect(container.innerHTML).not.toContain('rdlens-target-purpose')
+    expect(container.textContent).not.toContain('research.target.composer.purpose.')
+    expect(container.textContent).not.toContain('research.workPurpose.')
   })
 
-  it('键盘：Esc 关闭展开并把焦点还给用途控件', () => {
-    renderComposer({ initialMenuOpen: true })
-    const toggle = screen.getByTestId('rdlens-target-purpose-toggle')
-    expect(screen.getByTestId('rdlens-target-purpose-options')).toBeInTheDocument()
-    fireEvent.keyDown(screen.getByTestId('rdlens-target-purpose-options'), { key: 'Escape' })
-    expect(screen.queryByTestId('rdlens-target-purpose-options')).toBeNull()
-    expect(document.activeElement).toBe(toggle)
+  it('能力位关闭时也不渲染「默认（资料问答）」静态摘要（不再有用途默认摘要）', () => {
+    const { container } = renderComposer({ capability: false })
+    expect(screen.queryByTestId('rdlens-target-purpose')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-purpose-default')).toBeNull()
+    expect(container.innerHTML).not.toContain('rdlens-target-purpose')
+    expect(container.textContent).not.toContain('research.target.composer.purpose.')
   })
 
-  it('外部打开（回答「改用途」入口）时把焦点送到用途控件', () => {
-    renderComposer({ initialMenuOpen: true })
-    expect(document.activeElement).toBe(screen.getByTestId('rdlens-target-purpose-toggle'))
+  it('旧 props 仍可传入（TargetConversation 兼容）：门禁继续读取 workPurpose / purposeInferenceAvailable', () => {
+    renderComposer({
+      sessionWired: true,
+      editorSnapshot: editorSnapshot(),
+      capability: true,
+      initialPurpose: 'exploration',
+    })
+    expect(screen.getByTestId('chat-send')).not.toBeDisabled()
+    expect(screen.queryByTestId('rdlens-target-purpose')).toBeNull()
   })
 
-  it('#120 L3：点面板内不关闭；点面板外关闭（不抢焦点）', () => {
-    renderComposer({ initialMenuOpen: true })
-    fireEvent.pointerDown(screen.getByTestId('rdlens-target-purpose-options'))
-    expect(screen.getByTestId('rdlens-target-purpose-options')).toBeInTheDocument()
-    fireEvent.pointerDown(document.body)
-    expect(screen.queryByTestId('rdlens-target-purpose-options')).toBeNull()
+  it('不再有用途菜单交互：不渲染任何用途按钮/选项，回调不被触发', () => {
+    const onChange = vi.fn()
+    renderComposer({ onChange })
+    expect(screen.queryByRole('button', { name: /purpose/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /用途/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /workPurpose/i })).toBeNull()
+    expect(onChange).not.toHaveBeenCalled()
   })
 })
-
 
 /** #1106/D5：最小可放行 EditorSnapshot（空 selected 范围）。 */
 function editorSnapshot(overrides: Partial<EditorSnapshot> = {}): EditorSnapshot {
@@ -403,13 +346,15 @@ describe('TargetComposer W2 #1077 阅读器选段 chip', () => {
 })
 
 describe('TargetComposer · #1718 R12/R14 紧凑一体输入区', () => {
-  it('compact：根标记 data-compact，用途选项浮层不占文档流；比较/导图/深入研究始终独立渲染', () => {
+  it('compact：根标记 data-compact；用途控件已移除；比较/导图/深入研究始终独立渲染', () => {
     renderComposer({ compact: true, initialMenuOpen: true })
 
     expect(screen.getByTestId('rdlens-target-composer')).toHaveAttribute(
       'data-compact',
       'true',
     )
+    expect(screen.queryByTestId('rdlens-target-purpose')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-purpose-options')).toBeNull()
     expect(screen.getByTestId('rdlens-target-secondary-compare')).toBeInTheDocument()
     const mindMap = screen.getByTestId('rdlens-target-secondary-mind-map')
     expect(mindMap).toBeInTheDocument()
@@ -418,20 +363,15 @@ describe('TargetComposer · #1718 R12/R14 紧凑一体输入区', () => {
     expect(screen.getByTestId('rdlens-target-secondary-compare')).toBeEnabled()
     expect(screen.getByTestId('rdlens-target-secondary-deep-research')).toBeDisabled()
     expect(screen.getByTestId('rdlens-target-deep-research-reason')).toBeInTheDocument()
-
-    const options = screen.getByTestId('rdlens-target-purpose-options')
-    expect(options.className).toContain('absolute')
-    expect(options.className).toContain('top-full')
   })
 
-  it('默认（旧调用）：不加 data-compact，用途选项保持既有文档流布局', () => {
+  it('默认（旧调用）：不加 data-compact；用途控件同样不渲染', () => {
     renderComposer({ initialMenuOpen: true })
 
     expect(screen.getByTestId('rdlens-target-composer')).not.toHaveAttribute(
       'data-compact',
     )
-    const options = screen.getByTestId('rdlens-target-purpose-options')
-    expect(options.className).not.toContain('absolute')
+    expect(screen.queryByTestId('rdlens-target-purpose')).toBeNull()
   })
 
   it('R12：sessionWired 时把 editor.restoreDraft 接到恢复候选动作（真实可点，不清库）', () => {
@@ -466,23 +406,52 @@ describe('TargetComposer · #1718 R12/R14 紧凑一体输入区', () => {
 })
 
 // #1718 F3（第 1 轮审查 Medium）：紧凑 composer 常态高度应约 90–110px。
-// 以下契约锁定「单工具栏 + 单状态行」结构，防止再退回独立用途行 / 常显保存行 /
-// 三按钮原因行 / 独立快捷键行的多行堆叠（旧结构约 194px）。
-describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
-  it('compact：用途、比较/导图/深入研究与发送收敛到同一条底部工具栏', () => {
+// #1766（PR 1 UI1/UI3）：工具区左对齐、发送按钮同排行末、状态行快捷键右对齐；
+// 保留「聚焦／整篇文档」手动档位与计划上下文（PR 9 才移除）；用途与窗口/预算展示移除。
+describe('TargetComposer · #1718 F3 + #1766 UI1 紧凑布局契约', () => {
+  it('compact（UI1）：比较/导图/深入研究在工具栏左侧工具组，发送按钮同排行末', () => {
     renderComposer({ compact: true })
     const toolbar = screen.getByTestId('research-draft-toolbar')
-    expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-purpose'))
+    const tools = screen.getByTestId('rdlens-target-toolbar-tools')
+    expect(toolbar).toContainElement(tools)
     expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-compare'))
     expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-mind-map'))
     expect(toolbar).toContainElement(screen.getByTestId('rdlens-target-secondary-deep-research'))
     expect(toolbar).toContainElement(screen.getByTestId('chat-send'))
-    // 旧独立用途行不再占用文档流：用途控件不在 composer 根的直接子块层。
-    const purpose = screen.getByTestId('rdlens-target-purpose')
-    expect(purpose.parentElement).not.toBe(screen.getByTestId('rdlens-target-composer'))
+    // 单个左组紧邻发送按钮之前；flex-1 把发送推到行末（不改 ResearchDraftComposer）。
+    expect(toolbar.firstElementChild).toBe(tools)
+    expect(tools.nextElementSibling).toBe(screen.getByTestId('chat-send'))
+    expect(toolbar.lastElementChild).toBe(screen.getByTestId('chat-send'))
+    expect(tools.className).toContain('flex-1')
+    expect(tools.className).toContain('min-w-0')
+    expect(tools.className).toContain('flex-wrap')
+    expect(within(tools).getByTestId('rdlens-target-secondary-compare')).toBeInTheDocument()
+    expect(within(tools).getByTestId('rdlens-target-secondary-mind-map')).toBeInTheDocument()
+    expect(
+      within(tools).getByTestId('rdlens-target-secondary-deep-research'),
+    ).toBeInTheDocument()
+    // 用途 UI 已移除（UI3）。
+    expect(screen.queryByTestId('rdlens-target-purpose')).toBeNull()
   })
 
-  it('compact：保存状态、快捷键、空输入禁用说明、深入研究原因合并为唯一状态行', () => {
+  it('compact（UI1/UI3）：聚焦/整篇文档手动入口与计划上下文保留，位于输入框上方且不占工具栏', () => {
+    renderComposer({ compact: true, allowedContextLevels: ['focused', 'document'] })
+    const composerRoot = screen.getByTestId('rdlens-target-composer')
+    const contextLevel = screen.getByTestId('rdlens-target-context-level')
+    const draftComposer = screen.getByTestId('research-draft-composer')
+    expect(composerRoot).toContainElement(contextLevel)
+    expect(composerRoot).toContainElement(draftComposer)
+    // 档位控件在输入区之前，打开对话框时先见上下文再输入。
+    expect(contextLevel.nextElementSibling).toBe(draftComposer)
+    expect(screen.getByTestId('research-draft-toolbar')).not.toContainElement(contextLevel)
+    expect(screen.getByTestId('rdlens-target-context-level-focused')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(screen.getByTestId('rdlens-target-context-level-document')).toBeInTheDocument()
+  })
+
+  it('compact：保存状态、快捷键、空输入禁用说明、深入研究原因合并为唯一状态行；快捷键右对齐且为末项', () => {
     renderComposer({
       compact: true,
       sessionWired: true,
@@ -502,6 +471,15 @@ describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
     )
     const deepReason = within(row).getByTestId('rdlens-target-deep-research-reason')
     expect(deepReason).toHaveTextContent('research.target.secondary.deepResearchUnavailable')
+    // UI1：快捷键行提示右边缘与发送按钮（工具栏末项）对齐。
+    expect(row.lastElementChild).toBe(shortcut)
+    expect(shortcut.className).toContain('ml-auto')
+    expect(shortcut.className).toContain('whitespace-nowrap')
+    const toolbar = screen.getByTestId('research-draft-toolbar')
+    expect(toolbar.lastElementChild).toBe(screen.getByTestId('chat-send'))
+    const draftComposer = screen.getByTestId('research-draft-composer')
+    expect(draftComposer).toContainElement(toolbar)
+    expect(draftComposer).toContainElement(row)
     // 正常空输入不是异常告警：不额外渲染占一行的 alert 区。
     expect(screen.queryByTestId('research-draft-gate-hint')).toBeNull()
     // 状态信息各只渲染一次（不存在旧独立行/重复区）。
@@ -540,10 +518,13 @@ describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
 
   it('compact：异常门禁原因仍走可增长的 alert 行（不误标为常态空输入说明）', () => {
     renderComposer({ compact: true, noActiveSession: true })
-    expect(screen.getByTestId('research-draft-gate-hint')).toHaveTextContent(
-      'research.target.composer.noActiveSession',
-    )
+    const hint = screen.getByTestId('research-draft-gate-hint')
+    expect(hint).toHaveTextContent('research.target.composer.noActiveSession')
+    expect(hint).toHaveAttribute('role', 'alert')
     expect(screen.queryByTestId('rdlens-target-empty-disabled')).toBeNull()
+    // UI4：未选择对话时发送禁用，深入研究保持禁用。
+    expect(screen.getByTestId('chat-send')).toBeDisabled()
+    expect(screen.getByTestId('rdlens-target-secondary-deep-research')).toBeDisabled()
   })
 
   it('compact：R12 恢复草稿按钮位于状态行且真实可点（不弱化恢复能力）', () => {
@@ -580,41 +561,49 @@ describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
     expect(restoreDraft).toHaveBeenCalledWith('writer-9')
   })
 
-  it('非 compact 旧调用：不出现紧凑工具栏/状态行，用途与按钮保持旧布局', () => {
+  it('非 compact 旧调用：不出现紧凑工具栏/状态行；用途控件移除；档位入口与旧快捷键行保留', () => {
     renderComposer({ sessionWired: true, editorSnapshot: editorSnapshot({ draftText: '' }) })
     expect(screen.queryByTestId('research-draft-toolbar')).toBeNull()
     expect(screen.queryByTestId('research-draft-status-row')).toBeNull()
     expect(screen.queryByTestId('rdlens-target-empty-disabled')).toBeNull()
-    // 用途控件仍是 composer 根的直接子块（独立一行），不与按钮合并。
-    const purpose = screen.getByTestId('rdlens-target-purpose')
+    expect(screen.queryByTestId('rdlens-target-purpose')).toBeNull()
+    // 档位控件仍是 composer 根内的独立一行，位于输入区之前。
     const composerRoot = screen.getByTestId('rdlens-target-composer')
-    expect(purpose.parentElement).toBe(composerRoot)
+    const contextLevel = screen.getByTestId('rdlens-target-context-level')
+    expect(contextLevel.parentElement).toBe(composerRoot)
+    expect(contextLevel.nextElementSibling).toBe(screen.getByTestId('research-draft-composer'))
     // 旧位置快捷键说明仍存在（独立行 id 不变）。
     expect(document.getElementById('rdlens-target-composer-shortcut')).toBeInTheDocument()
     expect(screen.getByTestId('rdlens-target-deep-research-reason')).toBeInTheDocument()
   })
 
-  it('compact：<1024 视口 purpose 独占一行、Send 左对齐；≥1024 保留 flex-1/ml-auto 基线', () => {
-    // <1024 时 TargetShell 的 main 为既有 min-w-[640px]（767 下右侧被裁切），
-    // purpose 若继续 flex-1 会把 Compare/Mind map 推到可视区之外（F3 回归）。
-    // 用 max-lg 变体让 purpose 在窄视口独占一行、Send 不再被 ml-auto 推到行尾；
-    // 无前缀类保持原样，确保 ≥1024 视觉与高度预算不变。
-    const first = renderComposer({ compact: true })
-    const purpose = screen.getByTestId('rdlens-target-purpose')
-    expect(purpose.className).toContain('flex-1')
-    expect(purpose.className).toContain('max-lg:flex-none')
-    expect(purpose.className).toContain('max-lg:basis-full')
+  it('compact（UI1）：工具组窄屏换行不重叠、发送保持 shrink-0；状态行与工具栏同属输入区宽度容器', () => {
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: '' }),
+    })
+    const toolbar = screen.getByTestId('research-draft-toolbar')
+    const tools = screen.getByTestId('rdlens-target-toolbar-tools')
+    expect(toolbar.className).toContain('flex-wrap')
+    expect(tools.className).toContain('flex-1')
+    expect(tools.className).toContain('min-w-0')
+    expect(tools.className).toContain('flex-wrap')
     const send = screen.getByTestId('chat-send')
+    expect(send.className).toContain('shrink-0')
     expect(send.className).toContain('ml-auto')
-    expect(send.className).toContain('max-lg:ml-0')
-    first.unmount()
-
-    // 能力关闭时的缺省摘要分支同样需要窄视口独占行。
-    renderComposer({ compact: true, capability: false })
-    const defaultPurpose = screen.getByTestId('rdlens-target-purpose')
-    expect(defaultPurpose.className).toContain('flex-1')
-    expect(defaultPurpose.className).toContain('max-lg:flex-none')
-    expect(defaultPurpose.className).toContain('max-lg:basis-full')
+    expect(toolbar.lastElementChild).toBe(send)
+    const statusRow = screen.getByTestId('research-draft-status-row')
+    const shortcut = screen.getByTestId('rdlens-target-composer-shortcut-hint')
+    expect(statusRow.lastElementChild).toBe(shortcut)
+    expect(shortcut.className).toContain('ml-auto')
+    expect(shortcut.className).toContain('whitespace-nowrap')
+    // 两行都是 research-draft-composer 根的全宽块级子区（无横向内边距），右边缘一致。
+    const draftComposer = screen.getByTestId('research-draft-composer')
+    expect(draftComposer).toContainElement(toolbar)
+    expect(draftComposer).toContainElement(statusRow)
+    expect(toolbar.parentElement?.className).not.toContain('px-')
+    expect(statusRow.className).not.toContain('px-')
   })
 
   // #1718 F3 高度契约：目标壳沿用 UI 规格 §3.4 最小 52px；紧凑减高由 block（消除
@@ -664,6 +653,99 @@ describe('TargetComposer · #1718 F3 紧凑布局契约', () => {
   })
 })
 
+describe('issue #1766 UI2/UI4 交互与文案保持', () => {
+  it('UI2：对比按钮无障碍名称/可见文案使用 secondary.compare', () => {
+    renderComposer({ compact: true, compareAvailable: true })
+    const compare = screen.getByTestId('rdlens-target-secondary-compare')
+    expect(compare).toBeEnabled()
+    expect(compare).toHaveAccessibleName('research.target.secondary.compare')
+    expect(compare).toHaveTextContent('research.target.secondary.compare')
+  })
+
+  it('UI2：compare 禁用时 title/aria 描述仍指向 compareUnavailable（新文案 key）', () => {
+    renderComposer({ compact: true, compareAvailable: false })
+    const compare = screen.getByTestId('rdlens-target-secondary-compare')
+    expect(compare).toBeDisabled()
+    expect(compare).toHaveAccessibleName('research.target.secondary.compare')
+    expect(compare).toHaveAttribute('title', 'research.target.secondary.compareUnavailable')
+    expect(document.getElementById('rdlens-target-compare-reason')).toHaveTextContent(
+      'research.target.secondary.compareUnavailable',
+    )
+  })
+
+  it('UI4：Enter 换行不发送，Ctrl/Cmd+Enter 发送（可发送态）', () => {
+    const onSend = vi.fn(async () => true)
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: 'Question' }),
+      onSend,
+    })
+    const input = screen.getByTestId('chat-input')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSend).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend).toHaveBeenLastCalledWith('Question')
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(onSend).toHaveBeenCalledTimes(2)
+  })
+
+  it('UI4：深入研究保持禁用且可访问名称/原因不丢；未选择对话时发送禁用', () => {
+    renderComposer({ compact: true, noActiveSession: true })
+    const deep = screen.getByTestId('rdlens-target-secondary-deep-research')
+    expect(deep).toBeDisabled()
+    expect(deep).toHaveAttribute('aria-describedby', 'rdlens-target-deep-research-reason')
+    expect(deep).toHaveAccessibleName('research.target.secondary.deepResearch')
+    expect(screen.getByTestId('chat-send')).toBeDisabled()
+    expect(screen.getByTestId('research-draft-gate-hint')).toHaveTextContent(
+      'research.target.composer.noActiveSession',
+    )
+  })
+})
+
+describe('issue #1766 UI2 对比文案（三份 locale 同步）', () => {
+  function localeValue(locale: unknown, path: readonly string[]): unknown {
+    return path.reduce<unknown>(
+      (node, key) => (node as Record<string, unknown> | undefined)?.[key],
+      locale,
+    )
+  }
+
+  it('en-US：Compare documents；禁用提示同步为 document', () => {
+    expect(localeValue(enUS, ['research', 'target', 'secondary', 'compare'])).toBe(
+      'Compare documents',
+    )
+    expect(
+      localeValue(enUS, ['research', 'target', 'secondary', 'compareUnavailable']),
+    ).toBe('Add at least one document to compare documents.')
+  })
+
+  it('zh-CN：对比资料；禁用提示同步为对比资料', () => {
+    expect(localeValue(zhCN, ['research', 'target', 'secondary', 'compare'])).toBe('对比资料')
+    expect(
+      localeValue(zhCN, ['research', 'target', 'secondary', 'compareUnavailable']),
+    ).toBe('至少添加一份资料后才能对比资料。')
+  })
+
+  it('zh-TW：對比資料；禁用提示同步为對比資料', () => {
+    expect(localeValue(zhTW, ['research', 'target', 'secondary', 'compare'])).toBe('對比資料')
+    expect(
+      localeValue(zhTW, ['research', 'target', 'secondary', 'compareUnavailable']),
+    ).toBe('至少新增一份資料後才能對比資料。')
+  })
+
+  it('secondary 键集合在三份 locale 中保持一致（不新增/删除 key）', () => {
+    const keys = (locale: unknown) =>
+      Object.keys(
+        localeValue(locale, ['research', 'target', 'secondary']) as Record<string, unknown>,
+      ).sort()
+    expect(keys(zhCN)).toEqual(keys(enUS))
+    expect(keys(zhTW)).toEqual(keys(enUS))
+    expect(keys(enUS)).toContain('compare')
+    expect(keys(enUS)).toContain('compareUnavailable')
+  })
+})
 
 describe('TargetComposer · T5 次级操作可访问原因', () => {
   it('compact：compare 因资料未就绪禁用时给出可访问原因，且保持 disabled', () => {
@@ -794,26 +876,38 @@ describe('TargetComposer · #1731 R12 上下文档位', () => {
     expect(screen.queryByTestId('rdlens-target-context-level-blocked')).toBeNull()
   })
 
-  it('#1731 MEDIUM-1：提交前显示当前模型窗口与预算方式（随档位更新）', () => {
-    renderComposer({
+  it('#1766 UI3：不再展示模型窗口/已验证窗口/预算方式；计划上下文保留（focused）', () => {
+    const { container } = renderComposer({
       contextLevel: 'focused',
       allowedContextLevels: ['focused', 'document'],
       confirmedModel: { model_id: 'm1', context_window: 128000, interactive_input_cap: 0 },
       historyTurnCount: 3,
     })
+    expect(screen.queryByTestId('rdlens-target-context-plan-window')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-context-plan-verified-window')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-context-plan-budget')).toBeNull()
     const plan = screen.getByTestId('rdlens-target-context-plan')
     expect(plan).toHaveAttribute('data-plan-level', 'focused')
-    expect(plan).toHaveAttribute('data-plan-window', '128000')
-    expect(plan).toHaveAttribute('data-plan-budget', 'research.target.composer.contextLevel.plan.budgetAutomatic')
+    expect(plan).not.toHaveAttribute('data-plan-window')
+    expect(plan).not.toHaveAttribute('data-plan-budget')
     expect(plan.getAttribute('data-plan-context')).toContain(
       'research.target.composer.contextLevel.plan.snippets',
     )
     expect(plan.getAttribute('data-plan-context')).toContain(
+      'research.target.composer.contextLevel.plan.notes',
+    )
+    expect(plan.getAttribute('data-plan-context')).toContain(
       'research.target.composer.contextLevel.plan.history',
     )
+    expect(screen.getByTestId('rdlens-target-context-plan-context')).toHaveTextContent(
+      'research.target.composer.contextLevel.plan.context',
+    )
+    expect(container.textContent).not.toContain('plan.window')
+    expect(container.textContent).not.toContain('plan.verifiedWindow')
+    expect(container.textContent).not.toContain('plan.budget')
   })
 
-  it('#1731 MEDIUM-1：显式预算上限与 document 档位计划上下文', () => {
+  it('#1766 UI3：document 档位计划上下文保留（PR 9 才移除），仍无窗口/预算展示', () => {
     renderComposer({
       contextLevel: 'document',
       allowedContextLevels: ['focused', 'document'],
@@ -821,11 +915,9 @@ describe('TargetComposer · #1731 R12 上下文档位', () => {
       historyTurnCount: 3,
     })
     const plan = screen.getByTestId('rdlens-target-context-plan')
-    expect(plan).toHaveAttribute(
-      'data-plan-budget',
-      'research.target.composer.contextLevel.plan.budgetExplicit',
-    )
     expect(plan).toHaveAttribute('data-plan-level', 'document')
+    expect(plan).not.toHaveAttribute('data-plan-window')
+    expect(plan).not.toHaveAttribute('data-plan-budget')
     expect(plan.getAttribute('data-plan-context')).toContain(
       'research.target.composer.contextLevel.plan.fullDocument',
     )
@@ -834,6 +926,14 @@ describe('TargetComposer · #1731 R12 上下文档位', () => {
     )
     expect(plan.getAttribute('data-plan-context')).toContain(
       'research.target.composer.contextLevel.plan.history',
+    )
+    expect(screen.queryByTestId('rdlens-target-context-plan-window')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-context-plan-verified-window')).toBeNull()
+    expect(screen.queryByTestId('rdlens-target-context-plan-budget')).toBeNull()
+    // 手动档位入口仍在（UI3 断言 1：仍有手动入口）。
+    expect(screen.getByTestId('rdlens-target-context-level-document')).toHaveAttribute(
+      'aria-pressed',
+      'true',
     )
   })
 

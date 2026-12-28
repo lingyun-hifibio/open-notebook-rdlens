@@ -1,10 +1,9 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import {
   ArrowRight,
   Check,
-  ChevronDown,
   GitCompareArrows,
   Telescope,
   Workflow,
@@ -25,11 +24,7 @@ import type {
   ResearchDraftGate,
   ResearchModelOption,
 } from '@/lib/research/types'
-import {
-  RESEARCH_WORK_PURPOSES,
-  workPurposeLabelKey,
-  type ResearchWorkPurpose,
-} from '@/lib/research/types'
+import type { ResearchWorkPurpose } from '@/lib/research/types'
 import type { UseResearchEditorResult } from '@/lib/hooks/use-research-editor'
 
 /**
@@ -39,13 +34,15 @@ import type { UseResearchEditorResult } from '@/lib/hooks/use-research-editor'
  *   footerSlot、describedById），既有旧壳默认行为不变；
  * - 最小 52px、最大 170px；空输入不可提交、提交中禁用重复；
  * - 单篇限定 chip（BEH-02，可清除）可见可移除；
- * - 次级操作行：比较资料 → 打开既有面板作为中央次级视图；
+ * - 次级操作行：「对比资料」→ 打开既有面板作为中央次级视图；
  *   空 selected 时与 composer 同源阻断（BEH-03/F4）；深入研究在 P6 前
  *   **明确不可用**（不建假任务）；
- * - 「本次用途」（UI-11，#1106）：摘要常显 + 展开三选（资料查询/探索讨论/
- *   写作业）+「自动判断」控件态；默认自动判断，显式选择才在请求携带
- *   `work_purpose`（自动判断 = 省略字段）；后端 `purpose_inference` 非严格
- *   true 时只显示「默认（资料问答）」静态摘要，**不造假控件**（fail-closed）；
+ * - #1766（PR 1，UI3）：本次用途控件、模型窗口/已验证窗口/预算方式展示已移除；
+ *   workPurpose / purposeInferenceAvailable 仅保留供空 selected 门禁兼容
+ *   （公开 props 不变，TargetConversation 无需改动）；「聚焦／整篇文档」手动
+ *   档位与计划上下文保留（PR 9 才移除）；
+ * - #1766（PR 1，UI1）：compact 工具栏左侧工具组 + 同排行末发送；状态行
+ *   快捷键提示右对齐（ml-auto）与发送按钮右边缘对齐，窄屏可换行不重叠；
  * - 门禁包含模型可用性（canExecute）与 submission capability（仅 true 放行），
  *   并对发送被阻断/失败给出可见原因（F1/F5/F12）。
  */
@@ -74,15 +71,11 @@ export function TargetComposer({
   onCompactScopeChipActivate,
   selectionChip = null,
   workPurpose,
-  onWorkPurposeChange,
   purposeInferenceAvailable,
-  purposeMenuOpen,
-  onPurposeMenuOpenChange,
   contextLevel = 'focused',
   allowedContextLevels = ['focused'],
   onContextLevelChange = () => {},
   contextLevelBlockedText = null,
-  confirmedModel = null,
   historyTurnCount = 0,
   compact = false,
 }: {
@@ -124,12 +117,16 @@ export function TargetComposer({
     readonly title?: string
     readonly onRemove: () => void
   } | null
-  /** #1106：下一请求的显式目的（null = 自动判断） */
+  /**
+   * #1106：下一请求的显式目的（null = 自动判断）。
+   * #1766 PR 1：用途 UI 已移除，仅保留供空 selected 门禁（公开 props 不变）。
+   */
   workPurpose: ResearchWorkPurpose | null
+  /** #1766 PR 1：用途 UI 已移除；保留签名兼容 TargetConversation。 */
   onWorkPurposeChange: (purpose: ResearchWorkPurpose | null) => void
-  /** 后端严格 `purpose_inference === true` 才渲染真实用途控件（fail-closed） */
+  /** 后端严格 `purpose_inference === true` 才放行空 selected（UI 已移除） */
   purposeInferenceAvailable: boolean
-  /** 展开态由父层拥有（回答脚注「改用途」入口也能打开） */
+  /** #1766 PR 1：用途浮层已移除；保留签名兼容 TargetConversation。 */
   purposeMenuOpen: boolean
   onPurposeMenuOpenChange: (open: boolean) => void
   /** #1731 R12：当前上下文档位（默认 focused；仅后端协商时可选 document）。 */
@@ -140,8 +137,8 @@ export function TargetComposer({
   /** #1731 R12：all+document 的阻断提示（null = 未阻断）。 */
   contextLevelBlockedText?: string | null
   /**
-   * #1731 MEDIUM-1：当前已确认模型（提交前展示窗口/预算方式与计划上下文）。
-   * 缺失/旧 payload → 未知（不伪造已验证窗口）。
+   * #1731 MEDIUM-1：当前已确认模型。
+   * #1766 PR 1：不再展示窗口/预算方式；保留签名兼容 TargetConversation。
    */
   confirmedModel?: ResearchModelOption | null
   /** #1731 MEDIUM-1：当前会话历史轮数（计划上下文的「历史」部分）。 */
@@ -156,47 +153,7 @@ export function TargetComposer({
   // legacy（未装配会话）路径没有 editor 快照：本地草稿由 composer 内部维护，
   // 父层镜像一份用于发送（不改变既有输入行为）。
   const [localDraft, setLocalDraft] = useState('')
-  const purposeToggleRef = useRef<HTMLButtonElement | null>(null)
-  const purposeRootRef = useRef<HTMLDivElement | null>(null)
-  // 从回答脚注「改用途」打开时，显式把焦点送到用途控件（键盘可达）；
-  // 由控件自身展开时焦点已在按钮上，重复 focus 无副作用。
-  useEffect(() => {
-    if (purposeMenuOpen) purposeToggleRef.current?.focus()
-  }, [purposeMenuOpen])
-  // #120 L3：展开时点面板外关闭（与 Esc/再次点 toggle 并列）；点外关闭不抢焦点。
-  useEffect(() => {
-    if (!purposeMenuOpen) return
-    const onPointerDown = (event: PointerEvent): void => {
-      const root = purposeRootRef.current
-      const target = event.target
-      if (root !== null && target instanceof Node && !root.contains(target)) {
-        onPurposeMenuOpenChange(false)
-      }
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    return () => document.removeEventListener('pointerdown', onPointerDown)
-  }, [purposeMenuOpen, onPurposeMenuOpenChange])
-  const closePurposeMenu = (): void => {
-    onPurposeMenuOpenChange(false)
-    purposeToggleRef.current?.focus()
-  }
-  // A11Y-02 / T4：浮层打开时在 document 捕获阶段独占 Esc——关闭浮层并把焦点
-  // 还给 purpose trigger；同时阻断同一按键冒泡触发的右栏关闭，避免焦点被
-  // 右栏触发控件抢回（真实浏览器以 document 为 React 根时 stopPropagation
-  // 不能阻止同一节点上的右栏 Esc 监听）。
-  useEffect(() => {
-    if (!purposeMenuOpen) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      onPurposeMenuOpenChange(false)
-      purposeToggleRef.current?.focus()
-    }
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => document.removeEventListener('keydown', onKeyDown, true)
-  }, [purposeMenuOpen, onPurposeMenuOpenChange])
-
+  // #1766（PR 1）：用途控件/浮层/焦点管理已移除；workPurpose 仅保留在门禁。
   const draftText = sessionWired ? editorSnapshot?.draftText ?? '' : localDraft
   const conversationSnapshot = {
     isBusy: isStreaming,
@@ -269,24 +226,6 @@ export function TargetComposer({
     void onSend(draftText)
   }
 
-  // #1106（UI-11）：三契约值 + 「自动判断」控件态（null = 省略请求字段）。
-  const purposeOptions: ReadonlyArray<{
-    value: ResearchWorkPurpose | null
-    testId: string
-    labelKey: string
-  }> = [
-    { value: null, testId: 'auto', labelKey: 'research.target.composer.purpose.auto' },
-    ...RESEARCH_WORK_PURPOSES.map((value) => ({
-      value,
-      testId: value,
-      labelKey: workPurposeLabelKey(value),
-    })),
-  ]
-  const purposeSummary =
-    workPurpose === null
-      ? t('research.target.composer.purpose.auto')
-      : t(workPurposeLabelKey(workPurpose))
-
   const contextLevelLabelKey = (level: ResearchContextLevel): string =>
     level === 'document'
       ? 'research.target.composer.contextLevel.document'
@@ -308,23 +247,8 @@ export function TargetComposer({
   const contextLevelHint =
     contextLevelBlockedText ??
     (documentDisabled ? t('research.target.composer.contextLevel.allDisabledHint') : null)
-  // MEDIUM-1：提交前上下文计划（随模型/档位/范围变化更新）。
-  const modelWindow =
-    typeof confirmedModel?.context_window === 'number' && confirmedModel.context_window > 0
-      ? String(confirmedModel.context_window)
-      : t('research.target.composer.contextLevel.plan.unknown')
-  // 已验证窗口来自服务端生成后核验（verified_route）；提交前不可知，绝不用
-  // 目录窗口冒充。
-  const verifiedWindowText = t('research.target.composer.contextLevel.plan.unknown')
-  const budgetCap = confirmedModel?.interactive_input_cap
-  const budgetMethodText =
-    typeof budgetCap !== 'number'
-      ? t('research.target.composer.contextLevel.plan.unknown')
-      : budgetCap === 0
-        ? t('research.target.composer.contextLevel.plan.budgetAutomatic')
-        : t('research.target.composer.contextLevel.plan.budgetExplicit', {
-            cap: String(budgetCap),
-          })
+  // #1766（PR 1 UI3）：模型窗口/已验证窗口/预算方式展示已移除；仅保留
+  // 计划上下文摘要（PR 9 才移除阅读与计划上下文）。
   const plannedDocumentSources =
     mode === 'single' ? 1 : mode === 'selected' ? selectedSourceIds.length : null
   const plannedContextParts = [
@@ -416,169 +340,12 @@ export function TargetComposer({
         style={{ color: 'var(--rdlens-ink-muted)' }}
         data-testid="rdlens-target-context-plan"
         data-plan-level={normalizedContextLevel}
-        data-plan-window={modelWindow}
-        data-plan-budget={budgetMethodText}
         data-plan-context={plannedContextText}
       >
-        <span data-testid="rdlens-target-context-plan-window">
-          {t('research.target.composer.contextLevel.plan.window', { value: modelWindow })}
-        </span>
-        <span data-testid="rdlens-target-context-plan-verified-window">
-          {t('research.target.composer.contextLevel.plan.verifiedWindow', {
-            value: verifiedWindowText,
-          })}
-        </span>
-        <span data-testid="rdlens-target-context-plan-budget">
-          {t('research.target.composer.contextLevel.plan.budget', { value: budgetMethodText })}
-        </span>
         <span data-testid="rdlens-target-context-plan-context">
           {t('research.target.composer.contextLevel.plan.context', { value: plannedContextText })}
         </span>
       </div>
-    </div>
-  )
-
-  const purposeControl = !purposeInferenceAvailable ? (
-    <div
-      className={
-        compact
-          ? 'flex min-w-[12rem] flex-1 items-center max-lg:flex-none max-lg:basis-full'
-          : 'flex min-w-0 px-1 pb-1.5'
-      }
-      data-testid="rdlens-target-purpose"
-      data-purpose="default"
-      data-purpose-inference="false"
-    >
-      {/* 后端未声明推断能力（flag off/旧后端）：诚实显示缺省资料问答，
-          不渲染三选/自动判断假控件（BEH-14/ST-09）。 */}
-      <p
-        className={compact ? 'min-w-0 truncate text-xs' : 'text-xs'}
-        title={compact ? t('research.target.composer.purpose.defaultSummary') : undefined}
-        style={{ color: 'var(--rdlens-ink-muted)' }}
-        data-testid="rdlens-target-purpose-default"
-      >
-        {t('research.target.composer.purpose.defaultSummary')}
-      </p>
-    </div>
-  ) : (
-    <div
-      ref={purposeRootRef}
-      className={
-        compact
-          ? 'relative flex min-w-[12rem] flex-1 items-center self-stretch max-lg:flex-none max-lg:basis-full'
-          : 'relative flex min-w-0 flex-col gap-1 px-1 pb-1.5'
-      }
-      data-testid="rdlens-target-purpose"
-      data-purpose={workPurpose ?? 'auto'}
-      data-purpose-inference="true"
-    >
-      <div
-        className={
-          compact
-            ? 'flex min-w-0 flex-1 items-center gap-x-2'
-            : 'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'
-        }
-      >
-        <button
-          ref={purposeToggleRef}
-          type="button"
-          className={
-            compact
-              ? 'inline-flex min-w-0 max-w-full items-center gap-1 rounded-[3px] px-1 py-0.5 text-xs'
-              : 'inline-flex max-w-full items-center gap-1 rounded-[3px] px-1 py-0.5 text-xs'
-          }
-          style={{ color: 'var(--rdlens-ink)' }}
-          aria-expanded={purposeMenuOpen}
-          aria-controls={purposeMenuOpen ? 'rdlens-target-purpose-options' : undefined}
-          aria-label={t('research.target.composer.purpose.aria', { value: purposeSummary })}
-          title={
-            compact
-              ? t('research.target.composer.purpose.summary', { value: purposeSummary })
-              : undefined
-          }
-          onClick={() => onPurposeMenuOpenChange(!purposeMenuOpen)}
-          data-testid="rdlens-target-purpose-toggle"
-        >
-          <span className="min-w-0 truncate">
-            {t('research.target.composer.purpose.summary', { value: purposeSummary })}
-          </span>
-          <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0" />
-        </button>
-        {!compact && (
-          <span className="text-[11px]" style={{ color: 'var(--rdlens-ink-muted)' }}>
-            {t('research.target.composer.purpose.autoHint')}
-          </span>
-        )}
-      </div>
-      {purposeMenuOpen && (
-        <div
-          id="rdlens-target-purpose-options"
-          role="group"
-          aria-label={t('research.target.composer.purpose.optionsAria')}
-          className={
-            compact
-              ? 'absolute left-0 top-full z-20 mt-1 flex w-full min-w-[180px] max-w-[320px] flex-col gap-0.5 rounded-[4px] border p-1 shadow-md'
-              : 'flex min-w-0 flex-col gap-0.5 rounded-[4px] border p-1'
-          }
-          style={{ borderColor: 'var(--rdlens-line)', backgroundColor: 'var(--rdlens-paper)' }}
-          data-testid="rdlens-target-purpose-options"
-        >
-          {compact && (
-            <p
-              className="px-1.5 pb-0.5 text-[11px]"
-              style={{ color: 'var(--rdlens-ink-muted)' }}
-              data-testid="rdlens-target-purpose-autohint"
-            >
-              {t('research.target.composer.purpose.autoHint')}
-            </p>
-          )}
-          {purposeOptions.map((option) => {
-            const selected = workPurpose === option.value
-            const writingHintId = 'rdlens-target-purpose-writing-hint'
-            return (
-              <button
-                key={option.testId}
-                type="button"
-                aria-pressed={selected}
-                aria-describedby={
-                  option.value === 'writing' ? writingHintId : undefined
-                }
-                onClick={() => {
-                  onWorkPurposeChange(option.value)
-                  closePurposeMenu()
-                }}
-                data-testid={`rdlens-target-purpose-option-${option.testId}`}
-                data-selected={selected ? 'true' : 'false'}
-                className="flex min-w-0 items-start gap-1.5 rounded-[3px] px-1.5 py-1 text-left text-xs"
-                style={{
-                  color: 'var(--rdlens-ink)',
-                  backgroundColor: selected ? 'var(--rdlens-cite-field)' : 'transparent',
-                }}
-              >
-                {/* 状态不只靠颜色：选中项有勾选图标 + aria-pressed。 */}
-                <Check
-                  aria-hidden="true"
-                  className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${selected ? '' : 'invisible'}`}
-                />
-                <span className="min-w-0">
-                  <span className="block font-medium">{t(option.labelKey)}</span>
-                  {option.value === 'writing' && (
-                    // D8/W1 诚实边界：写作行为仍是 legacy，完整写作属 W3。
-                    <span
-                      id={writingHintId}
-                      className="block"
-                      style={{ color: 'var(--rdlens-ink-muted)' }}
-                      data-testid="rdlens-target-purpose-writing-hint"
-                    >
-                      {t('research.target.composer.purpose.writingHint')}
-                    </span>
-                  )}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-      )}
     </div>
   )
 
@@ -619,7 +386,7 @@ export function TargetComposer({
     </Button>
   )
   const mindMapButton = (
-    /* #1718 §3.3：比较资料/思维导图/深入研究始终作为三个独立控件呈现；
+    /* #1718 §3.3：对比资料/思维导图/深入研究始终作为三个独立控件呈现；
        能力未声明时控件禁用（不隐藏、不造第二套入口）。 */
     <Button
       type="button"
@@ -770,16 +537,19 @@ export function TargetComposer({
     (!sessionWired || gate.reason === 'empty_draft')
 
   const compactToolbarSlot = (
-    <>
-      {contextLevelControl}
-      {purposeControl}
+    /* #1766 UI1：三工具收进单个弹性左组（flex-1 min-w-0 flex-wrap）；父工具栏中
+       该组之后的发送按钮被推到行末，窄屏时组内/工具栏均可换行且互不重叠。 */
+    <div
+      className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5"
+      data-testid="rdlens-target-toolbar-tools"
+    >
       {secondaryLabel}
       {compareButton}
       {compactCompareReason}
       {mindMapButton}
       {compactMindMapReason}
       {deepResearchButton}
-    </>
+    </div>
   )
 
   const compactStatusSlot = (
@@ -795,20 +565,21 @@ export function TargetComposer({
         </span>
       )}
       <span
-        id="rdlens-target-composer-shortcut"
-        className="whitespace-nowrap"
-        style={{ color: 'var(--rdlens-ink-muted)' }}
-        data-testid="rdlens-target-composer-shortcut-hint"
-      >
-        {t('research.target.composer.shortcutHint')}
-      </span>
-      <span
         id="rdlens-target-deep-research-reason"
         className="whitespace-nowrap"
         style={{ color: 'var(--rdlens-ink-muted)' }}
         data-testid="rdlens-target-deep-research-reason"
       >
         {t('research.target.secondary.deepResearchUnavailable')}
+      </span>
+      {/* #1766 UI1：快捷键提示作为状态行末项 + ml-auto，右边缘与发送按钮对齐。 */}
+      <span
+        id="rdlens-target-composer-shortcut"
+        className="ml-auto whitespace-nowrap"
+        style={{ color: 'var(--rdlens-ink-muted)' }}
+        data-testid="rdlens-target-composer-shortcut-hint"
+      >
+        {t('research.target.composer.shortcutHint')}
       </span>
     </>
   )
@@ -885,8 +656,9 @@ export function TargetComposer({
           </div>
         </div>
       )}
-      {!compact && contextLevelControl}
-      {!compact && purposeControl}
+      {/* #1766 UI1/UI3：手动档位与计划上下文保留在输入区上方（两个形态一致，
+          不占工具栏行）；输入框下方工具栏只放三工具与发送。 */}
+      {contextLevelControl}
       <ResearchDraftComposer
         editorSnapshot={sessionWired ? editorSnapshot : null}
         conversationSnapshot={conversationSnapshot}
