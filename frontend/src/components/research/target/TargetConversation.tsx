@@ -173,23 +173,6 @@ export function TargetConversation({
     }
     return () => observer.disconnect()
   }, [])
-  // #1106：用途展开态由本层拥有——composer 自身切换与回答脚注「改用途」
-  // 入口共用同一展开状态（打开后把焦点送到 composer 用途控件）。
-  const [purposeMenuOpen, setPurposeMenuOpen] = useState(false)
-  // 回答「改用途」把该轮提问放回 composer（新请求/旧回答不变）；seq 递增
-  // 触发面板既有 prefill 接线（不自动发送，需用户确认后发送）。
-  const [purposePrefill, setPurposePrefill] = useState<{ text: string; seq: number } | null>(null)
-  const handleRequestPurposeChange = (query: string): void => {
-    if (query.trim() === '') {
-      setPurposeMenuOpen(true)
-      return
-    }
-    setPurposePrefill((previous) => ({
-      text: query,
-      seq: (previous?.seq ?? 0) + 1,
-    }))
-    setPurposeMenuOpen(true)
-  }
   const sessions = conversation.sessions
   const sessionsLoading = sessions !== null && sessions.loading
   const createUnavailableReason =
@@ -320,11 +303,6 @@ export function TargetConversation({
             onRetrySave={() => void conversation.editor.retrySave()}
             hideComposer
             suppressColdStartLookup
-            onRequestPurposeChange={
-              conversation.purposeInferenceAvailable
-                ? handleRequestPurposeChange
-                : undefined
-            }
             onRetryWithPurpose={
               conversation.purposeInferenceAvailable
                 ? (query) => conversation.sendWithPurpose(query, 'exploration')
@@ -335,7 +313,6 @@ export function TargetConversation({
             onRetrySubmission={() => {
               void conversation.retrySubmission()
             }}
-            prefill={purposePrefill}
             showCoverageScopeSelector={false}
             showSessionScopeBar={false}
             showSessionHeader={false}
@@ -406,8 +383,6 @@ export function TargetConversation({
             workPurpose={conversation.workPurpose}
             onWorkPurposeChange={conversation.setWorkPurpose}
             purposeInferenceAvailable={conversation.purposeInferenceAvailable}
-            purposeMenuOpen={purposeMenuOpen}
-            onPurposeMenuOpenChange={setPurposeMenuOpen}
             contextLevel={conversation.contextLevel}
             allowedContextLevels={conversation.allowedContextLevels}
             onContextLevelChange={conversation.setContextLevel}

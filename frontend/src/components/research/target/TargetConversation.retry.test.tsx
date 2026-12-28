@@ -241,3 +241,27 @@ describe('#1731 HIGH-2：target 历史错误轮 Retry 接线', () => {
     expect(screen.queryByRole('button', { name: 'research.chatRetry' })).toBeNull()
   })
 })
+
+describe('#1766 HIGH-1：用途 UI 移除后不再接线回答脚注「改用途」', () => {
+  it('用途能力可用且回答带用途来源时，脚注不渲染「改用途」按钮，也不向 composer 预填', () => {
+    const conversation = conversationState({
+      purposeInferenceAvailable: true,
+      turns: [
+        archivedUserTurn(),
+        {
+          ...archivedErrorTurn(),
+          status: 'done',
+          content: 'Answer',
+          errorCode: null,
+          errorMessage: null,
+          workPurpose: 'document_qa',
+          workPurposeSource: 'explicit',
+        },
+      ],
+    })
+    renderConversation(conversation)
+    expect(screen.getByTestId('chat-turn-purpose')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-turn-purpose-change')).toBeNull()
+    expect(conversation.editor.setDraftText).not.toHaveBeenCalled()
+  })
+})
