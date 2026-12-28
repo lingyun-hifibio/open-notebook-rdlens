@@ -38,9 +38,10 @@ import type { UseResearchEditorResult } from '@/lib/hooks/use-research-editor'
  *   空 selected 时与 composer 同源阻断（BEH-03/F4）；深入研究在 P6 前
  *   **明确不可用**（不建假任务）；
  * - #1766（PR 1，UI3）：本次用途控件、模型窗口/已验证窗口/预算方式展示已移除；
- *   workPurpose / purposeInferenceAvailable 仅保留供空 selected 门禁兼容
- *   （公开 props 不变，TargetConversation 无需改动）；「聚焦／整篇文档」手动
- *   档位与计划上下文保留（PR 9 才移除）；
+ *   workPurpose / purposeInferenceAvailable 仅保留供空 selected 门禁兼容；
+ *   其余旧用途 props 保留签名兼容，其中 purposeMenuOpen /
+ *   onPurposeMenuOpenChange 已改为可选且不再被消费者使用；「聚焦／整篇文档」
+ *   手动档位与计划上下文保留（PR 9 才移除）；
  * - #1766（PR 1，UI1）：compact 工具栏左侧工具组 + 同排行末发送；状态行
  *   快捷键提示右对齐（ml-auto）与发送按钮右边缘对齐，窄屏可换行不重叠；
  * - 门禁包含模型可用性（canExecute）与 submission capability（仅 true 放行），
@@ -119,7 +120,7 @@ export function TargetComposer({
   } | null
   /**
    * #1106：下一请求的显式目的（null = 自动判断）。
-   * #1766 PR 1：用途 UI 已移除，仅保留供空 selected 门禁（公开 props 不变）。
+   * #1766 PR 1：用途 UI 已移除，仅保留供空 selected 门禁（签名兼容）。
    */
   workPurpose: ResearchWorkPurpose | null
   /** #1766 PR 1：用途 UI 已移除；保留签名兼容 TargetConversation。 */
