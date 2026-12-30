@@ -6,6 +6,7 @@ import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
 import { ResearchScopeProvider, scopeStorageKey, useResearchScope } from '@/lib/research/scope'
 import { useTargetConversation } from './use-target-conversation'
 import { TargetShell } from './TargetShell'
+import { TargetSourcesPane } from './TargetSourcesPane'
 import type { ResearchSessionRef } from '@/lib/research/session-contract'
 import { apiClient } from '@/lib/api/client'
 import {
@@ -4531,5 +4532,520 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
       { timeout: 3000 },
     )
     expect(result.current.conversation.autoReading!.hint).toBeNull()
+  })
+
+  it('F1：主路径提交 409 reading_decision_stale 后丢弃旧 decision_id，下一次发送无 decision 预检后提交', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const preflightBodies: Array<Record<string, unknown>> = []
+    preflightFixture.handler = async (input: unknown) => {
+      const record = input as { body?: Record<string, unknown> }
+      const body = record.body ?? {}
+      preflightBodies.push(body)
+      if (body.decision_id === 'dec_new') {
+        return pr6PreflightOk(pr6Diagnostic({ status: 'fit', decisionId: 'dec_new' }))
+      }
+      if (body.decision_id !== undefined) {
+        return pr6PreflightOk(pr6Diagnostic({ status: 'fit', decisionId: 'dec_unexpected' }))
+      }
+      if (preflightBodies.length === 1) {
+        return pr6PreflightOk(pr6Diagnostic({ status: 'fit', decisionId: 'dec_old' }))
+      }
+      // PR4：无 decision_id 的预检返回 200 unknown（不给新 fit decision）。
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'unknown',
+          reason: 'capacity_unknown',
+          decisionId: null,
+          actions: [],
+          bySource: [],
+          readingPlan: null,
+        }),
+      )
+    }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('fit'),
+      { timeout: 3000 },
+    )
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('send')
+
+    const submittedMetas: Array<ReturnType<typeof getAutoReadingMetaForLookup>> = []
+    const captureMeta = (): void => {
+      submittedMetas.push(
+        getAutoReadingMetaForLookup({
+          projectId: 'proj_1',
+          target: { kind: 'global' },
+          sessionId: 'sess_1',
+          draftToken: 'tok_1',
+        }),
+      )
+    }
+    controllerFixture.send.mockImplementationOnce((async () => {
+      captureMeta()
+      recordAutoReadingOutcome(
+        { idempotencyKey: 'sub_key_1' },
+        {
+          kind: 'preflight_rejected',
+          httpStatus: 409,
+          code: 'reading_decision_stale',
+          reason: null,
+          preflight: null,
+          missing: [],
+          clarification: null,
+          unresolved: null,
+          retryable: false,
+          requestId: 'req_stale',
+          draftToken: 'tok_1',
+          idempotencyKey: 'sub_key_1',
+        },
+      )
+      return { status: 'blocked' as const, error: { code: 'reading_decision_stale' } }
+    }) as never)
+
+    let sent = true
+    await act(async () => {
+      sent = await result.current.conversation.send('Question')
+    })
+    expect(sent).toBe(false)
+    expect(submittedMetas[0]?.decisionId).toBe('dec_old')
+
+    // 409 后：旧诊断/成本被丢弃，错误文案保留，草稿保留，主按钮可再次发送。
+    await waitFor(() => expect(result.current.conversation.autoReading!.status).toBeNull())
+    expect(result.current.conversation.autoReading!.hint).toBe(
+      'research.target.autoReading.error.decisionStale',
+    )
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('send')
+    expect(result.current.conversation.autoReading!.primary.disabled).toBe(false)
+
+    // 第二次主动发送：先一次不带 decision_id 的预检（PR4 返回 unknown）→ 提交 meta
+    // decisionId 为 null，绝不复用 dec_old。
+    const preflightCallsBefore = preflightFixture.calls.length
+    controllerFixture.send.mockImplementationOnce((async () => {
+      captureMeta()
+      const overLimit = pr6Diagnostic({
+        status: 'over_limit',
+        reason: 'documents_total',
+        decisionId: 'dec_new',
+        actions: ['adjust_sources'],
+        reduceBy: 120,
+      })
+      recordAutoReadingOutcome(
+        { idempotencyKey: 'sub_key_1' },
+        {
+          kind: 'preflight_rejected',
+          httpStatus: 422,
+          code: 'context_limit_exceeded',
+          reason: 'documents_total',
+          preflight: overLimit as never,
+          missing: [],
+          clarification: null,
+          unresolved: null,
+          retryable: false,
+          requestId: 'req_422',
+          draftToken: 'tok_1',
+          idempotencyKey: 'sub_key_1',
+        },
+      )
+      return { status: 'blocked' as const, error: { code: 'context_limit_exceeded' } }
+    }) as never)
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(2))
+    expect(preflightFixture.calls.length).toBe(preflightCallsBefore + 1)
+    const retryPreflight = preflightBodies[preflightBodies.length - 1]
+    expect(retryPreflight.decision_id).toBeUndefined()
+    expect(submittedMetas[1]?.decisionId).toBeNull()
+    expect(submittedMetas[1]?.clarification).toBeNull()
+
+    // 422 回填新 decision_id：弹窗与后续预检使用 dec_new，不再复用 dec_old。
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    expect(result.current.conversation.autoReading!.dialog?.description).toBe('default')
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onToggleSource('src_2')
+    })
+    await waitFor(() =>
+      expect(preflightBodies.some((body) => body.decision_id === 'dec_new')).toBe(true),
+    )
+    expect(preflightBodies.some((body) => body.decision_id === 'dec_old')).toBe(false)
+  })
+
+  it('F2：single_document 超限 → 主按钮 adjust_sources、弹窗展示每篇成本/reduce_by；切换资料后取消还原范围且不提交', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'single_document',
+          decisionId: 'dec_single',
+          requiredInput: 1800,
+          inputBudget: 1000,
+          bySource: [
+            { sourceId: 'src_1', tokens: 1800 },
+            { sourceId: 'src_2', tokens: 250 },
+          ],
+          reduceBy: 800,
+          actions: ['adjust_sources', 'edit_question'],
+        }),
+      )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.scope.toggleSource('src_1')
+    })
+    await waitFor(() =>
+      expect(result.current.scope.getSnapshot()).toEqual({
+        mode: 'selected',
+        sourceIds: ['src_1'],
+        noteIds: [],
+        singleSourceId: null,
+      }),
+    )
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(result.current.conversation.autoReading!.hint).toBe(
+      'research.target.autoReading.hint.overLimit',
+    )
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('adjust_sources')
+    expect(result.current.conversation.autoReading!.primary.label).toBe(
+      'research.target.autoReading.primary.adjustSources',
+    )
+    expect(result.current.conversation.autoReading!.primary.disabled).toBe(false)
+    expect(result.current.conversation.autoReading!.notice).toBeNull()
+    const scopeBefore = result.current.scope.getSnapshot()
+
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    const dialog = result.current.conversation.autoReading!.dialog!
+    expect(dialog.description).toBe('default')
+    expect(dialog.unit).toBe('tokens')
+    expect(dialog.requiredInput).toBe(1800)
+    expect(dialog.inputBudget).toBe(1000)
+    expect(dialog.reduceBy).toBe(800)
+    expect(dialog.missing).toEqual([])
+    expect(dialog.sources).toEqual([
+      { sourceId: 'src_1', label: 'doc_1', tokens: 1800, checked: true },
+      { sourceId: 'src_2', label: 'doc_2', tokens: 250, checked: false },
+    ])
+    expect(dialog.applyEnabled).toBe(false)
+    expect(dialog.hint).toBe('research.target.autoReading.hint.overLimit')
+
+    act(() => {
+      dialog.onToggleSource('src_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.checking).toBe(false),
+    )
+    await waitFor(() => expect(preflightFixture.calls.length).toBeGreaterThanOrEqual(3))
+    expect(
+      result.current.conversation.autoReading!.dialog?.sources.map((source) => [
+        source.sourceId,
+        source.checked,
+      ]),
+    ).toEqual([
+      ['src_1', true],
+      ['src_2', true],
+    ])
+
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onCancel()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).toBeNull())
+    expect(result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(editorFixture.snapshot.baseScope.sourceIds).toEqual(['src_1'])
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+  })
+
+  it('F2：history_only 超限（含 PR7 的 without_history/fitting_models 数据）PR6 只给 adjust_sources，不渲染模型切换/新对话', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'history_only',
+          decisionId: 'dec_history',
+          requiredInput: 1200,
+          inputBudget: 800,
+          bySource: [],
+          reduceBy: 400,
+          withoutHistory: {
+            status: 'requires_choice',
+            requiredInput: 600,
+            inputBudget: 800,
+            reduceBy: 0,
+          },
+          fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+          actions: ['adjust_sources', 'switch_model', 'new_conversation'],
+        }),
+      )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(result.current.conversation.autoReading!.hint).toBe(
+      'research.target.autoReading.hint.overLimit',
+    )
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('adjust_sources')
+    expect(result.current.conversation.autoReading!.primary.label).toBe(
+      'research.target.autoReading.primary.adjustSources',
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    expect(result.current.conversation.autoReading!.dialog?.description).toBe('default')
+    expect(result.current.conversation.autoReading!.dialog?.reduceBy).toBe(400)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+  })
+
+  it('F2：named_comparison 缺件（论文 B）→ missingRequired 提示、弹窗展示 label/reason、取消保留选择且不提交', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const missing = [{ source_id: 'src_b', label: '论文 B', reason: 'named_comparison' }]
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'missing_required',
+          reason: 'missing_required',
+          decisionId: 'dec_missing',
+          requiredInput: null,
+          inputBudget: null,
+          bySource: [],
+          reduceBy: null,
+          actions: ['adjust_sources', 'edit_question'],
+          readingPlan: {
+            version: 1,
+            kind: 'metric_lookup',
+            preferred: 'fragments',
+            mustReadFull: false,
+            missing,
+            certainty: 'resolved',
+          },
+        }),
+      )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('missing_required'),
+      { timeout: 3000 },
+    )
+    const autoReading = result.current.conversation.autoReading!
+    expect(autoReading.hint).toBe('research.target.autoReading.hint.missingRequired')
+    expect(autoReading.primary.kind).toBe('adjust_sources')
+    expect(autoReading.notice?.kind).toBe('missing')
+    expect(autoReading.notice?.missing).toEqual(missing)
+    const scopeBefore = result.current.scope.getSnapshot()
+
+    act(() => {
+      autoReading.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.checking).toBe(false),
+    )
+    const dialog = result.current.conversation.autoReading!.dialog!
+    expect(dialog.description).toBe('missingRequired')
+    expect(dialog.missing).toEqual(missing)
+    expect(dialog.applyEnabled).toBe(false)
+    expect(dialog.hint).toBe('research.target.autoReading.hint.missingRequired')
+    const lastCall = preflightFixture.calls[preflightFixture.calls.length - 1] as {
+      body?: Record<string, unknown>
+    }
+    expect(lastCall.body?.decision_id).toBe('dec_missing')
+
+    act(() => {
+      dialog.onCancel()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).toBeNull())
+    expect(result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(result.current.conversation.autoReading!.hint).toBe(
+      'research.target.autoReading.hint.missingRequired',
+    )
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('adjust_sources')
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+  })
+
+  it('F2：慢响应——旧输入（check_seq 1）的预检晚到不覆盖新输入（check_seq 2）结果，也不驱动提交', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const staleDeferred = deferred<unknown>()
+    const bodies: Array<Record<string, unknown>> = []
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body?: Record<string, unknown> }).body ?? {}
+      bodies.push(body)
+      if (bodies.length === 1) return staleDeferred.promise
+      return pr6PreflightOk(pr6Diagnostic({ status: 'fit', decisionId: 'dec_new' }))
+    }
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(preflightFixture.calls.length).toBe(1), { timeout: 3000 })
+    const firstSeq = Number(bodies[0].check_seq)
+    expect(Number.isInteger(firstSeq)).toBe(true)
+    expect(bodies[0].decision_id).toBeUndefined()
+
+    editorFixture.snapshot.draftText = 'Question 2'
+    act(() => rerender())
+    await act(async () => {
+      staleDeferred.resolve(
+        pr6PreflightOk(
+          pr6Diagnostic({
+            status: 'over_limit',
+            reason: 'documents_total',
+            decisionId: 'dec_old',
+            actions: ['adjust_sources'],
+            reduceBy: 500,
+          }),
+        ),
+      )
+      await Promise.resolve()
+    })
+    expect(result.current.conversation.autoReading!.status).not.toBe('over_limit')
+    expect(result.current.conversation.autoReading!.dialog).toBeNull()
+
+    await waitFor(() => expect(preflightFixture.calls.length).toBe(2), { timeout: 3000 })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('fit'),
+      { timeout: 3000 },
+    )
+    expect(Number(bodies[1].check_seq)).toBeGreaterThan(firstSeq)
+    expect(bodies[1].query).toBe('Question 2')
+    expect(bodies[1].decision_id).toBeUndefined()
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('send')
+    expect(result.current.conversation.autoReading!.dialog).toBeNull()
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+  })
+
+  it('F2：跨会话迟到——会话 A 的在途预检与 outcome 在切到 B 后到达不得影响 B', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const staleDeferred = deferred<unknown>()
+    let calls = 0
+    preflightFixture.handler = async () => {
+      calls += 1
+      if (calls === 1) return staleDeferred.promise
+      return pr6PreflightOk(pr6Diagnostic({ status: 'fit', decisionId: 'dec_b' }))
+    }
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(preflightFixture.calls.length).toBe(1), { timeout: 3000 })
+
+    act(() => {
+      result.current.conversation.openSession(SESSION_REF_2)
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.activeRef?.sessionId).toBe('sess_2'),
+    )
+    // 会话切换后 editor hook 会返回新会话快照（fixture 需同步 ref 才通过会话身份过滤）。
+    editorFixture.snapshot.ref = SESSION_REF_2
+    act(() => rerender())
+    await waitFor(() => expect(preflightFixture.calls.length).toBeGreaterThanOrEqual(2), {
+      timeout: 3000,
+    })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('fit'),
+      { timeout: 3000 },
+    )
+    expect(preflightFixture.calls.length).toBeGreaterThanOrEqual(2)
+
+    await act(async () => {
+      staleDeferred.resolve(
+        pr6PreflightOk(
+          pr6Diagnostic({
+            status: 'over_limit',
+            reason: 'documents_total',
+            decisionId: 'dec_a',
+            actions: ['adjust_sources'],
+            reduceBy: 500,
+          }),
+        ),
+      )
+      await Promise.resolve()
+    })
+    expect(result.current.conversation.autoReading!.status).toBe('fit')
+    expect(result.current.conversation.autoReading!.dialog).toBeNull()
+
+    act(() => {
+      recordAutoReadingOutcome(
+        { idempotencyKey: 'sub_key_1' },
+        {
+          kind: 'preflight_rejected',
+          httpStatus: 422,
+          code: 'context_limit_exceeded',
+          reason: 'documents_total',
+          preflight: pr6Diagnostic({
+            status: 'over_limit',
+            reason: 'documents_total',
+            decisionId: 'dec_a',
+            actions: ['adjust_sources'],
+          }) as never,
+          missing: [],
+          clarification: null,
+          unresolved: null,
+          retryable: false,
+          requestId: 'req_a',
+          draftToken: 'tok_1',
+          idempotencyKey: 'sub_key_1',
+        },
+      )
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(result.current.conversation.autoReading!.status).toBe('fit')
+    expect(result.current.conversation.autoReading!.dialog).toBeNull()
+    expect(result.current.conversation.autoReading!.notice).toBeNull()
+    expect(result.current.conversation.autoReading!.hint).toBeNull()
+    act(() => {
+      clearAutoReadingOutcome('sub_key_1')
+    })
+  })
+
+  it('F2：预检成本视图写入 store 后 TargetSourcesPane 展示每篇成本、reduce_by 与缺件（论文 B/named_comparison）', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const missing = [{ source_id: 'src_b', label: '论文 B', reason: 'named_comparison' }]
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_cost',
+          unit: 'estimated_input_tokens',
+          bySource: [
+            { sourceId: 'src_1', tokens: 1800 },
+            { sourceId: 'src_2', tokens: null },
+          ],
+          reduceBy: 800,
+          actions: ['adjust_sources'],
+          readingPlan: {
+            version: 1,
+            kind: 'full',
+            preferred: 'full',
+            mustReadFull: true,
+            missing,
+            certainty: 'known',
+          },
+        }),
+      )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    render(<TargetSourcesPane onOpenSource={vi.fn()} />, { wrapper })
+    expect(screen.getByTestId('rdlens-sources-cost')).toBeTruthy()
+    expect(screen.getByTestId('rdlens-source-cost-src_1').textContent).toContain('1800')
+    expect(screen.getByTestId('rdlens-source-cost-src_1').textContent).toContain(
+      'research.target.autoReading.unit.tokens',
+    )
+    expect(screen.getByTestId('rdlens-source-cost-src_2').textContent).toContain(
+      'research.target.autoReading.sourceCostUnknown',
+    )
+    expect(screen.getByTestId('rdlens-sources-reduce-by').textContent).toContain('800')
+    const missingItem = screen.getByTestId('rdlens-sources-missing-item')
+    expect(missingItem.textContent).toContain('论文 B')
+    expect(missingItem.textContent).toContain('named_comparison')
   })
 })
