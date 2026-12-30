@@ -17,6 +17,7 @@ import {
 import {
   clearAutoReadingOutcome,
   getAutoReadingMetaForLookup,
+  getSourceCostView,
   parseClarificationStatus,
   parseLookupAutoReadingDetail,
   parsePreflightDiagnostic,
@@ -4755,6 +4756,20 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
       ['src_2', true],
     ])
 
+    // LOW-1：真实 scope 偏离 openedScope（不只靠弹窗内暂选），让 onCancel 走恢复分支。
+    act(() => {
+      result.current.scope.toggleSource('src_2')
+    })
+    await waitFor(() =>
+      expect(result.current.scope.getSnapshot()).toEqual({
+        mode: 'selected',
+        sourceIds: ['src_1', 'src_2'],
+        noteIds: [],
+        singleSourceId: null,
+      }),
+    )
+    expect(result.current.conversation.autoReading!.dialog).not.toBeNull()
+
     act(() => {
       result.current.conversation.autoReading!.dialog?.onCancel()
     })
@@ -4764,7 +4779,7 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
     expect(controllerFixture.send).not.toHaveBeenCalled()
   })
 
-  it('F2：history_only 超限（含 PR7 的 without_history/fitting_models 数据）PR6 只给 adjust_sources，不渲染模型切换/新对话', async () => {
+  it('F2：history_only 超限（含 PR7 的 without_history/fitting_models 数据）PR6 主按钮只提供 adjust_sources，忽略 without_history/fitting_models 动作', async () => {
     displayFixture.display = { surface: 'global', ref: SESSION_REF }
     preflightFixture.handler = async () =>
       pr6PreflightOk(
@@ -4890,6 +4905,15 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
 
     editorFixture.snapshot.draftText = 'Question 2'
     act(() => rerender())
+    await waitFor(() => expect(preflightFixture.calls.length).toBe(2), { timeout: 3000 })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('fit'),
+      { timeout: 3000 },
+    )
+    expect(getSourceCostView()?.reduceBy).not.toBe(500)
+
+    // 旧输入的预检（over_limit / reduceBy:500）晚到：不得覆盖新 fit 结果与成本视图，
+    // 也不驱动弹窗或提交。
     await act(async () => {
       staleDeferred.resolve(
         pr6PreflightOk(
@@ -4904,19 +4928,13 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
       )
       await Promise.resolve()
     })
-    expect(result.current.conversation.autoReading!.status).not.toBe('over_limit')
+    expect(result.current.conversation.autoReading!.status).toBe('fit')
     expect(result.current.conversation.autoReading!.dialog).toBeNull()
-
-    await waitFor(() => expect(preflightFixture.calls.length).toBe(2), { timeout: 3000 })
-    await waitFor(
-      () => expect(result.current.conversation.autoReading!.status).toBe('fit'),
-      { timeout: 3000 },
-    )
+    expect(getSourceCostView()?.reduceBy).not.toBe(500)
     expect(Number(bodies[1].check_seq)).toBeGreaterThan(firstSeq)
     expect(bodies[1].query).toBe('Question 2')
     expect(bodies[1].decision_id).toBeUndefined()
     expect(result.current.conversation.autoReading!.primary.kind).toBe('send')
-    expect(result.current.conversation.autoReading!.dialog).toBeNull()
     expect(controllerFixture.send).not.toHaveBeenCalled()
   })
 
