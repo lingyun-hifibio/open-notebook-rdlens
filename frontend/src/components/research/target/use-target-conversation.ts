@@ -635,6 +635,9 @@ export function useTargetConversation(options: {
   } | null>(null)
   const [autoReadingChecking, setAutoReadingChecking] = useState(false)
   const [autoReadingFailed, setAutoReadingFailed] = useState(false)
+  // F1：409/404 判定 decision 失效后旧诊断已丢弃；保留错误提示并允许再次主动发送
+  // （下一次发送经 gate 走不带 decision_id 的即时预检）。
+  const [autoReadingStaleReset, setAutoReadingStaleReset] = useState(false)
   const [autoReadingNotice, setAutoReadingNotice] = useState<{
     readonly key: string
     readonly notice: TargetAutoReadingNotice
@@ -1364,6 +1367,7 @@ export function useTargetConversation(options: {
     (key: string, diagnostic: PreflightDiagnostic, sessionId: string): void => {
       setAutoReadingPreflight({ key, diagnostic })
       setAutoReadingError(null)
+      setAutoReadingStaleReset(false)
       storeAutoReadingSourceCost(sessionId, diagnostic)
     },
     [storeAutoReadingSourceCost],
@@ -1389,6 +1393,7 @@ export function useTargetConversation(options: {
     setAutoReadingPreflight(null)
     setAutoReadingChecking(false)
     setAutoReadingFailed(false)
+    setAutoReadingStaleReset(false)
     setAutoReadingNotice(null)
     setAutoReadingClarification(null)
     setAutoReadingDialog(null)
@@ -1457,6 +1462,7 @@ export function useTargetConversation(options: {
       setAutoReadingFailed(false)
       setAutoReadingError(null)
       setAutoReadingPreflight(null)
+      setAutoReadingStaleReset(false)
       setSourceCostView(null)
       return
     }
@@ -1999,21 +2005,27 @@ export function useTargetConversation(options: {
       if (outcome.preflight !== null && currentSessionId !== null) {
         applyAutoReadingDiagnostic(diagnosticKey, outcome.preflight, currentSessionId)
       }
+      const decisionStale = code !== null && AUTO_READING_DECISION_STALE_CODES.has(code)
       if (
+        decisionStale ||
         code === 'clarification_stale' ||
         code === 'clarification_expired' ||
         code === 'clarification_invalid' ||
         code === 'clarification_answer_invalid' ||
         code === 'clarification_not_found' ||
         code === 'clarification_in_progress' ||
-        code === 'decision_stale' ||
         code === 'decision_in_progress' ||
-        code === 'reading_decision_stale' ||
-        code === 'reading_decision_in_progress' ||
-        code === 'reading_decision_not_found'
+        code === 'reading_decision_in_progress'
       ) {
         clearClarification()
         setAutoReadingNotice(null)
+        if (decisionStale) {
+          // F1：服务端判定旧 decision 失效/不存在（409/404）：丢弃旧诊断与成本快照，
+          // 保留草稿与错误文案；下一次主动发送先做不带 decision_id 的预检，绝不复用旧 id。
+          setAutoReadingPreflight(null)
+          setSourceCostView(null)
+          setAutoReadingStaleReset(true)
+        }
         if (!code.startsWith('clarification_')) {
           restoreClarificationAnswer()
           continue
@@ -3183,6 +3195,20 @@ export function useTargetConversation(options: {
       )
     }
     if (autoReadingDiagnostic === null) {
+      if (autoReadingStaleReset && autoReadingMatchedError !== null) {
+        // F1：decision 失效后旧诊断已清；主按钮保持可再次发送（hint 仍显示失效原因），
+        // gate 会先做一次不带 decision_id 的即时预检（PR4 返回 unknown 后提交）。
+        const disabled = autoReadingSendBlocked !== null
+        return {
+          kind: 'send',
+          label: t('research.target.autoReading.primary.send'),
+          disabled,
+          reason: disabled ? autoReadingSendBlocked : null,
+          onActivate: () => {
+            void send(autoReadingDraftTextRef.current)
+          },
+        }
+      }
       return disabledPrimary(
         'checking',
         t('research.target.autoReading.primary.send'),
