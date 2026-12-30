@@ -1325,7 +1325,9 @@ function parseContextExecutionSlot(
 
 /**
  * #1768 PR6：查回响应可选 `detail` 的解析入口（供 api.ts 复用）。
- * 纯转发，不改变 `parseLookupAutoReadingDetail` 的严格性。
+ * 纯转发 `parseLookupAutoReadingDetail` 的行为：`detail` 必须是对象且 `code` 非空，
+ * 否则返回 null（fail-closed，不伪造容量诊断）；`detail.preflight` 字段畸形时降级为
+ * null，但仍保留 code/reason。
  */
 export function parseSubmissionAutoReadingDetail(
   value: unknown,
@@ -1356,7 +1358,8 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     // #1731 HIGH-1：服务端可恢复的冻结提交事实（加性可选）。
     'context_level',
     'scope_snapshot',
-    // #1768 PR6：自动阅读拒绝/失败诊断（加性可选；存在时严格校验）。
+    // #1768 PR6：自动阅读拒绝/失败诊断（加性可选；detail 对象/code 严格校验，
+    // preflight 字段非法则丢弃为 null，保留 code/reason，不伪造容量判定）。
     'detail',
   ] as const
   if (!hasOnlyKeys(value, keys)) return invalid('', 'submission response has unexpected fields')

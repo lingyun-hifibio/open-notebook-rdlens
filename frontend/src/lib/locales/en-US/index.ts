@@ -1207,6 +1207,7 @@ export const enUS = {
           missingRequired: "Required sources are missing. Add them back or edit the question.",
           manual: "Manual context level is selected; automatic reading is off.",
           capacityUnknown: "Capacity is still unknown. Adjust the sources and try again.",
+          selectionPending: "Sources changed. Capacity will be checked again when you send.",
         },
         clarification: {
           title: "Clarification needed",
@@ -1234,6 +1235,10 @@ export const enUS = {
           clarificationInvalid: "The clarification answer was invalid. Edit your answer and try again.",
           clarificationNotFound: "This clarification no longer exists. Send your question again.",
           fullUnavailable: "Source capacity is temporarily unavailable. Nothing was sent; try again later.",
+          inputChanged: "Input or sources changed. Send again.",
+        },
+        unit: {
+          tokens: "tokens",
         },
         sourceCost: "{{tokens}} {{unit}} estimated",
         sourceCostUnknown: "Can't estimate",

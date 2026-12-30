@@ -5,6 +5,22 @@ import {
   type CapacityRecoveryDialogProps,
 } from './CapacityRecoveryDialog'
 
+// Interpolate the two parameterised keys the dialog actually renders so the
+// localized unit label is observable (all other keys stay as their key text).
+vi.mock('@/lib/hooks/use-translation', () => ({
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, string | number>) => {
+      if (key === 'research.target.autoReading.unit.tokens') return 'tokens'
+      if (key === 'research.target.autoReading.sourceCost' && params) {
+        return `${params.tokens} ${params.unit} estimated`
+      }
+      return key
+    },
+    language: 'en-US',
+    setLanguage: vi.fn(),
+  }),
+}))
+
 const baseProps = (
   overrides: Partial<CapacityRecoveryDialogProps> = {},
 ): CapacityRecoveryDialogProps => ({
@@ -53,7 +69,7 @@ describe('CapacityRecoveryDialog', () => {
     const rows = screen.getAllByTestId('rdlens-capacity-source-row')
     expect(rows).toHaveLength(2)
     expect(screen.getByTestId('rdlens-capacity-cost-src_a')).toHaveTextContent(
-      'research.target.autoReading.sourceCost',
+      '90,000 tokens estimated',
     )
     // tokens: null（未知）明确显示“无法估算”文案，不留空白或 0。
     expect(screen.getByTestId('rdlens-capacity-cost-src_b')).toHaveTextContent(
@@ -75,6 +91,31 @@ describe('CapacityRecoveryDialog', () => {
     expect(screen.getByTestId('rdlens-capacity-required')).toHaveTextContent('—')
     expect(screen.getByTestId('rdlens-capacity-budget')).toHaveTextContent('—')
     expect(screen.getByTestId('rdlens-capacity-reduce-by')).toHaveTextContent('—')
+  })
+
+  it('never shows the wire machine unit and renders the localized token label everywhere', () => {
+    const { rerender } = render(
+      <CapacityRecoveryDialog {...baseProps({ unit: 'estimated_input_tokens' })} />,
+    )
+    expect(screen.getByTestId('rdlens-capacity-required')).toHaveTextContent('180,000 tokens')
+    expect(screen.getByTestId('rdlens-capacity-budget')).toHaveTextContent('128,000 tokens')
+    expect(screen.getByTestId('rdlens-capacity-reduce-by')).toHaveTextContent('52,000 tokens')
+    expect(screen.getByTestId('rdlens-capacity-cost-src_a')).toHaveTextContent(
+      '90,000 tokens estimated',
+    )
+    expect(document.body).not.toHaveTextContent('estimated_input_tokens')
+
+    rerender(<CapacityRecoveryDialog {...baseProps({ unit: null })} />)
+    expect(screen.getByTestId('rdlens-capacity-required')).toHaveTextContent('180,000 tokens')
+    expect(screen.getByTestId('rdlens-capacity-cost-src_a')).toHaveTextContent(
+      '90,000 tokens estimated',
+    )
+
+    rerender(<CapacityRecoveryDialog {...baseProps({ unit: 'custom_units' })} />)
+    expect(screen.getByTestId('rdlens-capacity-required')).toHaveTextContent('180,000 custom_units')
+    expect(screen.getByTestId('rdlens-capacity-cost-src_a')).toHaveTextContent(
+      '90,000 custom_units estimated',
+    )
   })
 
   it('calls onToggleSource with the source id when a source checkbox is toggled', () => {

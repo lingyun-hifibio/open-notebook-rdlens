@@ -1207,6 +1207,7 @@ export const zhCN = {
           missingRequired: "缺少必读资料，请补选或编辑问题。",
           manual: "已选择手动档位，自动阅读未启用。",
           capacityUnknown: "尚无法确定容量，请调整资料后重试。",
+          selectionPending: "资料已调整，将在发送时重新检查容量。",
         },
         clarification: {
           title: "需要澄清",
@@ -1234,6 +1235,10 @@ export const zhCN = {
           clarificationInvalid: "澄清回答无效，请修改后重试。",
           clarificationNotFound: "该澄清已不存在，请重新发送问题。",
           fullUnavailable: "资料容量服务暂不可用，未发送，请稍后重试。",
+          inputChanged: "输入或资料已变化，请重新发送。",
+        },
+        unit: {
+          tokens: "词元",
         },
         sourceCost: "预计 {{tokens}} {{unit}}",
         sourceCostUnknown: "无法估算",

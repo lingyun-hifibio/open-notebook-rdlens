@@ -355,6 +355,11 @@ interface AutoReadingDialogState {
   readonly initialMissing: readonly ReadingPlanMissing[]
   readonly tempSelected: readonly string[]
   readonly tempPreflight: PreflightDiagnostic | null
+  /**
+   * 弹窗试算遇到 409/404 decision 过时后丢弃旧标识（后续一律无 decision 预检）。
+   * PR4 无 decision_id 的预检返回 200 unknown：视为新操作，允许 apply（提交时首次判定）。
+   */
+  readonly decisionDropped: boolean
   readonly checking: boolean
   readonly failed: boolean
   readonly applying: boolean
@@ -442,6 +447,14 @@ function autoReadingInputKeyForQuery(inputKey: string, query: string): string {
 
 /** #1768 PR6：预检输入防抖（输入/资料/模型变化后等待用户停止输入）。 */
 const AUTO_READING_PREFLIGHT_DEBOUNCE_MS = 300
+
+/** 弹窗试算可重试的 decision 过时错误码（客户端丢弃旧标识，按新操作重新预检）。 */
+const AUTO_READING_DECISION_STALE_CODES: ReadonlySet<string> = new Set([
+  'reading_decision_stale',
+  'reading_decision_not_found',
+  'decision_stale',
+  'decision_not_found',
+])
 
 export interface TargetConversationState {
   /** 是否已装配会话（runtime 可用且存在活动会话；composer 的 session 分支） */
@@ -1570,65 +1583,94 @@ export function useTargetConversation(options: {
 
   const runAutoReadingDialogPreflight = useCallback(
     (state: AutoReadingDialogState, selected: readonly string[]): void => {
-      const requestSeq = (autoReadingDialogSeqRef.current += 1)
-      autoReadingSeqRef.current += 1
       const sessionId = activeRef?.sessionId ?? null
       if (
         sessionId === null ||
         confirmedModelId === null ||
         state.openedDraftText.trim().length === 0
       ) {
+        const requestSeq = (autoReadingDialogSeqRef.current += 1)
+        autoReadingSeqRef.current += 1
         setAutoReadingDialog({
           ...state,
           tempSelected: [...selected],
           requestSeq,
+          decisionDropped: state.decisionDropped,
           checking: false,
           failed: true,
           tempPreflight: null,
         })
         return
       }
-      // 弹窗内试算复用已判定 decision_id（判定身份不含资料选择）：PR4 在
-      // decision_id 为空时恒返回 200 unknown，会导致 apply 永远不可用。
-      const decisionId =
-        state.tempPreflight?.decisionId ?? state.initialDiagnostic?.decisionId ?? null
       const scope = buildAutoReadingTempScope(state.openedScope, selected)
-      autoReadingAbortRef.current?.abort()
-      const controller = new AbortController()
-      autoReadingAbortRef.current = controller
-      setAutoReadingDialog({
-        ...state,
-        tempSelected: [...selected],
-        requestSeq,
-        checking: true,
-        failed: false,
-      })
-      void requestAutoReadingPreflight({
-        sessionId,
-        query: state.openedDraftText.trim(),
-        scope,
-        modelId: confirmedModelId,
-        editorRevision: state.openedRevision,
-        decisionId,
-        signal: controller.signal,
-      }).then((result) => {
-        if (controller.signal.aborted) return
-        if (autoReadingDialogSeqRef.current !== requestSeq) return
-        const latest = autoReadingDialogRef.current
-        if (latest === null || latest.trigger !== state.trigger) return
-        if (!result.ok) {
-          setAutoReadingDialog({ ...latest, checking: false, failed: true, tempPreflight: null })
-          setSourceCostView(null)
-          return
-        }
+      const trigger = state.trigger
+      const query = state.openedDraftText.trim()
+      const start = (decisionId: string | null, decisionDropped: boolean): void => {
+        const requestSeq = (autoReadingDialogSeqRef.current += 1)
+        autoReadingSeqRef.current += 1
+        autoReadingAbortRef.current?.abort()
+        const controller = new AbortController()
+        autoReadingAbortRef.current = controller
         setAutoReadingDialog({
-          ...latest,
-          checking: false,
+          ...state,
+          tempSelected: [...selected],
+          requestSeq,
+          decisionDropped,
+          checking: true,
           failed: false,
-          tempPreflight: result.diagnostic,
         })
-        storeAutoReadingSourceCost(sessionId, result.diagnostic)
-      })
+        void requestAutoReadingPreflight({
+          sessionId,
+          query,
+          scope,
+          modelId: confirmedModelId,
+          editorRevision: state.openedRevision,
+          decisionId,
+          signal: controller.signal,
+        }).then((result) => {
+          if (controller.signal.aborted) return
+          if (autoReadingDialogSeqRef.current !== requestSeq) return
+          const latest = autoReadingDialogRef.current
+          if (latest === null || latest.trigger !== trigger) return
+          if (!result.ok) {
+            // PR4 把 scope_mode 纳入 decision 的 context_identity：取消/增加资料后
+            // 旧 decision_id 会 409 reading_decision_stale（或 404 not_found）。
+            // 客户端丢弃旧标识，同一弹窗内重试一次无 decision_id 预检（check_seq
+            // 递增，仍受 abort/seq/trigger 校验，迟到旧响应照样丢弃）。
+            if (
+              !decisionDropped &&
+              result.code !== null &&
+              AUTO_READING_DECISION_STALE_CODES.has(result.code)
+            ) {
+              start(null, true)
+              return
+            }
+            setAutoReadingDialog({
+              ...latest,
+              decisionDropped,
+              checking: false,
+              failed: true,
+              tempPreflight: null,
+            })
+            setSourceCostView(null)
+            return
+          }
+          setAutoReadingDialog({
+            ...latest,
+            decisionDropped,
+            checking: false,
+            failed: false,
+            tempPreflight: result.diagnostic,
+          })
+          storeAutoReadingSourceCost(sessionId, result.diagnostic)
+        })
+      }
+      // 弹窗内试算复用已判定 decision_id（判定身份含资料选择）：若此前已丢过旧标识
+      // （decisionDropped），之后切源一律不再回退 initialDiagnostic 的旧 id。
+      const decisionId = state.decisionDropped
+        ? null
+        : state.tempPreflight?.decisionId ?? state.initialDiagnostic?.decisionId ?? null
+      start(decisionId, state.decisionDropped)
     },
     [
       activeRef,
@@ -1670,6 +1712,7 @@ export function useTargetConversation(options: {
         initialMissing: opening.missing,
         tempSelected,
         tempPreflight: opening.preflight,
+        decisionDropped: false,
         checking: false,
         failed: false,
         applying: false,
@@ -1917,8 +1960,11 @@ export function useTargetConversation(options: {
         if (outcome.preflight !== null && currentSessionId !== null) {
           applyAutoReadingDiagnostic(diagnosticKey, outcome.preflight, currentSessionId)
         }
+        // 澄清回答提交的检查不可用：保留澄清以便重试回答，恢复答案草稿并
+        // 以答案文本对应的输入键挂错误，使 hint 可见（原问题键会被诊断覆盖）。
+        restoreClarificationAnswer()
         setAutoReadingError({
-          key,
+          key: noticeKey,
           message:
             outcome.preflight !== null
               ? autoReadingUnavailableText(outcome.preflight)
@@ -2092,7 +2138,7 @@ export function useTargetConversation(options: {
       if (controller.signal.aborted) return false
       if (!autoReadingEnabledRef.current || autoReadingInputKeyRef.current !== key) {
         setAutoReadingChecking(false)
-        setSendError(t('research.target.composer.sendFailed'))
+        setSendError(t('research.target.autoReading.error.inputChanged'))
         return false
       }
       setAutoReadingChecking(false)
@@ -2570,7 +2616,13 @@ export function useTargetConversation(options: {
         pendingAutoReadingMetaRef.current = null
         return false
       }
-      return sendSession(query, purpose, effectiveSendLevel)
+      // LOW-5：gate 放行后 sendSession 可能在消费 meta 前早退（无会话/澄清校验失败），
+      // 用 finally 兜底清空 pending meta，避免脏 decision/澄清答案带到下一次提交。
+      try {
+        return await sendSession(query, purpose, effectiveSendLevel)
+      } finally {
+        pendingAutoReadingMetaRef.current = null
+      }
     },
     [
       blockedHint,
@@ -2947,12 +2999,17 @@ export function useTargetConversation(options: {
     const current = autoReadingDialogRef.current
     if (current === null || current.applying || current.checking || current.failed) return
     const diagnostic = current.tempPreflight
-    if (diagnostic === null || diagnostic.status !== 'fit') return
+    if (diagnostic === null) return
+    const isFit = diagnostic.status === 'fit'
+    // H1：409/404 后丢弃旧 decision_id 并以无 decision 重试；PR4 该路径返回
+    // 200 unknown —— 视作新操作，允许 apply（服务端在提交时首次判定）。
+    const isDroppedUnknown = current.decisionDropped && diagnostic.status === 'unknown'
+    if (!isFit && !isDroppedUnknown) return
     if ((diagnostic.readingPlan?.missing ?? []).length > 0) return
     const nextScope = buildAutoReadingTempScope(current.openedScope, current.tempSelected)
     restoreAutoReadingScope(nextScope)
     pendingAutoReadingMetaRef.current = {
-      decisionId: diagnostic.decisionId,
+      decisionId: isFit ? diagnostic.decisionId : null,
       clarification: null,
     }
     const latestDraft =
@@ -3021,6 +3078,8 @@ export function useTargetConversation(options: {
         ? t('research.target.autoReading.hint.answerRequired')
         : null
     }
+    // LOW-2：空草稿不是「正在检查」，主按钮显示空草稿禁用原因，hint 留空。
+    if (autoReadingQueryText.length === 0) return null
     if (autoReadingChecking) return t('research.target.autoReading.hint.checking')
     if (autoReadingFailed) return t('research.target.autoReading.error.preflightFailed')
     if (autoReadingDiagnostic === null) return t('research.target.autoReading.hint.checking')
@@ -3081,6 +3140,13 @@ export function useTargetConversation(options: {
           void send(autoReadingDraftTextRef.current)
         },
       }
+    }
+    if (autoReadingQueryText.length === 0) {
+      return disabledPrimary(
+        'send',
+        t('research.target.autoReading.primary.send'),
+        t('research.target.composer.emptyDisabled'),
+      )
     }
     if (autoReadingChecking) {
       return disabledPrimary(
@@ -3203,30 +3269,33 @@ export function useTargetConversation(options: {
           const missing = diagnostic?.readingPlan?.missing ?? current.initialMissing
           const notChecked =
             current.tempPreflight === null && !current.checking && !current.failed
+          const dialogStatus = current.tempPreflight?.status ?? null
+          const droppedUnknown =
+            current.decisionDropped && dialogStatus === 'unknown'
           const applyEnabled =
             current.tempPreflight !== null &&
-            current.tempPreflight.status === 'fit' &&
+            (current.tempPreflight.status === 'fit' || droppedUnknown) &&
             (current.tempPreflight.readingPlan?.missing ?? []).length === 0 &&
             !current.checking &&
             !current.failed &&
             !current.applying
-          const dialogStatus = current.tempPreflight?.status ?? null
           const dialogHint =
-            !notChecked &&
-            !current.checking &&
-            !current.failed &&
-            !current.applying &&
-            !applyEnabled
-              ? missing.length > 0 || dialogStatus === 'missing_required'
-                ? t('research.target.autoReading.hint.missingRequired')
-                : dialogStatus === 'over_limit'
-                  ? t('research.target.autoReading.hint.overLimit')
-                  : dialogStatus === 'unavailable'
-                    ? autoReadingUnavailableText(diagnostic)
-                    : dialogStatus === 'unknown' || dialogStatus === null
-                      ? t('research.target.autoReading.hint.capacityUnknown')
-                      : null
-              : null
+            current.checking || current.failed || current.applying
+              ? null
+              : droppedUnknown
+                ? // H1：旧 decision 已被丢弃，暂选尚未经服务端判定（提交时首次判定）。
+                  t('research.target.autoReading.hint.selectionPending')
+                : !notChecked && !applyEnabled
+                  ? missing.length > 0 || dialogStatus === 'missing_required'
+                    ? t('research.target.autoReading.hint.missingRequired')
+                    : dialogStatus === 'over_limit'
+                      ? t('research.target.autoReading.hint.overLimit')
+                      : dialogStatus === 'unavailable'
+                        ? autoReadingUnavailableText(diagnostic)
+                        : dialogStatus === 'unknown' || dialogStatus === null
+                          ? t('research.target.autoReading.hint.capacityUnknown')
+                          : null
+                  : null
           return {
             description: current.description,
             unit: diagnostic?.unit ?? null,

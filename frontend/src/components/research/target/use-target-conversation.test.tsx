@@ -3096,17 +3096,33 @@ async function pr6EnterClarification(
 }
 
 describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
-  it('P7：弹窗内试算复用已判定 decision_id，fit 后 apply 以该 decision 发送', async () => {
+  it('P7：弹窗内改选资料复用旧 decision_id 得 409 后丢弃并重试一次，apply 以无 decision 发送', async () => {
     displayFixture.display = { surface: 'global', ref: SESSION_REF }
     const dialogInputs: Array<Record<string, unknown>> = []
     preflightFixture.handler = async (input: unknown) => {
       const record = input as { body?: Record<string, unknown> }
-      if (record.body?.decision_id === 'dec_over') {
-        dialogInputs.push(record.body)
+      const body = record.body ?? {}
+      const scope = body.source_scope as { mode?: string } | undefined
+      if (body.decision_id !== undefined || (scope?.mode !== undefined && scope.mode !== 'all')) {
+        dialogInputs.push(body)
+        if (body.decision_id !== undefined) {
+          // PR4：decision 绑定 scope_mode，all→selected 后旧 decision_id 判定过时。
+          return {
+            ok: false,
+            httpStatus: 409,
+            code: 'reading_decision_stale',
+            retryable: false,
+            message: null,
+          }
+        }
         return pr6PreflightOk(
           pr6Diagnostic({
-            status: 'fit',
-            decisionId: 'dec_after_toggle',
+            status: 'unknown',
+            reason: 'capacity_unknown',
+            decisionId: null,
+            actions: [],
+            bySource: [],
+            readingPlan: null,
           }),
         )
       }
@@ -3126,6 +3142,18 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
       { timeout: 3000 },
     )
     expect(result.current.conversation.autoReading!.primary.kind).toBe('adjust_sources')
+    const submittedMetas: Array<ReturnType<typeof getAutoReadingMetaForLookup>> = []
+    controllerFixture.send.mockImplementation((async () => {
+      submittedMetas.push(
+        getAutoReadingMetaForLookup({
+          projectId: 'proj_1',
+          target: { kind: 'global' },
+          sessionId: 'sess_1',
+          draftToken: 'tok_1',
+        }),
+      )
+      return { status: 'ok' as const, value: { turnId: 'turn_1' } }
+    }) as never)
 
     act(() => {
       result.current.conversation.autoReading!.primary.onActivate()
@@ -3136,10 +3164,28 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
     act(() => {
       result.current.conversation.autoReading!.dialog?.onToggleSource('src_2')
     })
-    await waitFor(() => expect(dialogInputs).toHaveLength(1))
-    expect(dialogInputs[0].decision_id).toBe('dec_over')
+    await waitFor(() => expect(dialogInputs).toHaveLength(2))
+    const [firstDialogInput, retryDialogInput] = dialogInputs
+    expect(firstDialogInput.decision_id).toBe('dec_over')
+    expect(
+      (firstDialogInput.source_scope as { mode?: string }).mode,
+    ).toBe('selected')
+    expect(retryDialogInput.decision_id).toBeUndefined()
+    expect(
+      (retryDialogInput.source_scope as { mode?: string }).mode,
+    ).toBe('selected')
+    expect(Number(retryDialogInput.check_seq)).toBeGreaterThan(
+      Number(firstDialogInput.check_seq),
+    )
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.checking).toBe(false),
+    )
+    expect(result.current.conversation.autoReading!.dialog?.failed).toBe(false)
     await waitFor(() =>
       expect(result.current.conversation.autoReading!.dialog?.applyEnabled).toBe(true),
+    )
+    expect(result.current.conversation.autoReading!.dialog?.hint).toBe(
+      'research.target.autoReading.hint.selectionPending',
     )
 
     await act(async () => {
@@ -3149,6 +3195,69 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
     await waitFor(() => expect(result.current.conversation.autoReading!.dialog).toBeNull())
     const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
     expect(payload.query).toBe('Question')
+    expect((payload.scope as { mode?: string }).mode).toBe('selected')
+    expect(submittedMetas[0]?.decisionId).toBeNull()
+    expect(submittedMetas[0]?.clarification).toBeNull()
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+  })
+
+  it('弹窗内试算仍有效（200 fit）：apply 携带新 decision_id 发送', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const dialogInputs: Array<Record<string, unknown>> = []
+    preflightFixture.handler = async (input: unknown) => {
+      const record = input as { body?: Record<string, unknown> }
+      const body = record.body ?? {}
+      if (body.decision_id === 'dec_over') {
+        dialogInputs.push(body)
+        return pr6PreflightOk(
+          pr6Diagnostic({ status: 'fit', decisionId: 'dec_fit_after_toggle' }),
+        )
+      }
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_over',
+          actions: ['adjust_sources'],
+          reduceBy: 100,
+        }),
+      )
+    }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    const submittedMetas: Array<ReturnType<typeof getAutoReadingMetaForLookup>> = []
+    controllerFixture.send.mockImplementation((async () => {
+      submittedMetas.push(
+        getAutoReadingMetaForLookup({
+          projectId: 'proj_1',
+          target: { kind: 'global' },
+          sessionId: 'sess_1',
+          draftToken: 'tok_1',
+        }),
+      )
+      return { status: 'ok' as const, value: { turnId: 'turn_1' } }
+    }) as never)
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onToggleSource('src_2')
+    })
+    await waitFor(() => expect(dialogInputs).toHaveLength(1))
+    expect(dialogInputs[0].decision_id).toBe('dec_over')
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.applyEnabled).toBe(true),
+    )
+    expect(result.current.conversation.autoReading!.dialog?.hint).toBeNull()
+    await act(async () => {
+      result.current.conversation.autoReading!.dialog?.onApply()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    expect(submittedMetas[0]?.decisionId).toBe('dec_fit_after_toggle')
   })
 
   it('P8：422 preflight_rejected 回填主输入区诊断并开弹窗；取消后主按钮沿用 decision_id 且不再提交', async () => {
@@ -3778,6 +3887,13 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
     expect(result.current.conversation.autoReading!.dialog?.hint).toBe(
       'research.target.autoReading.hint.capacityUnknown',
     )
+    // 未经历 409 重试的 unknown 仍不允许 apply（decision_id 复用有歧义）。
+    expect(result.current.conversation.autoReading!.dialog?.applyEnabled).toBe(false)
+    const sendCallsBefore = controllerFixture.send.mock.calls.length
+    await act(async () => {
+      result.current.conversation.autoReading!.dialog?.onApply()
+    })
+    expect(controllerFixture.send.mock.calls.length).toBe(sendCallsBefore)
   })
 
   it('200 预检 unavailable（capability_unavailable）：主按钮禁用并显示能力原因，不弹窗', async () => {
@@ -3945,5 +4061,213 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
     expect(editorFixture.snapshot.draftText).toBe('Question')
     expect(editorFixture.clearAfterSubmission).not.toHaveBeenCalled()
     expect(result.current.conversation.sendError).toBeNull()
+  })
+
+  it('澄清回答 503 intent_unavailable（preflight null）：恢复答案草稿、保留澄清与具体原因', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.autoReading!.status).toBe('fit'), {
+      timeout: 3000,
+    })
+    await pr6EnterClarification(result)
+    editorFixture.snapshot.draftText = 'axes'
+    act(() => rerender())
+    editorFixture.clearAfterSubmission.mockClear()
+    controllerFixture.send.mockClear()
+    const submittedQueries: unknown[] = []
+    const submittedMetas: Array<ReturnType<typeof getAutoReadingMetaForLookup>> = []
+    controllerFixture.send.mockImplementation((async (payload: Record<string, unknown>) => {
+      submittedQueries.push(payload.query)
+      submittedMetas.push(
+        getAutoReadingMetaForLookup({
+          projectId: 'proj_1',
+          target: { kind: 'global' },
+          sessionId: 'sess_1',
+          draftToken: 'tok_1',
+        }),
+      )
+      if (submittedQueries.length === 1) {
+        recordAutoReadingOutcome(
+          { idempotencyKey: 'sub_key_1' },
+          {
+            kind: 'preflight_rejected',
+            httpStatus: 503,
+            code: 'intent_unavailable',
+            reason: 'intent_unavailable',
+            preflight: null,
+            missing: [],
+            clarification: null,
+            unresolved: null,
+            retryable: false,
+            requestId: 'req_clr_503',
+            draftToken: 'tok_1',
+            idempotencyKey: 'sub_key_1',
+          },
+        )
+        return { status: 'blocked' as const, error: { code: 'intent_unavailable' } }
+      }
+      return { status: 'ok' as const, value: { turnId: 'turn_1' } }
+    }) as never)
+
+    let sent = true
+    await act(async () => {
+      sent = await result.current.conversation.send('axes')
+    })
+    expect(sent).toBe(false)
+    await waitFor(() => expect(editorFixture.snapshot.draftText).toBe('axes'))
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.hint).toBe(
+        'research.target.autoReading.error.intentUnavailable',
+      ),
+    )
+    const autoReading = result.current.conversation.autoReading!
+    expect(autoReading.dialog).toBeNull()
+    expect(autoReading.primary.kind).toBe('answer')
+    expect(autoReading.notice?.kind).toBe('clarification')
+    expect(result.current.conversation.sendError).toBeNull()
+    expect(editorFixture.clearAfterSubmission).not.toHaveBeenCalled()
+
+    let sentAgain = false
+    await act(async () => {
+      sentAgain = await result.current.conversation.send('axes')
+    })
+    expect(sentAgain).toBe(true)
+    expect(submittedQueries).toEqual(['Question', 'Question'])
+    expect(submittedMetas[1]?.clarification).toEqual({ id: 'clr_1', answer: 'axes' })
+    expect(submittedMetas[1]?.decisionId).toBeNull()
+  })
+
+  it('澄清回答 422 research_auto_reading_full_unavailable（preflight unavailable）：恢复答案草稿、保留澄清与能力原因', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const unavailableDiagnostic = pr6Diagnostic({
+      status: 'unavailable',
+      reason: 'capability_unavailable',
+      decisionId: 'dec_clr_full_422',
+    })
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.autoReading!.status).toBe('fit'), {
+      timeout: 3000,
+    })
+    await pr6EnterClarification(result)
+    editorFixture.snapshot.draftText = 'axes'
+    act(() => rerender())
+    editorFixture.clearAfterSubmission.mockClear()
+    controllerFixture.send.mockClear()
+    controllerFixture.send.mockImplementation((async () => {
+      recordAutoReadingOutcome(
+        { idempotencyKey: 'sub_key_1' },
+        {
+          kind: 'preflight_rejected',
+          httpStatus: 422,
+          code: 'research_auto_reading_full_unavailable',
+          reason: 'capability_unavailable',
+          preflight: unavailableDiagnostic as never,
+          missing: [],
+          clarification: null,
+          unresolved: null,
+          retryable: false,
+          requestId: 'req_clr_422',
+          draftToken: 'tok_1',
+          idempotencyKey: 'sub_key_1',
+        },
+      )
+      return {
+        status: 'blocked' as const,
+        error: { code: 'research_auto_reading_full_unavailable' },
+      }
+    }) as never)
+
+    let sent = true
+    await act(async () => {
+      sent = await result.current.conversation.send('axes')
+    })
+    expect(sent).toBe(false)
+    await waitFor(() => expect(editorFixture.snapshot.draftText).toBe('axes'))
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.hint).toBe(
+        'research.target.autoReading.error.capabilityUnavailable',
+      ),
+    )
+    const autoReading = result.current.conversation.autoReading!
+    expect(autoReading.dialog).toBeNull()
+    expect(autoReading.primary.kind).toBe('answer')
+    expect(autoReading.notice?.kind).toBe('clarification')
+    expect(result.current.conversation.sendError).toBeNull()
+    expect(editorFixture.clearAfterSubmission).not.toHaveBeenCalled()
+  })
+
+  it('LOW-2：空草稿时主按钮为 send/emptyDisabled 且 hint 为 null；澄清等待期空草稿仍 answerRequired', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(() => expect(result.current.conversation.autoReading!.status).toBe('fit'), {
+      timeout: 3000,
+    })
+    editorFixture.snapshot.draftText = ''
+    act(() => rerender())
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.primary.reason).toBe(
+        'research.target.composer.emptyDisabled',
+      ),
+    )
+    const emptyAutoReading = result.current.conversation.autoReading!
+    expect(emptyAutoReading.primary.kind).toBe('send')
+    expect(emptyAutoReading.primary.disabled).toBe(true)
+    expect(emptyAutoReading.hint).toBeNull()
+
+    editorFixture.snapshot.draftText = 'Question'
+    act(() => rerender())
+    await waitFor(() => expect(result.current.conversation.autoReading!.status).toBe('fit'), {
+      timeout: 3000,
+    })
+    await pr6EnterClarification(result)
+    editorFixture.snapshot.draftText = ''
+    act(() => rerender())
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.primary.kind).toBe('answer'),
+    )
+    const clarificationAutoReading = result.current.conversation.autoReading!
+    expect(clarificationAutoReading.primary.disabled).toBe(true)
+    expect(clarificationAutoReading.primary.reason).toBe(
+      'research.target.autoReading.hint.answerRequired',
+    )
+    expect(clarificationAutoReading.hint).toBe(
+      'research.target.autoReading.hint.answerRequired',
+    )
+  })
+
+  it('LOW-3：立即预检期间草稿变化 → sendError 为 inputChanged、不提交、checking 复位', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const pending = deferred<Record<string, unknown>>()
+    let preflightCalls = 0
+    preflightFixture.handler = async () => {
+      preflightCalls += 1
+      if (preflightCalls === 1) return pending.promise
+      return pr6PreflightOk(pr6Diagnostic())
+    }
+    const { result, rerender } = renderHook(useTargetHarness, { wrapper })
+    controllerFixture.send.mockClear()
+    let sendPromise: Promise<boolean> | null = null
+    await act(async () => {
+      sendPromise = result.current.conversation.send('Question')
+    })
+    expect(preflightCalls).toBe(1)
+    editorFixture.snapshot.draftText = 'changed'
+    act(() => rerender())
+    let sent = true
+    await act(async () => {
+      pending.resolve(pr6PreflightOk(pr6Diagnostic()))
+      sent = await (sendPromise as Promise<boolean>)
+    })
+    expect(sent).toBe(false)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(result.current.conversation.sendError).toBe(
+      'research.target.autoReading.error.inputChanged',
+    )
+    // 防抖预检（300ms）随后按新输入重跑成功：主按钮恢复可发送，证明没有卡在 checking。
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.primary.kind).toBe('send'),
+      { timeout: 3000 },
+    )
+    expect(result.current.conversation.autoReading!.hint).toBeNull()
   })
 })

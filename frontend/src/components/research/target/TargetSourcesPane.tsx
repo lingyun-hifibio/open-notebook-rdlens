@@ -202,6 +202,12 @@ export function TargetSourcesPane({
   // hook 在会话切换/卸载/自动阅读关闭时清空 store（传 null），因此非 null 即
   // 当前活动会话的成本视图；不在此处自行推断会话匹配。
   const cost = useSourceCostView()
+  const tokensUnit = t('research.target.autoReading.unit.tokens')
+  // Wire units are machine tokens (`estimated_input_tokens`); never show them raw.
+  const costUnitLabel = (unit: string | null | undefined): string =>
+    unit === null || unit === undefined || unit === '' || unit === 'estimated_input_tokens'
+      ? tokensUnit
+      : unit
   const { projectId } = useResearchWorkspace()
   const { data, isLoading, isError, refetch } = useResearchSources(projectId)
   const notesQuery = useResearchNotes(projectId)
@@ -448,7 +454,7 @@ export function TargetSourcesPane({
                   {t('research.target.capacityRecovery.reduceByLabel')}
                 </span>
                 <span className="font-medium">
-                  {cost.reduceBy} {cost.unit ?? 'tokens'}
+                  {cost.reduceBy} {costUnitLabel(cost.unit)}
                 </span>
               </p>
             )}
@@ -548,7 +554,7 @@ export function TargetSourcesPane({
               const selected =
                 item.source_id !== null && selectedSourceIds.includes(item.source_id)
               const statusLabel = t(STATUS_LABEL_KEYS[item.status])
-              // #1768 PR6：每篇预计占用——数值按 `${value} ${unit ?? 'tokens'}`；
+              // #1768 PR6：每篇预计占用——数值按 `${value} ${本地化单位}`；
               // 缺失/null（或未同步 source_id）用既有「无法估算」文案，不编造数字。
               const sourceCostTokens =
                 cost !== null && item.source_id !== null
@@ -556,7 +562,7 @@ export function TargetSourcesPane({
                   : undefined
               const sourceCostText =
                 typeof sourceCostTokens === 'number'
-                  ? `${sourceCostTokens} ${cost?.unit ?? 'tokens'}`
+                  ? `${sourceCostTokens} ${costUnitLabel(cost?.unit)}`
                   : t('research.target.autoReading.sourceCostUnknown')
               return (
                 <li

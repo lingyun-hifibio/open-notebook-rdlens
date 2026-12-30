@@ -55,6 +55,10 @@ export interface CapacityRecoveryDialogProps {
 const formatTokens = (value: number | null, unit: string): string | null =>
   value === null ? null : `${value.toLocaleString('en-US')} ${unit}`
 
+/** Wire units are machine tokens (`estimated_input_tokens`); never show them raw. */
+const resolveUnitLabel = (unit: string | null, fallback: string): string =>
+  unit === null || unit === '' || unit === 'estimated_input_tokens' ? fallback : unit
+
 /** Capacity recovery dialog: over-limit explanation, per-source cost, temporary selection and apply. */
 export function CapacityRecoveryDialog({
   open,
@@ -77,7 +81,7 @@ export function CapacityRecoveryDialog({
   onCancel,
 }: CapacityRecoveryDialogProps) {
   const { t } = useTranslation()
-  const unitLabel = unit ?? 'tokens'
+  const unitLabel = resolveUnitLabel(unit, t('research.target.autoReading.unit.tokens'))
   const requiredText = formatTokens(requiredInput, unitLabel)
   const budgetText = formatTokens(inputBudget, unitLabel)
   const reduceText = formatTokens(reduceBy, unitLabel)
