@@ -1208,6 +1208,7 @@ export const enUS = {
           manual: "Manual context level is selected; automatic reading is off.",
           capacityUnknown: "Capacity is still unknown. Adjust the sources and try again.",
           selectionPending: "Sources changed. Capacity will be checked again when you send.",
+          selectionEmpty: "Select at least one source, or cancel to restore the original scope.",
         },
         clarification: {
           title: "Clarification needed",

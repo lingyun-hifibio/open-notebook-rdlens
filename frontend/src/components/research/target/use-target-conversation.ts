@@ -1583,6 +1583,25 @@ export function useTargetConversation(options: {
 
   const runAutoReadingDialogPreflight = useCallback(
     (state: AutoReadingDialogState, selected: readonly string[]): void => {
+      if (selected.length === 0) {
+        // LOW-A：清空全部暂选时没有可试算的资料，不发预检也不保留旧结果；
+        // apply 另行要求暂选非空，避免把空选择交给服务端后 422。
+        const requestSeq = (autoReadingDialogSeqRef.current += 1)
+        autoReadingSeqRef.current += 1
+        autoReadingAbortRef.current?.abort()
+        autoReadingAbortRef.current = null
+        setAutoReadingDialog({
+          ...state,
+          tempSelected: [],
+          requestSeq,
+          decisionDropped: state.decisionDropped,
+          checking: false,
+          failed: false,
+          tempPreflight: null,
+        })
+        setSourceCostView(null)
+        return
+      }
       const sessionId = activeRef?.sessionId ?? null
       if (
         sessionId === null ||
@@ -2998,6 +3017,7 @@ export function useTargetConversation(options: {
   const applyAutoReadingDialog = useCallback((): void => {
     const current = autoReadingDialogRef.current
     if (current === null || current.applying || current.checking || current.failed) return
+    if (current.tempSelected.length === 0) return
     const diagnostic = current.tempPreflight
     if (diagnostic === null) return
     const isFit = diagnostic.status === 'fit'
@@ -3272,20 +3292,24 @@ export function useTargetConversation(options: {
           const dialogStatus = current.tempPreflight?.status ?? null
           const droppedUnknown =
             current.decisionDropped && dialogStatus === 'unknown'
+          const selectionEmpty = current.tempSelected.length === 0
           const applyEnabled =
             current.tempPreflight !== null &&
             (current.tempPreflight.status === 'fit' || droppedUnknown) &&
             (current.tempPreflight.readingPlan?.missing ?? []).length === 0 &&
+            !selectionEmpty &&
             !current.checking &&
             !current.failed &&
             !current.applying
           const dialogHint =
             current.checking || current.failed || current.applying
               ? null
-              : droppedUnknown
-                ? // H1：旧 decision 已被丢弃，暂选尚未经服务端判定（提交时首次判定）。
-                  t('research.target.autoReading.hint.selectionPending')
-                : !notChecked && !applyEnabled
+              : selectionEmpty
+                ? t('research.target.autoReading.hint.selectionEmpty')
+                : droppedUnknown
+                  ? // H1：旧 decision 已被丢弃，暂选尚未经服务端判定（提交时首次判定）。
+                    t('research.target.autoReading.hint.selectionPending')
+                  : !notChecked && !applyEnabled
                   ? missing.length > 0 || dialogStatus === 'missing_required'
                     ? t('research.target.autoReading.hint.missingRequired')
                     : dialogStatus === 'over_limit'

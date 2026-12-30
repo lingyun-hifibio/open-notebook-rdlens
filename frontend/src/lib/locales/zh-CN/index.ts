@@ -1208,6 +1208,7 @@ export const zhCN = {
           manual: "已选择手动档位，自动阅读未启用。",
           capacityUnknown: "尚无法确定容量，请调整资料后重试。",
           selectionPending: "资料已调整，将在发送时重新检查容量。",
+          selectionEmpty: "请至少保留一份资料，或取消以恢复原范围。",
         },
         clarification: {
           title: "需要澄清",
