@@ -15,6 +15,7 @@ import { ResearchScopeProvider, useResearchScope } from '@/lib/research/scope'
 import { createEditorState } from '@/lib/research/editor-machine'
 import { TargetComposer } from './TargetComposer'
 import type { UseResearchEditorResult } from '@/lib/hooks/use-research-editor'
+import type { TargetAutoReadingState } from './use-target-conversation'
 import type {
   EditorSnapshot,
   ResearchContextLevel,
@@ -74,6 +75,7 @@ function Harness({
   contextLevelBlockedText = null,
   confirmedModel = null,
   historyTurnCount = 0,
+  autoReading,
 }: {
   capability?: boolean
   initialPurpose?: ResearchWorkPurpose | null
@@ -100,6 +102,7 @@ function Harness({
   contextLevelBlockedText?: string | null
   confirmedModel?: ResearchModelOption | null
   historyTurnCount?: number
+  autoReading?: TargetAutoReadingState
 }) {
   const [purpose, setPurpose] = useState<ResearchWorkPurpose | null>(initialPurpose)
   const [open, setOpen] = useState(initialMenuOpen)
@@ -149,6 +152,7 @@ function Harness({
       contextLevelBlockedText={contextLevelBlockedText}
       confirmedModel={confirmedModel}
       historyTurnCount={historyTurnCount}
+      autoReading={autoReading}
       compact={compact}
     />
     </>
@@ -953,5 +957,274 @@ describe('TargetComposer · #1731 R12 上下文档位', () => {
       'aria-pressed',
       'true',
     )
+  })
+})
+
+function makeAutoReading(
+  overrides: {
+    enabled?: boolean
+    hint?: string | null
+    primary?: Partial<TargetAutoReadingState['primary']>
+  } = {},
+): { state: TargetAutoReadingState; onActivate: ReturnType<typeof vi.fn> } {
+  const onActivate = vi.fn()
+  const state: TargetAutoReadingState = {
+    enabled: overrides.enabled ?? true,
+    status: null,
+    primary: {
+      kind: 'send',
+      label: 'research.target.autoReading.primary.send',
+      disabled: false,
+      reason: null,
+      onActivate,
+      ...overrides.primary,
+    },
+    hint: overrides.hint ?? null,
+    notice: null,
+    dialog: null,
+  }
+  return { state, onActivate }
+}
+
+describe('TargetComposer · #1768 PR6 自动阅读主按钮', () => {
+  it('enabled：渲染唯一主按钮（label/disabled=primary.disabled），隐藏并禁用原生 chat-send；点击只调用 onActivate 一次', () => {
+    const { state, onActivate } = makeAutoReading()
+    const onSend = vi.fn(async () => true)
+    renderComposer({
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: 'Question' }),
+      onSend,
+      autoReading: state,
+    })
+    const root = screen.getByTestId('rdlens-target-composer')
+    // 包裹层用 Tailwind 任意变体隐藏原生发送按钮，并附 class 便于断言。
+    expect(root.className).toContain('[&_[data-testid=chat-send]]:hidden')
+    expect(root).toHaveAttribute('data-auto-reading', 'true')
+    const primary = screen.getByTestId('rdlens-target-primary')
+    expect(primary).toHaveTextContent('research.target.autoReading.primary.send')
+    expect(primary).toBeEnabled()
+    expect(primary).not.toHaveAttribute('title')
+    expect(primary).not.toHaveAttribute('aria-describedby')
+    // 唯一主按钮：不重复渲染。
+    expect(screen.getAllByTestId('rdlens-target-primary')).toHaveLength(1)
+    // 原生发送按钮仍在 DOM（不改 ResearchDraftComposer），但被隐藏且 gate 收口为禁用。
+    expect(screen.getByTestId('chat-send')).toBeDisabled()
+    fireEvent.click(primary)
+    expect(onActivate).toHaveBeenCalledTimes(1)
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('disabled + reason：按钮 disabled、title 与 aria 理由指向 reason 文本，点击与 Ctrl+Enter 均不触发', () => {
+    const { state, onActivate } = makeAutoReading({
+      primary: {
+        kind: 'adjust_sources',
+        label: 'research.target.autoReading.primary.adjustSources',
+        disabled: true,
+        reason: 'research.target.autoReading.hint.overLimit',
+      },
+    })
+    const onSend = vi.fn(async () => true)
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: 'Question' }),
+      onSend,
+      autoReading: state,
+    })
+    const primary = screen.getByTestId('rdlens-target-primary')
+    expect(primary).toBeDisabled()
+    expect(primary).toHaveTextContent('research.target.autoReading.primary.adjustSources')
+    expect(primary).toHaveAttribute('title', 'research.target.autoReading.hint.overLimit')
+    expect(primary).toHaveAttribute('aria-describedby', 'rdlens-auto-reading-primary-reason')
+    expect(document.getElementById('rdlens-auto-reading-primary-reason')).toHaveTextContent(
+      'research.target.autoReading.hint.overLimit',
+    )
+    fireEvent.click(primary)
+    expect(onActivate).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Enter', ctrlKey: true })
+    expect(onActivate).not.toHaveBeenCalled()
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('键盘：Ctrl+Enter 与 Cmd+Enter 各调用一次 onActivate 且事件被消费，不触发旧 onSend', () => {
+    const { state, onActivate } = makeAutoReading()
+    const onSend = vi.fn(async () => true)
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: 'Question' }),
+      onSend,
+      autoReading: state,
+    })
+    const input = screen.getByTestId('chat-input')
+    const ctrlDispatch = fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(ctrlDispatch).toBe(false)
+    expect(onActivate).toHaveBeenCalledTimes(1)
+    const metaDispatch = fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(metaDispatch).toBe(false)
+    expect(onActivate).toHaveBeenCalledTimes(2)
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('Enter 仅换行：不触发主按钮也不触发旧发送，且不阻止默认换行', () => {
+    const { state, onActivate } = makeAutoReading()
+    const onSend = vi.fn(async () => true)
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: 'Question' }),
+      onSend,
+      autoReading: state,
+    })
+    const input = screen.getByTestId('chat-input')
+    const dispatch = fireEvent.keyDown(input, { key: 'Enter' })
+    expect(dispatch).toBe(true)
+    expect(onActivate).not.toHaveBeenCalled()
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('kind=checking（即使 disabled=false）点击与 Ctrl+Enter 均不触发 onActivate，也不回落到旧 onSend', () => {
+    const { state, onActivate } = makeAutoReading({
+      primary: {
+        kind: 'checking',
+        label: 'research.target.autoReading.primary.send',
+        disabled: false,
+        reason: 'research.target.autoReading.hint.checking',
+      },
+    })
+    const onSend = vi.fn(async () => true)
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: 'Question' }),
+      onSend,
+      autoReading: state,
+    })
+    fireEvent.click(screen.getByTestId('rdlens-target-primary'))
+    expect(onActivate).not.toHaveBeenCalled()
+    const input = screen.getByTestId('chat-input')
+    const dispatch = fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(dispatch).toBe(false)
+    expect(onActivate).not.toHaveBeenCalled()
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('IME composing 期间 Ctrl+Enter 不触发主按钮；composition 结束后恢复', () => {
+    const { state, onActivate } = makeAutoReading()
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: '问题' }),
+      autoReading: state,
+    })
+    const input = screen.getByTestId('chat-input')
+    fireEvent.compositionStart(input)
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onActivate).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(input)
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onActivate).toHaveBeenCalledTimes(1)
+  })
+
+  it('自动模式展示 autoReading.hint（非 null 时渲染 data-testid=rdlens-auto-reading-hint），null 时不渲染', () => {
+    const { state } = makeAutoReading({ hint: 'research.target.autoReading.hint.checking' })
+    const first = renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot(),
+      autoReading: state,
+    })
+    expect(screen.getByTestId('rdlens-auto-reading-hint')).toHaveTextContent(
+      'research.target.autoReading.hint.checking',
+    )
+    first.unmount()
+    const { state: noHint } = makeAutoReading({ hint: null })
+    renderComposer({
+      sessionWired: true,
+      editorSnapshot: editorSnapshot(),
+      autoReading: noHint,
+    })
+    expect(screen.queryByTestId('rdlens-auto-reading-hint')).toBeNull()
+  })
+
+  it('enabled=false：不渲染主按钮，原生 chat-send 可见与旧发送语义不变；手动档位 hint 仍展示', () => {
+    const { state, onActivate } = makeAutoReading({
+      enabled: false,
+      hint: 'research.target.autoReading.hint.manual',
+    })
+    const onSend = vi.fn(async () => true)
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: 'Question' }),
+      onSend,
+      autoReading: state,
+    })
+    expect(screen.queryByTestId('rdlens-target-primary')).toBeNull()
+    const root = screen.getByTestId('rdlens-target-composer')
+    expect(root.className).not.toContain('[&_[data-testid=chat-send]]:hidden')
+    expect(root).not.toHaveAttribute('data-auto-reading')
+    expect(screen.getByTestId('chat-send')).toBeEnabled()
+    const input = screen.getByTestId('chat-input')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSend).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend).toHaveBeenLastCalledWith('Question')
+    expect(onActivate).not.toHaveBeenCalled()
+    expect(screen.getByTestId('rdlens-auto-reading-hint')).toHaveTextContent(
+      'research.target.autoReading.hint.manual',
+    )
+  })
+
+  it('未传 autoReading：完全保持旧行为（无主按钮/无 hint/无隐藏 class），Ctrl+Enter 仍走旧 onSend', () => {
+    const onSend = vi.fn(async () => true)
+    renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: 'Question' }),
+      onSend,
+    })
+    expect(screen.queryByTestId('rdlens-target-primary')).toBeNull()
+    expect(screen.queryByTestId('rdlens-auto-reading-hint')).toBeNull()
+    expect(screen.getByTestId('rdlens-target-composer')).not.toHaveAttribute('data-auto-reading')
+    expect(screen.getByTestId('chat-send')).toBeEnabled()
+    fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Enter', ctrlKey: true })
+    expect(onSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('两宽度（compact / 非 compact）都渲染唯一主按钮且换行不溢出：compact 位于工具栏内、非 compact 位于独立换行行', () => {
+    const { state: compactState, onActivate: compactActivate } = makeAutoReading()
+    const first = renderComposer({
+      compact: true,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: 'Question' }),
+      autoReading: compactState,
+    })
+    const compactPrimary = screen.getByTestId('rdlens-target-primary')
+    const compactToolbar = screen.getByTestId('research-draft-toolbar')
+    expect(compactToolbar).toContainElement(compactPrimary)
+    expect(compactToolbar.className).toContain('flex-wrap')
+    expect(compactPrimary.className).toContain('shrink-0')
+    expect(screen.queryByTestId('rdlens-target-primary-row')).toBeNull()
+    fireEvent.click(compactPrimary)
+    expect(compactActivate).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    const { state: wideState, onActivate: wideActivate } = makeAutoReading()
+    renderComposer({
+      compact: false,
+      sessionWired: true,
+      editorSnapshot: editorSnapshot({ draftText: 'Question' }),
+      autoReading: wideState,
+    })
+    const widePrimary = screen.getByTestId('rdlens-target-primary')
+    const wideRow = screen.getByTestId('rdlens-target-primary-row')
+    expect(wideRow).toContainElement(widePrimary)
+    expect(wideRow.className).toContain('flex-wrap')
+    expect(widePrimary.className).toContain('shrink-0')
+    expect(screen.getByTestId('chat-send')).toBeDisabled()
+    fireEvent.click(widePrimary)
+    expect(wideActivate).toHaveBeenCalledTimes(1)
   })
 })

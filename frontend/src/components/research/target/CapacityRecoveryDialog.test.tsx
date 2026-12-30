@@ -1,0 +1,248 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  CapacityRecoveryDialog,
+  type CapacityRecoveryDialogProps,
+} from './CapacityRecoveryDialog'
+
+const baseProps = (
+  overrides: Partial<CapacityRecoveryDialogProps> = {},
+): CapacityRecoveryDialogProps => ({
+  open: true,
+  description: 'default',
+  unit: 'tokens',
+  requiredInput: 180000,
+  inputBudget: 128000,
+  reduceBy: 52000,
+  sources: [
+    { sourceId: 'src_a', label: 'Source A', tokens: 90000, checked: true },
+    { sourceId: 'src_b', label: 'Source B', tokens: null, checked: true },
+  ],
+  missing: [],
+  checking: false,
+  failed: false,
+  notChecked: false,
+  hint: null,
+  applyEnabled: true,
+  onToggleSource: vi.fn(),
+  onApply: vi.fn(),
+  onEditQuestion: vi.fn(),
+  onCancel: vi.fn(),
+  ...overrides,
+})
+
+afterEach(() => {
+  cleanup()
+  vi.clearAllMocks()
+})
+
+describe('CapacityRecoveryDialog', () => {
+  it('renders the over-limit explanation, required/budget/reduce numbers and per-source cost', () => {
+    render(<CapacityRecoveryDialog {...baseProps()} />)
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveAttribute('data-testid', 'rdlens-capacity-recovery-dialog')
+    expect(screen.getByText('research.target.capacityRecovery.title')).toBeInTheDocument()
+    expect(
+      screen.getByText('research.target.capacityRecovery.description.default'),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-capacity-required')).toHaveTextContent('180,000 tokens')
+    expect(screen.getByTestId('rdlens-capacity-budget')).toHaveTextContent('128,000 tokens')
+    expect(screen.getByTestId('rdlens-capacity-reduce-by')).toHaveTextContent('52,000 tokens')
+
+    const rows = screen.getAllByTestId('rdlens-capacity-source-row')
+    expect(rows).toHaveLength(2)
+    expect(screen.getByTestId('rdlens-capacity-cost-src_a')).toHaveTextContent(
+      'research.target.autoReading.sourceCost',
+    )
+    // tokens: null（未知）明确显示“无法估算”文案，不留空白或 0。
+    expect(screen.getByTestId('rdlens-capacity-cost-src_b')).toHaveTextContent(
+      'research.target.autoReading.sourceCostUnknown',
+    )
+    expect(screen.getByTestId('rdlens-capacity-cost-src_b')).not.toHaveTextContent('0')
+    expect(screen.getByRole('checkbox', { name: 'Source A' })).toHaveAttribute(
+      'data-state',
+      'checked',
+    )
+  })
+
+  it('keeps unknown numbers blank-safe and shows them as em dash when null', () => {
+    render(
+      <CapacityRecoveryDialog
+        {...baseProps({ requiredInput: null, inputBudget: null, reduceBy: null })}
+      />,
+    )
+    expect(screen.getByTestId('rdlens-capacity-required')).toHaveTextContent('—')
+    expect(screen.getByTestId('rdlens-capacity-budget')).toHaveTextContent('—')
+    expect(screen.getByTestId('rdlens-capacity-reduce-by')).toHaveTextContent('—')
+  })
+
+  it('calls onToggleSource with the source id when a source checkbox is toggled', () => {
+    const onToggleSource = vi.fn()
+    render(<CapacityRecoveryDialog {...baseProps({ onToggleSource })} />)
+
+    fireEvent.click(screen.getByTestId('rdlens-capacity-source-src_a'))
+    expect(onToggleSource).toHaveBeenCalledTimes(1)
+    expect(onToggleSource).toHaveBeenCalledWith('src_a')
+
+    fireEvent.click(screen.getByTestId('rdlens-capacity-source-src_b'))
+    expect(onToggleSource).toHaveBeenLastCalledWith('src_b')
+  })
+
+  it.each([
+    ['missingRequired', 'description.missingRequired'],
+    ['serviceRejected', 'description.serviceRejected'],
+  ] as const)('renders the %s description variant', (description, keySuffix) => {
+    render(<CapacityRecoveryDialog {...baseProps({ description })} />)
+    expect(
+      screen.getByText(`research.target.capacityRecovery.${keySuffix}`),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('research.target.capacityRecovery.description.default'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('renders missing required sources with label and reason and hides the section when empty', () => {
+    const { rerender } = render(<CapacityRecoveryDialog {...baseProps()} />)
+    expect(screen.queryByTestId('rdlens-capacity-missing')).not.toBeInTheDocument()
+
+    rerender(
+      <CapacityRecoveryDialog
+        {...baseProps({
+          missing: [
+            { source_id: 'src_b', label: 'Source B', reason: 'document_too_large' },
+            { source_id: null, label: null, reason: null },
+          ],
+        })}
+      />,
+    )
+    const missing = screen.getByTestId('rdlens-capacity-missing')
+    const items = screen.getAllByTestId('rdlens-capacity-missing-item')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent('Source B')
+    expect(items[0]).toHaveTextContent('document_too_large')
+    expect(items[1]).toHaveTextContent('research.target.autoReading.missing.unknownSource')
+    expect(missing).toHaveTextContent('Source B')
+    expect(
+      screen.getByText('research.target.autoReading.missing.hint'),
+    ).toBeInTheDocument()
+  })
+
+  it('disables “Apply and send” unless the latest preflight fits, no required source is missing and no apply is running', () => {
+    const { rerender } = render(<CapacityRecoveryDialog {...baseProps()} />)
+    const apply = () => screen.getByTestId('rdlens-capacity-apply')
+    expect(apply()).not.toBeDisabled()
+
+    rerender(<CapacityRecoveryDialog {...baseProps({ applyEnabled: false })} />)
+    expect(apply()).toBeDisabled()
+
+    rerender(<CapacityRecoveryDialog {...baseProps({ checking: true })} />)
+    expect(apply()).toBeDisabled()
+
+    rerender(<CapacityRecoveryDialog {...baseProps({ failed: true })} />)
+    expect(apply()).toBeDisabled()
+
+    rerender(<CapacityRecoveryDialog {...baseProps({ applying: true })} />)
+    expect(apply()).toBeDisabled()
+  })
+
+  it('applies once when enabled and ignores clicks while disabled', () => {
+    const onApply = vi.fn()
+    const { rerender } = render(<CapacityRecoveryDialog {...baseProps({ onApply })} />)
+
+    fireEvent.click(screen.getByTestId('rdlens-capacity-apply'))
+    expect(onApply).toHaveBeenCalledTimes(1)
+
+    const disabledApply = vi.fn()
+    rerender(
+      <CapacityRecoveryDialog
+        {...baseProps({ onApply: disabledApply, applyEnabled: false })}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('rdlens-capacity-apply'))
+    expect(disabledApply).not.toHaveBeenCalled()
+  })
+
+  it('routes cancel and edit-question without applying', () => {
+    const onCancel = vi.fn()
+    const onEditQuestion = vi.fn()
+    const onApply = vi.fn()
+    render(
+      <CapacityRecoveryDialog {...baseProps({ onCancel, onEditQuestion, onApply })} />,
+    )
+
+    fireEvent.click(screen.getByTestId('rdlens-capacity-cancel'))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId('rdlens-capacity-edit-question'))
+    expect(onEditQuestion).toHaveBeenCalledTimes(1)
+    expect(onApply).not.toHaveBeenCalled()
+  })
+
+  it('treats Escape as cancel (restores the previous temporary selection via the owner)', () => {
+    const onCancel = vi.fn()
+    render(<CapacityRecoveryDialog {...baseProps({ onCancel })} />)
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', code: 'Escape' })
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders an accessible close button that cancels exactly once per click', () => {
+    const onCancel = vi.fn()
+    render(<CapacityRecoveryDialog {...baseProps({ onCancel })} />)
+
+    const closeButton = screen.getByRole('button', {
+      name: 'research.target.capacityRecovery.close',
+    })
+    expect(closeButton).toHaveAttribute('type', 'button')
+    expect(screen.getByTestId('rdlens-capacity-close')).toBe(closeButton)
+
+    fireEvent.click(closeButton)
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels once when the overlay is pressed', async () => {
+    const onCancel = vi.fn()
+    render(<CapacityRecoveryDialog {...baseProps({ onCancel })} />)
+    const overlay = document.querySelector('[data-slot="dialog-overlay"]')
+    expect(overlay).not.toBeNull()
+    // Radix attaches the outside-pointerdown listener after a macrotask.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    fireEvent.pointerDown(overlay as Element)
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows checking, failed, not-checked and contextual hint states only when applicable', () => {
+    const { rerender } = render(
+      <CapacityRecoveryDialog
+        {...baseProps({ checking: true, failed: true, notChecked: true, hint: 'hint-key' })}
+      />,
+    )
+    expect(screen.getByTestId('rdlens-capacity-checking')).toHaveTextContent(
+      'research.target.capacityRecovery.checking',
+    )
+    expect(screen.queryByTestId('rdlens-capacity-failed')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('rdlens-capacity-not-checked')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('rdlens-capacity-hint')).not.toBeInTheDocument()
+
+    rerender(<CapacityRecoveryDialog {...baseProps({ failed: true })} />)
+    expect(screen.getByTestId('rdlens-capacity-failed')).toHaveTextContent(
+      'research.target.capacityRecovery.preflightFailed',
+    )
+    expect(screen.queryByTestId('rdlens-capacity-not-checked')).not.toBeInTheDocument()
+
+    rerender(<CapacityRecoveryDialog {...baseProps({ notChecked: true })} />)
+    expect(screen.getByTestId('rdlens-capacity-not-checked')).toHaveTextContent(
+      'research.target.capacityRecovery.notEstimated',
+    )
+
+    rerender(<CapacityRecoveryDialog {...baseProps({ hint: 'research.target.autoReading.hint.overLimit' })} />)
+    expect(screen.getByTestId('rdlens-capacity-hint')).toHaveTextContent(
+      'research.target.autoReading.hint.overLimit',
+    )
+  })
+
+  it('renders nothing when closed', () => {
+    render(<CapacityRecoveryDialog {...baseProps({ open: false })} />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})

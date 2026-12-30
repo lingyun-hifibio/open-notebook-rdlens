@@ -551,6 +551,21 @@ const DEFINITE_NOT_ACCEPTED_CODES = new Set([
   'context_limit_exceeded',
   'invalid_request',
   'session_context_changed',
+  // #1768 PR6：自动阅读/澄清/判定在验收前被拒绝（确定未受理，不得查回）。
+  'research_auto_reading_missing_required',
+  'research_auto_reading_full_unavailable',
+  'intent_unavailable',
+  'reading_decision_store_unavailable',
+  'clarification_stale',
+  'clarification_expired',
+  'clarification_not_found',
+  'clarification_in_progress',
+  'clarification_answer_invalid',
+  'reading_decision_stale',
+  'reading_decision_not_found',
+  'reading_decision_in_progress',
+  'clarification_required',
+  'unresolved',
 ])
 
 /**

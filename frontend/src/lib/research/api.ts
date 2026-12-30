@@ -95,6 +95,20 @@ import {
   type NoteContextSynthesisScope,
   type ResearchSessionRef,
 } from './session-contract'
+import {
+  AUTO_READING_HEADER,
+  AUTO_READING_VERSION,
+  getAutoReadingMetaByIdempotencyKey,
+  getAutoReadingMetaForLookup,
+  parseClarificationStatus,
+  parseLookupAutoReadingDetail,
+  parsePreflightDiagnostic,
+  parseReadingPlanMissing,
+  parseUnresolvedStatus,
+  recordAutoReadingOutcome,
+  type AutoReadingMeta,
+  type PreflightDiagnostic,
+} from './chat-preflight'
 import { CONTEXT_EXECUTION_CONTRACT } from './execution-state'
 import type { WritingSubmissionRequest } from './notes/writing-types'
 import { isNoteContextHandoffEnabled } from './note-context-handoff'
@@ -1690,6 +1704,11 @@ export interface ResearchChatSessionStreamOptions extends ResearchChatStreamCall
    * 仅供测试注入更短预算，不改变任何事件契约。
    */
   attachRetryDelaysMs?: readonly number[]
+  /**
+   * #1768 PR6 内部选项（可省略）：自动阅读 503（retryable）退避毫秒序列。
+   * 缺省 `DEFAULT_AUTO_READING_RETRY_DELAYS_MS`；仅供测试注入更短预算。
+   */
+  autoReadingRetryDelaysMs?: readonly number[]
 }
 
 /**
@@ -1724,6 +1743,13 @@ export type ResearchChatStreamOptions =
 
 /** attach 阶段 202 的有界退避缺省值（毫秒）：最多 3 次重试、共 4 次 attach POST。 */
 export const DEFAULT_ATTACH_RETRY_DELAYS_MS: readonly number[] = [300, 600, 1000]
+
+/**
+ * #1768 PR6：自动阅读 503（`detail.retryable === true`）的有界指数退避缺省值
+ * （毫秒）：单次 ≤2000ms、最多 3 次重试（共 4 次 POST）。仅内部选项可注入
+ * 更短预算（测试用），不改变任何事件契约。
+ */
+export const DEFAULT_AUTO_READING_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000]
 
 /**
  * 写作 202 受理回执的闭合 10 键（host `writing_submission.WRITING_RECEIPT_KEYS`）。
@@ -1858,6 +1884,31 @@ export function parseSessionAcceptReceipt(
  */
 export type ResearchStreamAbortReason = 'user_cancel' | 'identity' | 'page_change' | 'terminal_reached'
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * #1768 PR6：自动阅读提交体改写。
+ *
+ * 登记了自动阅读 meta 的提交：移除 `context_level`（服务端按自动阅读契约
+ * 判定，旧客户端字段不得覆盖）；有澄清回答时注入 `clarification_id` +
+ * `clarification_answer` 且**绝不**附带 `decision_id`（互斥）；否则附带已
+ * 验证的 `decision_id`。未登记的提交原样返回（零行为变化）。
+ */
+function applyAutoReadingSubmissionBody(body: unknown, meta: AutoReadingMeta): unknown {
+  if (!isPlainRecord(body)) return body
+  const next: Record<string, unknown> = { ...body }
+  delete next.context_level
+  if (meta.clarification != null) {
+    next.clarification_id = meta.clarification.id
+    next.clarification_answer = meta.clarification.answer
+    delete next.decision_id
+  } else if (typeof meta.decisionId === 'string' && meta.decisionId.length > 0) {
+    next.decision_id = meta.decisionId
+  }
+  return next
+}
+
 /**
  * 打开 Research Chat SSE 流；返回中止函数（仅关闭本地读取，
  * 浏览器断开 ≠ 取消——服务端继续执行，契约 §9.6）。
@@ -1958,6 +2009,14 @@ function openResearchStreamImpl(
     requestBody = writing.request
     contractHeader = ref.kind === 'global' ? 'c05-v1' : 'v1'
   }
+  // #1768 PR6：自动阅读协商（登记表命中才生效；未登记提交零变化）。
+  const autoReadingMeta = getAutoReadingMetaByIdempotencyKey(
+    options.projectId,
+    idempotencyKey,
+  )
+  if (autoReadingMeta !== null) {
+    requestBody = applyAutoReadingSubmissionBody(requestBody, autoReadingMeta)
+  }
   // PR-7：session 两步传输的两次 POST 必须是**逐字节相同**的提交体
   // （同一幂等键、同一冻结意图；attach 只改变 `Last-Event-ID`）。
   const requestBodyJson = JSON.stringify(requestBody)
@@ -2009,6 +2068,35 @@ function openResearchStreamImpl(
     }
   }
 
+  /**
+   * #1768 PR6：自动阅读 503（retryable）退避定时器。abort 必须清掉它，
+   * 否则会在用户离开后悬挂一次重发。
+   */
+  let autoReadingRetryTimer: ReturnType<typeof setTimeout> | null = null
+  const clearAutoReadingRetry = (): void => {
+    if (autoReadingRetryTimer !== null) {
+      clearTimeout(autoReadingRetryTimer)
+      autoReadingRetryTimer = null
+    }
+  }
+  const waitBeforeAutoReadingRetry = (delayMs: number): Promise<boolean> =>
+    new Promise((resolve) => {
+      if (abortReason !== null || controller.signal.aborted) {
+        resolve(false)
+        return
+      }
+      const onAbort = (): void => {
+        clearAutoReadingRetry()
+        resolve(false)
+      }
+      autoReadingRetryTimer = setTimeout(() => {
+        autoReadingRetryTimer = null
+        controller.signal.removeEventListener('abort', onAbort)
+        resolve(true)
+      }, Math.min(2000, Math.max(0, delayMs)))
+      controller.signal.addEventListener('abort', onAbort, { once: true })
+    })
+
   const armWatchdog = (phase: 'response' | 'idle'): void => {
     clearWatchdog()
     watchdogPhase = phase
@@ -2018,6 +2106,7 @@ function openResearchStreamImpl(
       if (abortReason !== null) return // 调用方已中止：不重复上报
       abortReason = 'timeout'
       clearAttachRetry()
+      clearAutoReadingRetry()
       controller.abort()
       if (!settlement.settle()) return
       if (httpStatusAwaitingBody !== null) {
@@ -2064,6 +2153,10 @@ function openResearchStreamImpl(
     // legacy 与写作变体不挂（它们不消费 `context_execution`）。
     headers[CONTEXT_EXECUTION_HEADER] = CONTEXT_EXECUTION_CONTRACT
   }
+  if (autoReadingMeta !== null) {
+    // #1768 PR6：自动阅读协商头（与预检一致）。
+    headers[AUTO_READING_HEADER] = AUTO_READING_VERSION
+  }
   if (token) {
     headers.Authorization = `Bearer ${token}`
   }
@@ -2099,6 +2192,13 @@ function openResearchStreamImpl(
   const contentTypeOf = (response: Response): string | null =>
     response.headers?.get?.('content-type') ?? null
 
+  /** 结算一次 HTTP 错误（状态码 + 已读 body）；只上报一次。 */
+  const settleHttpError = (status: number, body: unknown): void => {
+    clearWatchdog()
+    httpStatusAwaitingBody = null
+    if (settlement.settle()) options.onHttpError?.(status, body)
+  }
+
   /** 非 2xx：读错误体后按既有 `onHttpError` 语义上报（B2：保状态码）。 */
   const reportHttpError = async (response: Response): Promise<void> => {
     // 先记录状态码：体读取期间若看门狗到期，按该状态码上报（B2）
@@ -2109,9 +2209,88 @@ function openResearchStreamImpl(
     } catch {
       // 非 JSON 错误体：保留 null
     }
-    clearWatchdog()
-    httpStatusAwaitingBody = null
-    if (settlement.settle()) options.onHttpError?.(response.status, body)
+    settleHttpError(response.status, body)
+  }
+
+  /**
+   * #1768 PR6：自动阅读非 2xx 响应体 → 诊断结果记录。
+   *
+   * - `detail.preflight` 可解析：记录 `preflight_rejected`（含 missing/code/reason）；
+   * - `detail.reading_plan.missing` 或 `code === research_auto_reading_missing_required`：
+   *   记录 `preflight_rejected`（missing、code）；
+   * - 其它非 2xx JSON 只要带非空 `detail.code`（或 `detail.reason`，如
+   *   `clarification_stale` / `reading_decision_store_unavailable`）也记录
+   *   `preflight_rejected`（无 preflight/missing），供 hook 按 code 提示并清旧标识。
+   */
+  const recordAutoReadingHttpDiagnostic = (
+    meta: AutoReadingMeta,
+    httpStatus: number,
+    body: unknown,
+  ): void => {
+    if (!isPlainRecord(body)) return
+    const detail = isPlainRecord(body.detail) ? body.detail : body
+    const code = typeof detail.code === 'string' && detail.code.length > 0 ? detail.code : null
+    const reason =
+      typeof detail.reason === 'string' && detail.reason.length > 0 ? detail.reason : null
+    const retryable = typeof detail.retryable === 'boolean' ? detail.retryable : null
+    const requestId =
+      typeof detail.request_id === 'string' && detail.request_id.length > 0
+        ? detail.request_id
+        : null
+    const detailReadingPlan = isPlainRecord(detail.reading_plan) ? detail.reading_plan : null
+    const detailMissing =
+      detailReadingPlan !== null ? parseReadingPlanMissing(detailReadingPlan.missing) : null
+    const rawPreflight = detail.preflight
+    const preflight =
+      rawPreflight === undefined || rawPreflight === null
+        ? null
+        : parsePreflightDiagnostic(rawPreflight)
+    if (preflight !== null) {
+      const preflightMissing = preflight.readingPlan?.missing ?? []
+      const missing = preflightMissing.length > 0 ? preflightMissing : (detailMissing ?? [])
+      recordAutoReadingOutcome(
+        { idempotencyKey: meta.idempotencyKey },
+        {
+          kind: 'preflight_rejected',
+          httpStatus,
+          code,
+          reason: preflight.reason ?? reason,
+          preflight,
+          missing,
+          clarification: null,
+          unresolved: null,
+          retryable: preflight.retryable ?? retryable,
+          requestId: preflight.requestId ?? requestId,
+          draftToken: meta.draftToken,
+          idempotencyKey: meta.idempotencyKey,
+        },
+      )
+      return
+    }
+    if (
+      detailMissing !== null
+      || code === 'research_auto_reading_missing_required'
+      || code !== null
+      || reason !== null
+    ) {
+      recordAutoReadingOutcome(
+        { idempotencyKey: meta.idempotencyKey },
+        {
+          kind: 'preflight_rejected',
+          httpStatus,
+          code,
+          reason,
+          preflight: null,
+          missing: detailMissing ?? [],
+          clarification: null,
+          unresolved: null,
+          retryable,
+          requestId,
+          draftToken: meta.draftToken,
+          idempotencyKey: meta.idempotencyKey,
+        },
+      )
+    }
   }
 
   /**
@@ -2339,9 +2518,42 @@ function openResearchStreamImpl(
       // 第一步：session 提交（不带 `Last-Event-ID`，新建时）／legacy 单次 POST。
       // 服务端对 session 提交先回 202 受理回执；若直接回 200 SSE 仍按原路径消费
       // （向后兼容，legacy 也只有这条路径）。
-      const first = await postOnce(
-        options.lastEventId !== undefined && options.lastEventId > 0 ? options.lastEventId : null,
-      )
+      const firstEventId =
+        options.lastEventId !== undefined && options.lastEventId > 0 ? options.lastEventId : null
+      let first = await postOnce(firstEventId)
+      // #1768 PR6：自动阅读提交遇到 503 且 `detail.retryable === true` 时，
+      // 在同一提交内（同 body/头/幂等键）有界指数退避重试；其它非 2xx 不重试。
+      let autoReadingAttempt = 0
+      while (!first.ok && autoReadingMeta !== null) {
+        // 先记录状态码：体读取期间看门狗到期仍按该状态码/重试语义结算。
+        httpStatusAwaitingBody = first.status
+        let body: unknown = null
+        try {
+          body = await first.json()
+        } catch {
+          body = null
+        }
+        if (abortReason !== null || controller.signal.aborted) return
+        httpStatusAwaitingBody = null
+        const retryable503 =
+          first.status === 503
+          && isPlainRecord(body)
+          && isPlainRecord(body.detail)
+          && body.detail.retryable === true
+        const retryDelays =
+          sessionOptions?.autoReadingRetryDelaysMs ?? DEFAULT_AUTO_READING_RETRY_DELAYS_MS
+        if (retryable503 && autoReadingAttempt < retryDelays.length) {
+          clearWatchdog()
+          const proceed = await waitBeforeAutoReadingRetry(retryDelays[autoReadingAttempt])
+          if (!proceed) return
+          autoReadingAttempt += 1
+          first = await postOnce(firstEventId)
+          continue
+        }
+        recordAutoReadingHttpDiagnostic(autoReadingMeta, first.status, body)
+        settleHttpError(first.status, body)
+        return
+      }
       if (!first.ok) {
         await reportHttpError(first)
         return
@@ -2350,6 +2562,59 @@ function openResearchStreamImpl(
       if (isSseContentType(firstContentType)) {
         await consumeEventStream(first)
         return
+      }
+      // #1768 PR6：自动阅读 200 状态体（clarification_required / unresolved）
+      // 是常规 HTTP JSON 响应（仅 200，非 SSE）：识别后按未受理上报并按
+      // http_failure 路径结束，不得进入 202 回执/协议错误分支。
+      if (
+        autoReadingMeta !== null
+        && first.status === 200
+        && isJsonContentType(firstContentType)
+      ) {
+        let statusBody: unknown = null
+        try {
+          statusBody = await first.json()
+        } catch {
+          statusBody = null
+        }
+        if (abortReason !== null || controller.signal.aborted) return
+        const clarification = parseClarificationStatus(statusBody)
+        const unresolved = clarification === null ? parseUnresolvedStatus(statusBody) : null
+        if (clarification !== null || unresolved !== null) {
+          const status = clarification !== null ? 'clarification_required' : 'unresolved'
+          const requestId = clarification?.requestId ?? unresolved?.requestId ?? null
+          recordAutoReadingOutcome(
+            { idempotencyKey: autoReadingMeta.idempotencyKey },
+            {
+              kind: clarification !== null ? 'clarification_required' : 'unresolved',
+              httpStatus: first.status,
+              code: status,
+              reason: clarification !== null ? null : (unresolved?.reason ?? null),
+              preflight: null,
+              missing: [],
+              clarification,
+              unresolved,
+              retryable: false,
+              requestId,
+              draftToken: autoReadingMeta.draftToken,
+              idempotencyKey: autoReadingMeta.idempotencyKey,
+            },
+          )
+          clearWatchdog()
+          if (settlement.settle()) {
+            options.onHttpError?.(first.status, {
+              detail: {
+                code: status,
+                acceptance: 'not_accepted',
+                message: '',
+                request_id: requestId,
+                retryable: false,
+              },
+            })
+          }
+          void releaseBody(first)
+          return
+        }
       }
       const expectedSubmission =
         sessionOptions !== null
@@ -2431,6 +2696,7 @@ function openResearchStreamImpl(
     if (abortReason === null) abortReason = reason
     clearWatchdog()
     clearAttachRetry()
+    clearAutoReadingRetry()
     controller.abort()
   }
 }
@@ -2628,6 +2894,175 @@ export async function putEditorState(
   return response.data
 }
 
+// ── 自动阅读预检（#1768 PR6；契约 A/C1） ──
+
+/** 预检请求体（wire）：`source_scope` 由调用方按会话 kind 转换/省略。 */
+export interface ChatPreflightRequestBody {
+  readonly query: string
+  readonly model_id: string
+  readonly source_scope?: unknown
+  readonly note_ids?: readonly string[]
+  readonly editor_revision?: number | null
+  readonly check_seq: number
+  readonly decision_id?: string
+}
+
+/** 预检结果：成功带诊断；失败带 HTTP 状态（网络错误为 null）与错误码。 */
+export type ChatPreflightResult =
+  | {
+      readonly ok: true
+      readonly diagnostic: PreflightDiagnostic
+      readonly httpStatus: number
+    }
+  | {
+      readonly ok: false
+      readonly httpStatus: number | null
+      readonly code: string | null
+      readonly retryable: boolean
+      readonly message: string | null
+    }
+
+/** 预检内部选项（可省略）：测试注入退避延迟/睡眠实现/取消信号。 */
+export interface ChatPreflightOptions {
+  readonly signal?: AbortSignal
+  readonly retryDelaysMs?: readonly number[]
+  readonly sleep?: (ms: number) => Promise<void>
+}
+
+/** 预检网络错误/503 的指数退避缺省延迟（单次 ≤2000ms、最多 3 次重试）。 */
+export const DEFAULT_CHAT_PREFLIGHT_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000]
+
+const isAbortError = (error: unknown): boolean => {
+  if (typeof error !== 'object' || error === null) return false
+  const record = error as { name?: unknown; code?: unknown }
+  return (
+    record.name === 'AbortError'
+    || record.name === 'CanceledError'
+    || record.code === 'ERR_CANCELED'
+  )
+}
+
+const abortedPreflightResult = (): ChatPreflightResult => ({
+  ok: false,
+  httpStatus: null,
+  code: 'aborted',
+  retryable: false,
+  message: null,
+})
+
+/**
+ * 自动阅读预检（`POST .../chat/sessions/{session_id}/preflight`）。
+ *
+ * - 200 JSON → `parsePreflightDiagnostic`；解析失败 → `invalid_preflight_response`；
+ * - 网络错误/无响应 → 指数退避重试（单次 ≤2000ms、最多 3 次重试，共 4 次尝试；
+ *   默认 `[250, 500, 1000]`），仍失败 → `network_error`（retryable）；
+ * - 503 且 `detail.retryable === true` → 同一退避重试；否则失败（不重试）；
+ * - 409/404/403/422/401 及其它 5xx → 不自动重试，返回失败（code 取 detail.code）；
+ * - Abort 不重试；成功不写 store（由 hook 应用结果）。
+ */
+export async function getChatPreflight(
+  input: {
+    readonly projectId: string
+    readonly sessionId: string
+    readonly body: ChatPreflightRequestBody
+  },
+  options: ChatPreflightOptions = {},
+): Promise<ChatPreflightResult> {
+  const path = researchPath(
+    input.projectId,
+    'chat',
+    'sessions',
+    encodeURIComponent(input.sessionId),
+    'preflight',
+  )
+  const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_CHAT_PREFLIGHT_RETRY_DELAYS_MS
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const signal = options.signal
+  const waitBeforeRetry = async (index: number): Promise<boolean> => {
+    if (signal?.aborted) return false
+    await sleep(Math.min(2000, Math.max(0, retryDelaysMs[index] ?? 0)))
+    return signal?.aborted !== true
+  }
+  let attempt = 0
+  for (;;) {
+    if (signal?.aborted) return abortedPreflightResult()
+    let response
+    try {
+      response = await apiClient.post<unknown>(path, input.body, {
+        headers: {
+          ...sessionExecutionHeaders,
+          // 计划 §3 A/L39：headed 请求沿用既有 C-05 契约头；预检与正式提交
+          // 同按会话 kind 定值（global 带 source_scope → c05-v1，source → v1）。
+          'X-Research-Contract':
+            input.body.source_scope !== undefined ? 'c05-v1' : 'v1',
+          'Content-Type': 'application/json',
+          [AUTO_READING_HEADER]: AUTO_READING_VERSION,
+        },
+        signal,
+        validateStatus: () => true,
+      })
+    } catch (error) {
+      if (isAbortError(error) || signal?.aborted) return abortedPreflightResult()
+      if (attempt < retryDelaysMs.length) {
+        const proceed = await waitBeforeRetry(attempt)
+        if (!proceed) return abortedPreflightResult()
+        attempt += 1
+        continue
+      }
+      const message =
+        error instanceof Error && error.message.length > 0 ? error.message : null
+      return {
+        ok: false,
+        httpStatus: null,
+        code: 'network_error',
+        retryable: true,
+        message,
+      }
+    }
+    const status = response.status
+    const data: unknown = response.data
+    if (status === 200) {
+      const diagnostic = parsePreflightDiagnostic(data)
+      if (diagnostic === null) {
+        return {
+          ok: false,
+          httpStatus: 200,
+          code: 'invalid_preflight_response',
+          retryable: false,
+          message: null,
+        }
+      }
+      return { ok: true, diagnostic, httpStatus: 200 }
+    }
+    const detail = isPlainRecord(data) && isPlainRecord(data.detail) ? data.detail : null
+    const code =
+      detail !== null && typeof detail.code === 'string' && detail.code.length > 0
+        ? detail.code
+        : null
+    const detailRetryable =
+      detail !== null && typeof detail.retryable === 'boolean' ? detail.retryable : null
+    const message =
+      detail !== null && typeof detail.message === 'string' ? detail.message : null
+    if (status === 503 && detailRetryable === true) {
+      if (attempt < retryDelaysMs.length) {
+        const proceed = await waitBeforeRetry(attempt)
+        if (!proceed) return abortedPreflightResult()
+        attempt += 1
+        continue
+      }
+      return { ok: false, httpStatus: 503, code, retryable: true, message }
+    }
+    return {
+      ok: false,
+      httpStatus: status,
+      code,
+      retryable: detailRetryable ?? false,
+      message,
+    }
+  }
+}
+
 // ── 提交查回（#602 第三批 PR-5a；DESIGN §3.5/§6.7，02 §3） ──
 
 /** 提交查回目标；`kind=source` 时 `sourceId` 必填（绑定当前来源）。 */
@@ -2678,17 +3113,64 @@ export async function getChatSubmission(
   sessionId: string,
   draftToken: string,
 ): Promise<unknown> {
+  // #1768 PR6：查回若命中登记过的自动阅读提交，挂协商头并把成功体的可选
+  // `detail`（服务拒长终态）归并到同一提交幂等键。返回值保持原始 JSON。
+  const lookupTarget =
+    target.kind === 'source'
+      ? { kind: 'source' as const, sourceId: target.sourceId ?? '' }
+      : { kind: 'global' as const }
+  const autoReadingMeta = getAutoReadingMetaForLookup({
+    projectId,
+    target: lookupTarget,
+    sessionId,
+    draftToken,
+  })
   const response = await apiClient.get<unknown>(
     chatSubmissionPath(projectId, target, sessionId, draftToken),
     {
       headers: {
         ...sessionExecutionHeaders,
+        ...(autoReadingMeta !== null
+          ? { [AUTO_READING_HEADER]: AUTO_READING_VERSION }
+          : {}),
         ...(noteContextNegotiationEnabled
           ? { [NOTE_CONTEXT_HEADER]: NOTE_CONTEXT_CONTRACT_VERSION }
           : {}),
       },
     },
   )
+  if (autoReadingMeta !== null) {
+    const body = isPlainRecord(response.data) ? response.data : null
+    const detail =
+      body !== null && isPlainRecord(body.detail) ? body.detail : undefined
+    if (detail !== undefined) {
+      const parsed = parseLookupAutoReadingDetail(detail)
+      if (
+        parsed !== null
+        && (parsed.preflight !== null
+          || parsed.reason !== null
+          || parsed.code === 'context_limit_exceeded')
+      ) {
+        recordAutoReadingOutcome(
+          { lookup: { projectId, target: lookupTarget, sessionId, draftToken } },
+          {
+            kind: 'lookup_service_rejected',
+            httpStatus: null,
+            code: parsed.code,
+            reason: parsed.reason,
+            preflight: parsed.preflight,
+            missing: parsed.preflight?.readingPlan?.missing ?? [],
+            clarification: null,
+            unresolved: null,
+            retryable: parsed.preflight?.retryable ?? null,
+            requestId: parsed.preflight?.requestId ?? null,
+            draftToken,
+            idempotencyKey: autoReadingMeta.idempotencyKey,
+          },
+        )
+      }
+    }
+  }
   return response.data
 }
 

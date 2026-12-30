@@ -23,6 +23,7 @@ import type { ResearchNoteContextRefWire } from './types'
 import type { ResearchContextLevel } from './types'
 import type { ResearchScopeSnapshot } from './scope'
 import { parseContextExecution, type ContextExecution } from './execution-state'
+import { parseLookupAutoReadingDetail, type LookupAutoReadingDetail } from './chat-preflight'
 
 /** 新协议请求头（02 §2）。 */
 export const SESSION_CONTRACT_HEADER = 'X-Research-Session-Contract' as const
@@ -1322,6 +1323,16 @@ function parseContextExecutionSlot(
   return ok(execution)
 }
 
+/**
+ * #1768 PR6：查回响应可选 `detail` 的解析入口（供 api.ts 复用）。
+ * 纯转发，不改变 `parseLookupAutoReadingDetail` 的严格性。
+ */
+export function parseSubmissionAutoReadingDetail(
+  value: unknown,
+): LookupAutoReadingDetail | null {
+  return parseLookupAutoReadingDetail(value)
+}
+
 /** 解析 `GET .../submissions/{draft_token}`（submission_response）。 */
 export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSubmissionResponseProjection> {
   if (!isRecord(value)) return invalid('', 'submission response must be an object')
@@ -1345,8 +1356,15 @@ export function parseSubmissionResponse(value: unknown): ParseResult<ResearchSub
     // #1731 HIGH-1：服务端可恢复的冻结提交事实（加性可选）。
     'context_level',
     'scope_snapshot',
+    // #1768 PR6：自动阅读拒绝/失败诊断（加性可选；存在时严格校验）。
+    'detail',
   ] as const
   if (!hasOnlyKeys(value, keys)) return invalid('', 'submission response has unexpected fields')
+  if (value.detail !== undefined && value.detail !== null) {
+    if (parseLookupAutoReadingDetail(value.detail) === null) {
+      return invalid('detail', 'detail must be an object with a non-empty code when present')
+    }
+  }
   const ref = parseSessionRef(value.session_ref)
   if (!ref.ok) return ref
   if (!isToken(value.draft_token)) {

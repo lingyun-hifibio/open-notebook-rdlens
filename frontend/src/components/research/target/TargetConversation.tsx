@@ -10,7 +10,11 @@ import { noteContextResubmitQuery } from '@/lib/research/note-context-handoff'
 import type { ResearchCitationDisplayItem } from '@/lib/research/types'
 import type { WireSelectionProjection } from '@/lib/research/session-contract'
 import type { TargetCitationPreview, TargetRightPaneKind } from './target-types'
-import type { TargetConversationState } from './use-target-conversation'
+import type {
+  TargetAutoReadingState,
+  TargetConversationState,
+} from './use-target-conversation'
+import { CapacityRecoveryDialog } from './CapacityRecoveryDialog'
 import { TargetComposer } from './TargetComposer'
 
 /**
@@ -35,6 +39,81 @@ const CENTER_COMPOSER_MAX_WIDTH = CENTER_BODY_MAX_WIDTH
  * 右栏打开回答动作可达性回归继续成立。
  */
 const MESSAGE_AREA_MIN_HEIGHT_PX = 160
+
+/**
+ * #1768 PR6：自动阅读通知卡片（澄清 / 无法判定 / 缺件 / 不可用）。
+ *
+ * 只展示状态与缺件清单——不提供模型切换、新对话或减选历史动作（PR6 范围
+ * 裁定）；澄清回答仍走下方输入区与主按钮（由 hook 状态机处理）。卡片挂在
+ * 消息滚动面与 composer 之间且为 `shrink-0` 收缩块，不覆盖消息/输入区。
+ */
+function AutoReadingNoticeCard({
+  notice,
+}: {
+  notice: NonNullable<TargetAutoReadingState['notice']>
+}) {
+  const { t } = useTranslation()
+  const question =
+    notice.question !== null && notice.question.trim() !== '' ? notice.question : null
+  const hint = notice.hint !== null && notice.hint.trim() !== '' ? notice.hint : null
+  const missing = notice.kind === 'missing' ? notice.missing : []
+  return (
+    <div
+      className="rounded-[4px] border px-3 py-2"
+      style={{
+        backgroundColor: 'var(--rdlens-field)',
+        borderColor: 'var(--rdlens-line)',
+      }}
+      role="status"
+      data-testid="rdlens-auto-reading-notice"
+      data-kind={notice.kind}
+    >
+      <p className="text-sm font-medium" data-testid="rdlens-auto-reading-notice-title">
+        {notice.title}
+      </p>
+      {question !== null && (
+        <p
+          className="mt-1 whitespace-pre-wrap text-sm"
+          data-testid="rdlens-auto-reading-notice-question"
+        >
+          {question}
+        </p>
+      )}
+      {missing.length > 0 && (
+        <ul
+          className="mt-1.5 space-y-1 text-xs"
+          data-testid="rdlens-auto-reading-notice-missing"
+        >
+          {missing.map((entry, index) => (
+            <li
+              key={entry.source_id ?? `missing-${index}`}
+              className="flex min-w-0 flex-wrap items-baseline gap-x-1"
+              data-testid="rdlens-auto-reading-notice-missing-item"
+            >
+              <span className="font-medium">
+                {entry.label !== null && entry.label.trim() !== ''
+                  ? entry.label
+                  : t('research.target.autoReading.missing.unknownSource')}
+              </span>
+              {entry.reason !== null && entry.reason.trim() !== '' && (
+                <span style={{ color: 'var(--rdlens-ink-muted)' }}>{entry.reason}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {hint !== null && (
+        <p
+          className="mt-1 text-xs"
+          style={{ color: 'var(--rdlens-ink-muted)' }}
+          data-testid="rdlens-auto-reading-notice-hint"
+        >
+          {hint}
+        </p>
+      )}
+    </div>
+  )
+}
 
 /**
  * UI-07 中央对话（W1 #1104；UI 规格 v1 §5.4）。
@@ -184,6 +263,11 @@ export function TargetConversation({
           ? t('research.target.conversation.newUnavailable')
           : null
   const createAvailable = createUnavailableReason === null && !sessions?.creating
+
+  // #1768 PR6：自动阅读通知（缺失/澄清/不可用）与容量恢复弹窗宿主。
+  // 旧调用/只读测试不提供 autoReading（undefined），二者均不渲染。
+  const autoReadingNotice = conversation.autoReading?.notice ?? null
+  const capacityDialog = conversation.autoReading?.dialog ?? null
 
   // W2 #1077/BEH-05：#1013 citation 点击继续走既有右栏引用预览；durable
   // message_id 一并透传（shell 据此记录「返回原回答」目标 + 阅读器请求）。
@@ -345,6 +429,19 @@ export function TargetConversation({
         </div>
       </div>
 
+      {/* #1768 PR6：自动阅读通知卡片——位于消息滚动面与 composer 之间，
+          收缩块不覆盖消息/输入区；不提供模型切换/新对话/减选历史动作。 */}
+      {autoReadingNotice !== null && (
+        <div className="shrink-0 pb-2" style={{ paddingInline: CENTER_INLINE_PADDING }}>
+          <div
+            className="max-h-[32vh] overflow-y-auto"
+            style={{ maxWidth: CENTER_BODY_MAX_WIDTH, width: '100%', marginInline: 'auto' }}
+          >
+            <AutoReadingNoticeCard notice={autoReadingNotice} />
+          </div>
+        </div>
+      )}
+
       <div
         className="shrink-0 border-t pt-3"
         style={{
@@ -388,12 +485,40 @@ export function TargetConversation({
             onContextLevelChange={conversation.setContextLevel}
             contextLevelBlockedText={conversation.contextLevelBlockedText}
             confirmedModel={conversation.confirmedModel}
+            autoReading={conversation.autoReading}
             historyTurnCount={
               conversation.turns.filter((turn) => turn.role === 'user').length
             }
           />
         </div>
       </div>
+
+      {/* #1768 PR6：容量恢复弹窗宿主——`dialog` 为 null 不渲染；其余字段
+          逐一透传 CapacityRecoveryDialog 的 props。取消/Esc 由组件内部
+          `onOpenChange` 调用 `onCancel` 一次（Cancel 按钮直接调 `onCancel`，
+          不会双触发）。 */}
+      {capacityDialog !== null && (
+        <CapacityRecoveryDialog
+          open
+          description={capacityDialog.description}
+          unit={capacityDialog.unit}
+          requiredInput={capacityDialog.requiredInput}
+          inputBudget={capacityDialog.inputBudget}
+          reduceBy={capacityDialog.reduceBy}
+          sources={capacityDialog.sources}
+          missing={capacityDialog.missing}
+          checking={capacityDialog.checking}
+          failed={capacityDialog.failed}
+          notChecked={capacityDialog.notChecked}
+          hint={capacityDialog.hint}
+          applyEnabled={capacityDialog.applyEnabled}
+          applying={capacityDialog.applying}
+          onToggleSource={capacityDialog.onToggleSource}
+          onApply={capacityDialog.onApply}
+          onEditQuestion={capacityDialog.onEditQuestion}
+          onCancel={capacityDialog.onCancel}
+        />
+      )}
     </div>
   )
 }
