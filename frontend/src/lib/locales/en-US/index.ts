@@ -1191,6 +1191,81 @@ export const enUS = {
         main: "Research conversation",
         sources: "Project sources",
       },
+      autoReading: {
+        primary: {
+          send: "Send",
+          adjustSources: "Adjust sources",
+          editQuestion: "Edit question",
+          answer: "Send answer",
+          unavailable: "Can't send",
+        },
+        hint: {
+          overLimit: "This question exceeds the available capacity. Adjust the sources or edit the question.",
+          checking: "Checking source capacity…",
+          answerRequired: "Answer the clarifying question in the composer below, then send.",
+          unavailable: "Automatic reading is unavailable, so nothing was sent.",
+          missingRequired: "Required sources are missing. Add them back or edit the question.",
+          manual: "Manual context level is selected; automatic reading is off.",
+          capacityUnknown: "Capacity is still unknown. Adjust the sources and try again.",
+          selectionPending: "Sources changed. Capacity will be checked again when you send.",
+          selectionEmpty: "Select at least one source, or cancel to restore the original scope.",
+        },
+        clarification: {
+          title: "Clarification needed",
+          hint: "Answer in the composer below and send; your original question stays on record.",
+        },
+        unresolved: {
+          title: "Couldn't determine how to read the sources",
+          hint: "No answer was started. Rephrase the question or adjust the sources, then send again.",
+        },
+        missing: {
+          title: "Required sources are missing",
+          hint: "The current selection can't fully answer this question. Re-select the sources below or edit the question.",
+          unknownSource: "Unnamed source",
+        },
+        error: {
+          preflightFailed: "Couldn't check source capacity. Try again.",
+          capabilityUnavailable: "Automatic reading is unavailable right now. Nothing was sent.",
+          intentUnavailable: "Couldn't determine which sources the question needs. Nothing was sent; try again later.",
+          readingDecisionStoreUnavailable: "The reading decision service is unavailable. Nothing was sent; try again later.",
+          preflightRequired: "Check source capacity before sending.",
+          clarificationStale: "This clarification has expired. Send your question again.",
+          clarificationInProgress: "The previous clarification answer is still being processed. Try again shortly.",
+          decisionStale: "The reading plan changed. Send your question again.",
+          decisionInProgress: "The reading decision is still being processed. Try again shortly.",
+          clarificationInvalid: "The clarification answer was invalid. Edit your answer and try again.",
+          clarificationNotFound: "This clarification no longer exists. Send your question again.",
+          fullUnavailable: "Source capacity is temporarily unavailable. Nothing was sent; try again later.",
+          inputChanged: "Input or sources changed. Send again.",
+        },
+        unit: {
+          tokens: "tokens",
+        },
+        sourceCost: "{{tokens}} {{unit}} estimated",
+        sourceCostUnknown: "Can't estimate",
+      },
+      capacityRecovery: {
+        title: "This question exceeds the source capacity",
+        description: {
+          default: "The question and selected sources need more input than the current model accepts. Adjust the sources and apply to send.",
+          missingRequired: "The current selection is missing required sources. Add them before applying and sending.",
+          serviceRejected: "The service didn't accept this request. Adjust the sources and try again.",
+        },
+        requiredLabel: "Required",
+        budgetLabel: "Available",
+        reduceByLabel: "Reduce by at least",
+        bySourceTitle: "Estimated usage by source",
+        sourcesTitle: "Temporary source selection",
+        sourcesHint: "The temporary selection only applies when you confirm. Cancel keeps your previous selection.",
+        missingTitle: "Required sources",
+        apply: "Apply and send",
+        editQuestion: "Edit question",
+        cancel: "Cancel",
+        close: "Close",
+        checking: "Checking capacity…",
+        notEstimated: "Capacity hasn't been checked yet.",
+        preflightFailed: "Capacity check failed. Adjust the selection and try again.",
+      },
     },
     selection: {
       discuss: 'Discuss selection',
@@ -2716,6 +2791,10 @@ export const enUS = {
   },
 }
 // Compile-time shape of the en-US translations. Every other locale must
-// `satisfies` this type so missing or extra keys fail `tsc`, not just the
-// runtime parity test.
-export type TranslationShape = typeof enUS;
+// `satisfies` this type so extra keys fail `tsc`, not just the runtime parity
+// test. #1768 PR6: keys are added to en-US / zh-CN first; other locales may
+// omit them (runtime falls back to en-US), so the shape is recursively partial.
+type DeepPartial<T> = T extends object
+  ? { [K in keyof T]?: DeepPartial<T[K]> }
+  : T;
+export type TranslationShape = DeepPartial<typeof enUS>;

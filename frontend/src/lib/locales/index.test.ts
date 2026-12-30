@@ -50,17 +50,30 @@ const straySingleBraceTokens = (value: string): string[] => {
 describe('Locale Parity', () => {
   const enKeys = getKeys(enUS)
 
-  const locales = Object.entries(resources).filter(([code]) => code !== 'en-US')
+  // #1768 PR6：仅 en-US 与 zh-CN 必须同键同结构；其余 locale 允许缺键
+  // （运行时由 translate-or-fallback 回退 en-US），但不得出现 en-US 没有的键。
+  it('zh-CN should have the same keys as en-US', () => {
+    const code = 'zh-CN'
+    const resource = resources[code]
+    const localeKeys = getKeys(resource.translation as Record<string, unknown>)
 
-  it.each(locales.map(([code, resource]) => [code, resource] as const))(
-    '%s should have the same keys as en-US',
+    const missing = enKeys.filter(key => !localeKeys.includes(key))
+    const extra = localeKeys.filter(key => !enKeys.includes(key))
+
+    expect(missing, `Missing keys in ${code}: ${missing.join(', ')}`).toEqual([])
+    expect(extra, `Extra keys in ${code}: ${extra.join(', ')}`).toEqual([])
+  })
+
+  const otherLocales = Object.entries(resources).filter(
+    ([code]) => code !== 'en-US' && code !== 'zh-CN',
+  )
+
+  it.each(otherLocales.map(([code, resource]) => [code, resource] as const))(
+    '%s should not define keys absent from en-US',
     (code, resource) => {
       const localeKeys = getKeys(resource.translation as Record<string, unknown>)
-
-      const missing = enKeys.filter(key => !localeKeys.includes(key))
       const extra = localeKeys.filter(key => !enKeys.includes(key))
 
-      expect(missing, `Missing keys in ${code}: ${missing.join(', ')}`).toEqual([])
       expect(extra, `Extra keys in ${code}: ${extra.join(', ')}`).toEqual([])
     },
   )

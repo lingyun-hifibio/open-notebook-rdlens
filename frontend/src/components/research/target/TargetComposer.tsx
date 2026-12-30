@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   ArrowRight,
   Check,
@@ -26,6 +26,7 @@ import type {
 } from '@/lib/research/types'
 import type { ResearchWorkPurpose } from '@/lib/research/types'
 import type { UseResearchEditorResult } from '@/lib/hooks/use-research-editor'
+import type { TargetAutoReadingState } from './use-target-conversation'
 
 /**
  * 目标壳 composer（W1 #1104；UI 规格 v1 §5.5 UI-10/UI-11，§3.4）。
@@ -46,6 +47,9 @@ import type { UseResearchEditorResult } from '@/lib/hooks/use-research-editor'
  *   快捷键提示右对齐（ml-auto）与发送按钮右边缘对齐，窄屏可换行不重叠；
  * - 门禁包含模型可用性（canExecute）与 submission capability（仅 true 放行），
  *   并对发送被阻断/失败给出可见原因（F1/F5/F12）。
+ * - #1768（PR 6）：`autoReading.enabled === true` 时渲染自动阅读主按钮
+ *   （`rdlens-target-primary`）并隐藏/禁用原生发送、接管 Ctrl/Cmd+Enter；
+ *   缺省或 `enabled !== true` 时完全不改变旧行为。
  */
 
 export function TargetComposer({
@@ -79,6 +83,7 @@ export function TargetComposer({
   contextLevelBlockedText = null,
   historyTurnCount = 0,
   compact = false,
+  autoReading,
 }: {
   sessionWired: boolean
   editor: UseResearchEditorResult
@@ -146,6 +151,11 @@ export function TargetComposer({
   historyTurnCount?: number
   /** #1718 §3.3：目标壳一体式输入区的紧凑布局（加性；默认 false 保持旧行为）。 */
   compact?: boolean
+  /**
+   * #1768 PR6：自动阅读状态与主按钮（加性）。仅 `enabled === true` 时接管
+   * 发送主按钮与快捷键；缺省/关闭时保持旧 composer 行为不变。
+   */
+  autoReading?: TargetAutoReadingState
 }) {
   const { t } = useTranslation()
   const { isAdminReadonly } = useResearchWorkspace()
@@ -213,6 +223,16 @@ export function TargetComposer({
               ? t('research.target.composer.emptyDisabled')
               : null)
 
+  // #1768 PR6：自动阅读主按钮（加性）。enabled 不为 true 时不渲染主按钮，
+  // 原生 chat-send 与旧发送协议保持原样；hint 在两种模式下都按 hook 文案展示。
+  const autoReadingEnabled = autoReading?.enabled === true
+  const autoPrimary = autoReadingEnabled ? autoReading.primary : null
+  const autoPrimaryReason = autoPrimary?.reason ?? null
+  const autoPrimaryBlocked =
+    autoPrimary === null || autoPrimary.disabled || autoPrimary.kind === 'checking'
+  const autoReadingHint = autoReading?.hint ?? null
+  const composingRef = useRef(false)
+
   const singleChip =
     mode === 'single' && singlePin !== null
       ? {
@@ -222,9 +242,30 @@ export function TargetComposer({
       : null
 
   const handleSend = (): void => {
+    if (autoReadingEnabled) return
     if (!gate.allowed) return
     onClearSendError()
     void onSend(draftText)
+  }
+
+  const handleAutoPrimaryActivate = (): void => {
+    if (autoPrimaryBlocked || autoPrimary === null) return
+    autoPrimary.onActivate()
+  }
+
+  // #1768 PR6：自动模式 Ctrl/Cmd+Enter 在包裹层捕获并只调用 primary.onActivate；
+  // Enter 继续由输入区作为换行处理；disabled/checking 时消费事件但不触发。
+  const handleAutoKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (!autoReadingEnabled) return
+    if (event.key !== 'Enter') return
+    if (!(event.ctrlKey || event.metaKey) || event.shiftKey) return
+    const native = event.nativeEvent
+    // IME 组合输入期间不抢占、不发送，交给默认编辑行为。
+    if (composingRef.current || native.isComposing || native.keyCode === 229) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (autoPrimaryBlocked || autoPrimary === null) return
+    autoPrimary.onActivate()
   }
 
   const contextLevelLabelKey = (level: ResearchContextLevel): string =>
@@ -422,6 +463,40 @@ export function TargetComposer({
     </Button>
   )
 
+  const autoPrimaryButton =
+    autoPrimary === null ? null : (
+      <Button
+        type="button"
+        size="sm"
+        className={
+          compact ? 'ml-auto h-7 shrink-0 px-2 text-xs' : 'h-8 shrink-0 px-3 text-xs'
+        }
+        disabled={autoPrimary.disabled}
+        title={autoPrimaryReason ?? undefined}
+        aria-describedby={
+          autoPrimaryReason === null
+            ? undefined
+            : autoPrimaryReason === autoReadingHint
+              ? 'rdlens-auto-reading-hint'
+              : 'rdlens-auto-reading-primary-reason'
+        }
+        onClick={handleAutoPrimaryActivate}
+        data-testid="rdlens-target-primary"
+        data-primary-kind={autoPrimary.kind}
+      >
+        {autoPrimary.label}
+      </Button>
+    )
+  const autoPrimaryRow =
+    autoPrimaryButton === null ? null : (
+      <div
+        className="flex min-w-0 flex-wrap items-center justify-end gap-2"
+        data-testid="rdlens-target-primary-row"
+      >
+        {autoPrimaryButton}
+      </div>
+    )
+
   const secondaryButtons = (
     <>
       {secondaryLabel}
@@ -540,17 +615,21 @@ export function TargetComposer({
   const compactToolbarSlot = (
     /* #1766 UI1：三工具收进单个弹性左组（flex-1 min-w-0 flex-wrap）；父工具栏中
        该组之后的发送按钮被推到行末，窄屏时组内/工具栏均可换行且互不重叠。 */
-    <div
-      className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5"
-      data-testid="rdlens-target-toolbar-tools"
-    >
-      {secondaryLabel}
-      {compareButton}
-      {compactCompareReason}
-      {mindMapButton}
-      {compactMindMapReason}
-      {deepResearchButton}
-    </div>
+    <>
+      <div
+        className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5"
+        data-testid="rdlens-target-toolbar-tools"
+      >
+        {secondaryLabel}
+        {compareButton}
+        {compactCompareReason}
+        {mindMapButton}
+        {compactMindMapReason}
+        {deepResearchButton}
+      </div>
+      {/* #1768 PR6：自动模式主按钮占据原发送按钮的行末位置（原生发送由包裹层隐藏）。 */}
+      {autoPrimaryButton}
+    </>
   )
 
   const compactStatusSlot = (
@@ -592,17 +671,38 @@ export function TargetComposer({
   return (
     <div
       id="rdlens-target-composer"
-      className={
+      className={[
         compact
           ? 'shrink-0 space-y-1 rounded-[6px] border px-2 py-0.5'
-          : 'shrink-0'
-      }
+          : 'shrink-0',
+        autoReadingEnabled
+          ? 'rdlens-auto-reading-active [&_[data-testid=chat-send]]:hidden'
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' ')}
       style={
         compact
           ? { borderColor: 'var(--rdlens-line)', backgroundColor: 'var(--rdlens-paper)' }
           : undefined
       }
       data-compact={compact ? 'true' : undefined}
+      data-auto-reading={autoReadingEnabled ? 'true' : undefined}
+      onKeyDownCapture={autoReadingEnabled ? handleAutoKeyDownCapture : undefined}
+      onCompositionStartCapture={
+        autoReadingEnabled
+          ? () => {
+              composingRef.current = true
+            }
+          : undefined
+      }
+      onCompositionEndCapture={
+        autoReadingEnabled
+          ? () => {
+              composingRef.current = false
+            }
+          : undefined
+      }
       // A11Y-01：跳过链接指向输入区；tabIndex=-1 让片段导航真正把焦点落到
       // composer 容器（随后 Tab 进 textarea），而不只是滚动。
       tabIndex={-1}
@@ -663,7 +763,7 @@ export function TargetComposer({
       <ResearchDraftComposer
         editorSnapshot={sessionWired ? editorSnapshot : null}
         conversationSnapshot={conversationSnapshot}
-        gate={gate}
+        gate={autoReadingEnabled ? { ...gate, allowed: false } : gate}
         gateReasonText={compactEmptyOnly ? null : gateReasonText}
         onDraftChange={(text) => {
           if (sessionWired) {
@@ -686,12 +786,45 @@ export function TargetComposer({
         minHeightPx={52}
         maxHeightPx={170}
         describedById={compactDescribedBy}
-        footerSlot={compact ? undefined : secondary}
+        footerSlot={
+          compact ? undefined : (
+            <>
+              {autoPrimaryRow}
+              {secondary}
+            </>
+          )
+        }
         toolbarSlot={compact ? compactToolbarSlot : undefined}
         statusSlot={compact ? compactStatusSlot : undefined}
         auxSlot={compact && hasCompactAux ? compactAux : undefined}
         compact={compact}
       />
+      {autoReadingHint !== null && (
+        <p
+          id="rdlens-auto-reading-hint"
+          className={
+            compact ? 'min-w-0 break-words text-[11px] leading-4' : 'px-4 pb-1 text-xs'
+          }
+          role="status"
+          style={{ color: 'var(--rdlens-ink-muted)' }}
+          data-testid="rdlens-auto-reading-hint"
+        >
+          {autoReadingHint}
+        </p>
+      )}
+      {autoPrimaryReason !== null && autoPrimaryReason !== autoReadingHint && (
+        <p
+          id="rdlens-auto-reading-primary-reason"
+          className={
+            compact ? 'min-w-0 break-words text-[11px] leading-4' : 'px-4 pb-1 text-xs'
+          }
+          role="status"
+          style={{ color: 'var(--rdlens-warning)' }}
+          data-testid="rdlens-auto-reading-primary-reason"
+        >
+          {autoPrimaryReason}
+        </p>
+      )}
       {/* F1：发送被阻断/失败的可视原因（不再静默吞掉 false）。 */}
       {sendError !== null && (
         <div className={compact ? 'max-h-20 overflow-y-auto' : undefined}>

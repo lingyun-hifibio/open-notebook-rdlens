@@ -13,6 +13,7 @@ import { useRequestIngest } from '@/lib/embedded/shell'
 import { useResearchSources, useResearchNotes } from '@/lib/hooks/use-research'
 import { useResearchScope, formatScopeLabel } from '@/lib/research/scope'
 import { researchSourceTitle } from '@/lib/research/format'
+import { useSourceCostView } from '@/lib/research/chat-preflight'
 import type { ResearchNote, ResearchSource, ResearchSourceStatus } from '@/lib/types/research'
 
 /**
@@ -197,6 +198,16 @@ export function TargetSourcesPane({
   onSetWorkPurpose?: (purpose: 'exploration' | 'writing') => void
 }) {
   const { t } = useTranslation()
+  // #1768 PR6：预检资料成本视图（与 CapacityRecoveryDialog 同源的 SourceCostView）。
+  // hook 在会话切换/卸载/自动阅读关闭时清空 store（传 null），因此非 null 即
+  // 当前活动会话的成本视图；不在此处自行推断会话匹配。
+  const cost = useSourceCostView()
+  const tokensUnit = t('research.target.autoReading.unit.tokens')
+  // Wire units are machine tokens (`estimated_input_tokens`); never show them raw.
+  const costUnitLabel = (unit: string | null | undefined): string =>
+    unit === null || unit === undefined || unit === '' || unit === 'estimated_input_tokens'
+      ? tokensUnit
+      : unit
   const { projectId } = useResearchWorkspace()
   const { data, isLoading, isError, refetch } = useResearchSources(projectId)
   const notesQuery = useResearchNotes(projectId)
@@ -430,6 +441,52 @@ export function TargetSourcesPane({
 
       {/* 列表：独立滚动；行最小高度 44px（§3.4） */}
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-[6px]" data-testid="rdlens-target-sources-list">
+        {/* #1768 PR6：资料成本摘要——还需减少总量与缺件清单（与恢复弹窗同源
+            的 reduce_by / missing，不编造数字；未知值不展示）。 */}
+        {cost !== null && (cost.reduceBy !== null || cost.missing.length > 0) && (
+          <section className="space-y-1 px-2 pb-2 pt-1" data-testid="rdlens-sources-cost">
+            {cost.reduceBy !== null && (
+              <p
+                className="flex min-w-0 flex-wrap items-baseline gap-x-1 text-xs"
+                data-testid="rdlens-sources-reduce-by"
+              >
+                <span style={{ color: 'var(--rdlens-ink-muted)' }}>
+                  {t('research.target.capacityRecovery.reduceByLabel')}
+                </span>
+                <span className="font-medium">
+                  {cost.reduceBy} {costUnitLabel(cost.unit)}
+                </span>
+              </p>
+            )}
+            {cost.missing.length > 0 && (
+              <div className="space-y-1" data-testid="rdlens-sources-missing">
+                <p className="text-xs" style={{ color: 'var(--rdlens-ink-muted)' }}>
+                  {t('research.target.capacityRecovery.missingTitle')}
+                </p>
+                <ul className="min-w-0 space-y-0.5">
+                  {cost.missing.map((entry, index) => (
+                    <li
+                      key={entry.source_id ?? `missing-${index}`}
+                      className="flex min-w-0 flex-wrap items-baseline gap-x-1 text-xs"
+                      data-testid="rdlens-sources-missing-item"
+                    >
+                      <span className="font-medium">
+                        {entry.label !== null && entry.label.trim() !== ''
+                          ? entry.label
+                          : t('research.target.autoReading.missing.unknownSource')}
+                      </span>
+                      {entry.reason !== null && entry.reason.trim() !== '' && (
+                        <span style={{ color: 'var(--rdlens-ink-muted)' }}>
+                          {entry.reason}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+        )}
         {isLoading && (
           <p
             className="px-3 py-2 text-sm"
@@ -497,10 +554,20 @@ export function TargetSourcesPane({
               const selected =
                 item.source_id !== null && selectedSourceIds.includes(item.source_id)
               const statusLabel = t(STATUS_LABEL_KEYS[item.status])
+              // #1768 PR6：每篇预计占用——数值按 `${value} ${本地化单位}`；
+              // 缺失/null（或未同步 source_id）用既有「无法估算」文案，不编造数字。
+              const sourceCostTokens =
+                cost !== null && item.source_id !== null
+                  ? cost.bySource[item.source_id]
+                  : undefined
+              const sourceCostText =
+                typeof sourceCostTokens === 'number'
+                  ? `${sourceCostTokens} ${costUnitLabel(cost?.unit)}`
+                  : t('research.target.autoReading.sourceCostUnknown')
               return (
                 <li
                   key={rowKey(item)}
-                  className="flex min-h-11 min-w-0 items-center gap-2 rounded px-2 py-1.5"
+                  className="flex min-h-11 min-w-0 flex-wrap items-center gap-2 rounded px-2 py-1.5"
                   style={{ borderBottom: '1px solid var(--rdlens-line)' }}
                   data-testid="rdlens-target-source-row"
                   data-source-status={item.status}
@@ -552,6 +619,15 @@ export function TargetSourcesPane({
                   >
                     {statusLabel}
                   </span>
+                  {cost !== null && (
+                    <span
+                      className="w-full pl-8 text-[11px] leading-4"
+                      style={{ color: 'var(--rdlens-ink-muted)' }}
+                      data-testid={`rdlens-source-cost-${item.source_id ?? `doc-${item.document_id}-${item.document_version}`}`}
+                    >
+                      {sourceCostText}
+                    </span>
+                  )}
                 </li>
               )
             })}

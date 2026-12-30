@@ -16,7 +16,29 @@ import {
   type ResearchChatSelection,
   type ResearchChatTurn,
 } from '@/lib/hooks/use-research-chat'
-import { newIdempotencyKey } from '@/lib/research/api'
+import {
+  getChatPreflight,
+  newIdempotencyKey,
+  type ChatPreflightResult,
+  type ChatPreflightRequestBody,
+} from '@/lib/research/api'
+import {
+  clearAutoReadingOutcome,
+  readAutoReadingOutcome,
+  registerAutoReadingSubmission,
+  retainAutoReadingLookup,
+  setSourceCostView,
+  subscribeAutoReadingOutcomes,
+  type AutoReadingMeta,
+  type PreflightDiagnostic,
+  type PreflightStatus,
+  type ReadingPlanMissing,
+} from '@/lib/research/chat-preflight'
+import { buildSourceScope } from '@/lib/research/c05-request'
+import type {
+  CapacityRecoveryDescription,
+  CapacityRecoverySourceRow,
+} from './CapacityRecoveryDialog'
 import { useResearchC05 } from '@/lib/hooks/use-research-c05'
 import {
   researchModelBlockedHint,
@@ -25,6 +47,7 @@ import {
 import { useResearchSources, useResearchNotes } from '@/lib/hooks/use-research'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { readDisplayPointer, readPointer } from '@/lib/research/session-cache'
+import { researchSourceTitle } from '@/lib/research/format'
 import {
   formatScopeLabel,
   useResearchScope,
@@ -245,6 +268,194 @@ export interface TargetFollowTailNotice {
   readonly takeoverSeq: number
 }
 
+/** 自动阅读主按钮动作（PR6 范围；无模型切换/新对话动作）。 */
+export type TargetAutoReadingPrimaryKind =
+  | 'send'
+  | 'adjust_sources'
+  | 'edit_question'
+  | 'answer'
+  | 'checking'
+  | 'unavailable'
+
+/** 自动阅读主按钮（独立于原生 `chat-send` 的唯一显式主按钮）。 */
+export interface TargetAutoReadingPrimary {
+  readonly kind: TargetAutoReadingPrimaryKind
+  /** 已翻译的按钮文案。 */
+  readonly label: string
+  readonly disabled: boolean
+  /** 禁用/状态提示（已翻译；null = 无）。 */
+  readonly reason: string | null
+  readonly onActivate: () => void
+}
+
+/** 提交侧 200 状态体 / 422 缺件 / 预检不可用的可见说明。 */
+export interface TargetAutoReadingNotice {
+  readonly kind: 'clarification' | 'unresolved' | 'missing' | 'unavailable'
+  readonly title: string
+  readonly hint: string | null
+  /** 澄清问题（仅 clarification）。 */
+  readonly question: string | null
+  /** 缺件清单（仅 missing）。 */
+  readonly missing: readonly ReadingPlanMissing[]
+}
+
+/** 容量恢复弹窗的受控模型（PR6：仅资料暂选/预检联动/应用/编辑问题/取消）。 */
+export interface TargetCapacityRecoveryState {
+  readonly description: CapacityRecoveryDescription
+  readonly unit: string | null
+  readonly requiredInput: number | null
+  readonly inputBudget: number | null
+  readonly reduceBy: number | null
+  readonly sources: readonly CapacityRecoverySourceRow[]
+  readonly missing: readonly ReadingPlanMissing[]
+  readonly checking: boolean
+  readonly failed: boolean
+  readonly notChecked: boolean
+  readonly hint: string | null
+  readonly applyEnabled: boolean
+  readonly applying: boolean
+  readonly onToggleSource: (sourceId: string) => void
+  readonly onApply: () => void
+  readonly onEditQuestion: () => void
+  readonly onCancel: () => void
+}
+
+/** #1768 PR6：composer 自动阅读接线（预检状态 + 主按钮 + 通知 + 弹窗）。 */
+export interface TargetAutoReadingState {
+  /** 自动阅读路径是否生效（session 装配、focused、未被用户显式选过档位）。 */
+  readonly enabled: boolean
+  /** 最近一次预检诊断状态（未预检/清空 = null）。 */
+  readonly status: PreflightStatus | null
+  readonly primary: TargetAutoReadingPrimary
+  /** composer 旁的状态提示（已翻译；null = 无）。 */
+  readonly hint: string | null
+  readonly notice: TargetAutoReadingNotice | null
+  readonly dialog: TargetCapacityRecoveryState | null
+}
+
+/** 待回答的澄清（200 `clarification_required`）；回答提交成功受理后清除。 */
+interface TargetAutoReadingClarificationState {
+  readonly clarificationId: string
+  readonly question: string
+  /** 触发澄清的原问题（回答提交的 wire `query` 保持原问题）。 */
+  readonly originalQuery: string
+}
+
+/** 恢复弹窗内部状态（hook 拥有；onApply 提交后由 outcome/turn 结果清算）。 */
+interface AutoReadingDialogState {
+  readonly description: CapacityRecoveryDescription
+  readonly trigger: number
+  readonly requestSeq: number
+  readonly openedScope: ResearchScopeSnapshot
+  readonly openedDraftText: string
+  /** 取消弹窗时，若草稿仍为 openedDraftText，则恢复到来的文本（澄清回答场景）。 */
+  readonly restoreDraft: string | null
+  readonly openedRevision: number | null
+  readonly initialDiagnostic: PreflightDiagnostic | null
+  readonly initialMissing: readonly ReadingPlanMissing[]
+  readonly tempSelected: readonly string[]
+  readonly tempPreflight: PreflightDiagnostic | null
+  /**
+   * 弹窗试算遇到 409/404 decision 过时后丢弃旧标识（后续一律无 decision 预检）。
+   * PR4 无 decision_id 的预检返回 200 unknown：视为新操作，允许 apply（提交时首次判定）。
+   */
+  readonly decisionDropped: boolean
+  readonly checking: boolean
+  readonly failed: boolean
+  readonly applying: boolean
+  readonly pending: boolean
+}
+
+/** 一次提交逻辑操作（同一逻辑操作重试复用同一 idempotency key）。 */
+interface PendingAutoReadingMeta {
+  readonly decisionId: string | null
+  readonly clarification: {
+    readonly clarificationId: string
+    readonly originalQuery: string
+    /** 用户输入的澄清答案（随提交上送，不替换 draft/query）。 */
+    readonly answer: string
+  } | null
+}
+
+interface TrackedAutoReadingSubmission {
+  readonly sessionKey: string
+  /** 发送时的资料范围快照与输入标识：outcome 迟到时据此判定旧结果失效。 */
+  readonly scopeKey: string
+  readonly inputKey: string
+  readonly originalQuery: string
+  readonly isClarificationAnswer: boolean
+  /** 澄清答案（仅 isClarificationAnswer；用于失败/迟到 outcome 时恢复草稿）。 */
+  readonly answer: string | null
+  /** 发送时登记的 lookup meta：受理清稿后保留查回归并能力。 */
+  readonly meta: AutoReadingMeta
+  readonly dispose: (() => void) | null
+}
+
+interface RetainedAutoReadingLookup extends TrackedAutoReadingSubmission {
+  readonly releaseLookup: () => void
+}
+
+interface AutoReadingDialogOpening {
+  readonly description: CapacityRecoveryDescription
+  readonly preflight: PreflightDiagnostic | null
+  readonly missing: readonly ReadingPlanMissing[]
+  /** 显式问题文本（澄清回答提交的 outcome 以原问题打开弹窗/试算）；缺省用当前草稿。 */
+  readonly question?: string
+  /** 取消弹窗时恢复的草稿（澄清回答被替换为原问题后，取消回到答案）。 */
+  readonly restoreDraft?: string | null
+}
+
+/** #1768 PR6：服务错误码 → `research.target.autoReading.error.*` 文案 key。 */
+const AUTO_READING_ERROR_KEY_BY_CODE: Readonly<Record<string, string>> = {
+  capability_unavailable: 'research.target.autoReading.error.capabilityUnavailable',
+  intent_unavailable: 'research.target.autoReading.error.intentUnavailable',
+  reading_decision_store_unavailable:
+    'research.target.autoReading.error.readingDecisionStoreUnavailable',
+  preflight_required: 'research.target.autoReading.error.preflightRequired',
+  clarification_stale: 'research.target.autoReading.error.clarificationStale',
+  clarification_expired: 'research.target.autoReading.error.clarificationStale',
+  clarification_in_progress: 'research.target.autoReading.error.clarificationInProgress',
+  clarification_invalid: 'research.target.autoReading.error.clarificationInvalid',
+  clarification_answer_invalid: 'research.target.autoReading.error.clarificationInvalid',
+  clarification_not_found: 'research.target.autoReading.error.clarificationNotFound',
+  decision_stale: 'research.target.autoReading.error.decisionStale',
+  decision_in_progress: 'research.target.autoReading.error.decisionInProgress',
+  reading_decision_stale: 'research.target.autoReading.error.decisionStale',
+  reading_decision_not_found: 'research.target.autoReading.error.decisionStale',
+  reading_decision_in_progress: 'research.target.autoReading.error.decisionInProgress',
+  full_unavailable: 'research.target.autoReading.error.fullUnavailable',
+  research_auto_reading_full_unavailable: 'research.target.autoReading.error.fullUnavailable',
+  context_capacity_unavailable: 'research.target.autoReading.error.fullUnavailable',
+}
+
+/** 把输入键里的 query 字段替换为指定草稿文本（用于澄清答案草稿对应的 notice/error 键）。 */
+function autoReadingInputKeyForQuery(inputKey: string, query: string): string {
+  try {
+    const parsed: unknown = JSON.parse(inputKey)
+    if (
+      parsed !== null &&
+      typeof parsed === 'object' &&
+      typeof (parsed as { query?: unknown }).query === 'string'
+    ) {
+      return JSON.stringify({ ...(parsed as Record<string, unknown>), query })
+    }
+  } catch {
+    // 非法 JSON 时退回原键
+  }
+  return inputKey
+}
+
+/** #1768 PR6：预检输入防抖（输入/资料/模型变化后等待用户停止输入）。 */
+const AUTO_READING_PREFLIGHT_DEBOUNCE_MS = 300
+
+/** 弹窗试算可重试的 decision 过时错误码（客户端丢弃旧标识，按新操作重新预检）。 */
+const AUTO_READING_DECISION_STALE_CODES: ReadonlySet<string> = new Set([
+  'reading_decision_stale',
+  'reading_decision_not_found',
+  'decision_stale',
+  'decision_not_found',
+])
+
 export interface TargetConversationState {
   /** 是否已装配会话（runtime 可用且存在活动会话；composer 的 session 分支） */
   sessionWired: boolean
@@ -305,6 +516,10 @@ export interface TargetConversationState {
   setContextLevel: (level: ResearchContextLevel) => void
   /** all+document 阻断文字（null = 未阻断）。 */
   contextLevelBlockedText: string | null
+
+  // —— #1768 PR6：自动阅读（预检/主按钮/弹窗） ——
+  /** 自动阅读状态；旧测试/缺省消费方可能不提供（TargetConversation 亦须容忍缺失）。 */
+  autoReading?: TargetAutoReadingState
 
   // —— #1718 目标壳布局/滚动/位置（R5/R12/R14/R21/R22）——
   /** 每次不同会话激活（含恢复/身份重置）递增的视图活性代际。 */
@@ -410,6 +625,57 @@ export function useTargetConversation(options: {
   // Issue #1731 R12/F2：用户显式设置过档位的会话（服务端水合不得覆盖）。
   const explicitContextLevelSessionsRef = useRef(new Set<string>())
   const activeContextSessionKey = activeRef === null ? null : sessionKey(activeRef)
+  // #1768 PR6：用户显式选过档位后自动阅读关闭（需要重渲染以更新推导状态）。
+  const [explicitContextLevelTick, setExplicitContextLevelTick] = useState(0)
+  void explicitContextLevelTick
+  // —— #1768 PR6：自动阅读（预检 / 主按钮 / 澄清 / 缺件 / 恢复弹窗） ——
+  const [autoReadingPreflight, setAutoReadingPreflight] = useState<{
+    readonly key: string
+    readonly diagnostic: PreflightDiagnostic
+  } | null>(null)
+  const [autoReadingChecking, setAutoReadingChecking] = useState(false)
+  const [autoReadingFailed, setAutoReadingFailed] = useState(false)
+  const [autoReadingNotice, setAutoReadingNotice] = useState<{
+    readonly key: string
+    readonly notice: TargetAutoReadingNotice
+  } | null>(null)
+  const [autoReadingClarification, setAutoReadingClarification] =
+    useState<TargetAutoReadingClarificationState | null>(null)
+  const [autoReadingDialog, setAutoReadingDialog] = useState<AutoReadingDialogState | null>(null)
+  const [autoReadingError, setAutoReadingError] = useState<{
+    readonly key: string
+    readonly message: string
+  } | null>(null)
+  const [autoReadingOutcomeTick, setAutoReadingOutcomeTick] = useState(0)
+  void autoReadingOutcomeTick
+  const autoReadingSeqRef = useRef(0)
+  const autoReadingInputKeyRef = useRef('')
+  const autoReadingEnabledRef = useRef(false)
+  // react-i18next 的 t 身份可能随渲染变化；effect 只经由 ref 读取，避免防抖预检重排。
+  const preflightTRef = useRef(t)
+  preflightTRef.current = t
+  const autoReadingDiagnosticRef = useRef<PreflightDiagnostic | null>(null)
+  const autoReadingDraftTextRef = useRef('')
+  const autoReadingClarificationRef = useRef<TargetAutoReadingClarificationState | null>(null)
+  autoReadingClarificationRef.current = autoReadingClarification
+  const autoReadingAbortRef = useRef<AbortController | null>(null)
+  const autoReadingTrackedRef = useRef(new Map<string, TrackedAutoReadingSubmission>())
+  // 受理清稿清理提交登记后保留的 lookup 映射（断线查回的 lookup_service_rejected 需命中）。
+  const autoReadingRetainedRef = useRef(new Map<string, RetainedAutoReadingLookup>())
+  const pendingAutoReadingMetaRef = useRef<PendingAutoReadingMeta | null>(null)
+  const pendingAutoReadingClearRef = useRef(
+    new Map<string, { readonly answer: boolean; readonly idempotencyKey: string }>(),
+  )
+  // outcome 已被 effect 消费的提交 operation（sendSession 失败分支需据此不设 sendFailed）。
+  const consumedSubmissionOperationsRef = useRef(new Set<string>())
+  const autoReadingDialogSeqRef = useRef(0)
+  const autoReadingDialogRef = useRef<AutoReadingDialogState | null>(null)
+  autoReadingDialogRef.current = autoReadingDialog
+  const autoReadingDialogTriggerRef = useRef(0)
+  const autoReadingScopeKeyRef = useRef('')
+  const autoReadingRevisionRef = useRef<number | null>(null)
+  const autoReadingClarificationScopeRef = useRef<string | null>(null)
+  const autoReadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const setWorkPurpose = useCallback((purpose: ResearchWorkPurpose | null) => {
     setWorkPurposeState(purpose)
   }, [])
@@ -764,6 +1030,27 @@ export function useTargetConversation(options: {
               chatControllerRef.current ??
               null
             pendingClearControllersRef.current.delete(operationId)
+            const pendingAutoReading = pendingAutoReadingClearRef.current.get(operationId)
+            if (pendingAutoReading !== undefined) {
+              pendingAutoReadingClearRef.current.delete(operationId)
+              if (outcome === 'cleared') {
+                // #1768 PR6：受理后清除澄清/通知态；原问题与选择保留（draft 清空由 editor 结算）。
+                setAutoReadingClarification(null)
+                setAutoReadingNotice(null)
+                setAutoReadingError(null)
+                // 受理成功清理该操作提交登记；lookup 映射保留到查回终态 outcome
+                // 消费/新逻辑操作/会话切换/unmount（断线查回仍可归并 service_rejected）。
+                const tracked = autoReadingTrackedRef.current.get(pendingAutoReading.idempotencyKey)
+                if (tracked !== undefined) {
+                  tracked.dispose?.()
+                  autoReadingTrackedRef.current.delete(pendingAutoReading.idempotencyKey)
+                  autoReadingRetainedRef.current.set(pendingAutoReading.idempotencyKey, {
+                    ...tracked,
+                    releaseLookup: retainAutoReadingLookup(tracked.meta),
+                  })
+                }
+              }
+            }
             const settled =
               outcome === 'cleared'
                 ? 'cleared'
@@ -817,13 +1104,22 @@ export function useTargetConversation(options: {
     [confirmedModel],
   )
   const contextLevel = normalizeChatContextLevel(contextLevelState, allowedContextLevels)
+  // #1768 PR6：自动阅读仅在 session 装配、focused、且用户未显式选过档位时启用。
+  // 用户显式选了 focused/document 后回到手动档位（旧协议），原生 chat-send 恢复。
+  const autoReadingExplicit =
+    activeContextSessionKey !== null
+    && explicitContextLevelSessionsRef.current.has(activeContextSessionKey)
+  const autoReadingEnabled = sessionWired && contextLevel === 'focused' && !autoReadingExplicit
   const contextLevelRef = useRef<ResearchContextLevel>(contextLevel)
   contextLevelRef.current = contextLevel
   const setContextLevel = useCallback(
     (level: ResearchContextLevel) => {
       const normalized = normalizeChatContextLevel(level, allowedContextLevels)
       if (activeContextSessionKey !== null) {
-        explicitContextLevelSessionsRef.current.add(activeContextSessionKey)
+        if (!explicitContextLevelSessionsRef.current.has(activeContextSessionKey)) {
+          explicitContextLevelSessionsRef.current.add(activeContextSessionKey)
+          setExplicitContextLevelTick((value) => value + 1)
+        }
       }
       // R12：档位实际变化轮换 draftToken（新意图 → 新 idempotency key）。
       if (normalized !== contextLevelRef.current) {
@@ -959,6 +1255,950 @@ export function useTargetConversation(options: {
     singleSourceId: snapshot.singleSourceId,
   }), [])
 
+  // ── #1768 PR6：自动阅读（预检 / 主按钮 / 澄清 / 缺件 / 恢复弹窗） ──
+  const autoReadingDraftText = editorSnapshot?.draftText ?? ''
+  const autoReadingQueryText = autoReadingDraftText.trim()
+  const autoReadingScopeKey = JSON.stringify({
+    mode: scopeSnapshot.mode,
+    sourceIds: scopeSnapshot.sourceIds,
+    noteIds: scopeSnapshot.noteIds,
+    singleSourceId: scopeSnapshot.singleSourceId,
+  })
+  const autoReadingInputKey = JSON.stringify({
+    session: activeContextSessionKey,
+    query: autoReadingDraftText,
+    modelId: confirmedModelId ?? null,
+    scope: autoReadingScopeKey,
+  })
+  autoReadingEnabledRef.current = autoReadingEnabled
+  autoReadingInputKeyRef.current = autoReadingInputKey
+  autoReadingDraftTextRef.current = autoReadingDraftText
+  autoReadingScopeKeyRef.current = autoReadingScopeKey
+  autoReadingRevisionRef.current = editorSnapshot?.revision ?? null
+  const autoReadingDiagnostic =
+    autoReadingPreflight !== null && autoReadingPreflight.key === autoReadingInputKey
+      ? autoReadingPreflight.diagnostic
+      : null
+  autoReadingDiagnosticRef.current = autoReadingDiagnostic
+  const autoReadingMissingList = autoReadingDiagnostic?.readingPlan?.missing ?? []
+  const autoReadingShowMissing =
+    autoReadingDiagnostic !== null &&
+    (autoReadingDiagnostic.status === 'missing_required' || autoReadingMissingList.length > 0)
+  const autoReadingDialogOpen = autoReadingDialog !== null
+
+  const autoReadingErrorText = useCallback(
+    (code: string | null): string => {
+      const key = code === null ? null : AUTO_READING_ERROR_KEY_BY_CODE[code] ?? null
+      return t(key ?? 'research.target.autoReading.error.preflightFailed')
+    },
+    [t],
+  )
+
+  const autoReadingUnavailableText = useCallback(
+    (diagnostic: PreflightDiagnostic | null): string => {
+      const reason = diagnostic?.reason ?? diagnostic?.cause ?? null
+      if (reason === 'intent_unavailable') {
+        return t('research.target.autoReading.error.intentUnavailable')
+      }
+      if (reason === 'service_rejected') {
+        return t('research.target.autoReading.error.fullUnavailable')
+      }
+      return t('research.target.autoReading.error.capabilityUnavailable')
+    },
+    [t],
+  )
+
+  const requestAutoReadingPreflight = useCallback(
+    async (args: {
+      readonly sessionId: string
+      readonly query: string
+      readonly scope: ResearchScopeSnapshot
+      readonly modelId: string
+      readonly editorRevision: number | null
+      readonly decisionId: string | null
+      readonly signal: AbortSignal
+    }): Promise<ChatPreflightResult> => {
+      // check_seq 由调用方推进并显式携带（用于丢弃迟到的旧响应）。
+      const checkSeq = autoReadingSeqRef.current
+      const body: ChatPreflightRequestBody = {
+        query: args.query,
+        model_id: args.modelId,
+        source_scope: buildSourceScope({
+          mode: args.scope.mode,
+          sourceIds: args.scope.sourceIds,
+          noteIds: args.scope.noteIds,
+          singleSourceId: args.scope.singleSourceId,
+        }),
+        note_ids: [...args.scope.noteIds],
+        editor_revision: args.editorRevision,
+        check_seq: checkSeq,
+        ...(args.decisionId !== null && args.decisionId.length > 0
+          ? { decision_id: args.decisionId }
+          : {}),
+      }
+      return getChatPreflight(
+        { projectId: projectId ?? '', sessionId: args.sessionId, body },
+        { signal: args.signal },
+      )
+    },
+    [projectId],
+  )
+
+  const storeAutoReadingSourceCost = useCallback(
+    (sessionId: string, diagnostic: PreflightDiagnostic): void => {
+      const bySource: Record<string, number | null> = {}
+      for (const entry of diagnostic.bySource) bySource[entry.sourceId] = entry.tokens
+      setSourceCostView({
+        sessionId,
+        status: diagnostic.status,
+        unit: diagnostic.unit,
+        bySource,
+        missing: diagnostic.readingPlan?.missing ?? [],
+        reduceBy: diagnostic.reduceBy,
+      })
+    },
+    [],
+  )
+
+  const applyAutoReadingDiagnostic = useCallback(
+    (key: string, diagnostic: PreflightDiagnostic, sessionId: string): void => {
+      setAutoReadingPreflight({ key, diagnostic })
+      setAutoReadingError(null)
+      storeAutoReadingSourceCost(sessionId, diagnostic)
+    },
+    [storeAutoReadingSourceCost],
+  )
+
+  const clearAutoReadingState = useCallback((): void => {
+    autoReadingAbortRef.current?.abort()
+    autoReadingAbortRef.current = null
+    autoReadingDialogSeqRef.current += 1
+    // 作废所有登记与已记录 outcome：禁用/切会话/切手动后的迟到结果不得再生效。
+    for (const [trackedKey, tracked] of Array.from(autoReadingTrackedRef.current.entries())) {
+      tracked.dispose?.()
+      autoReadingTrackedRef.current.delete(trackedKey)
+      clearAutoReadingOutcome(trackedKey)
+    }
+    for (const [trackedKey, tracked] of Array.from(autoReadingRetainedRef.current.entries())) {
+      tracked.releaseLookup()
+      autoReadingRetainedRef.current.delete(trackedKey)
+      clearAutoReadingOutcome(trackedKey)
+    }
+    pendingAutoReadingClearRef.current.clear()
+    consumedSubmissionOperationsRef.current.clear()
+    setAutoReadingPreflight(null)
+    setAutoReadingChecking(false)
+    setAutoReadingFailed(false)
+    setAutoReadingNotice(null)
+    setAutoReadingClarification(null)
+    setAutoReadingDialog(null)
+    setAutoReadingError(null)
+    autoReadingClarificationRef.current = null
+    autoReadingClarificationScopeRef.current = null
+    pendingAutoReadingMetaRef.current = null
+    setSourceCostView(null)
+  }, [])
+
+  const autoReadingPrevSessionRef = useRef<string | null>(null)
+  useEffect(() => {
+    autoReadingEnabledRef.current = autoReadingEnabled
+    if (!autoReadingEnabled) clearAutoReadingState()
+  }, [autoReadingEnabled, clearAutoReadingState])
+
+  useEffect(() => {
+    const previous = autoReadingPrevSessionRef.current
+    autoReadingPrevSessionRef.current = activeContextSessionKey
+    if (previous !== null && previous !== activeContextSessionKey) clearAutoReadingState()
+  }, [activeContextSessionKey, clearAutoReadingState])
+
+  useEffect(() => {
+    const trackedRef = autoReadingTrackedRef.current
+    const retainedRef = autoReadingRetainedRef.current
+    const pendingClearRef = pendingAutoReadingClearRef.current
+    const consumedOperationsRef = consumedSubmissionOperationsRef.current
+    return () => {
+      autoReadingAbortRef.current?.abort()
+      autoReadingAbortRef.current = null
+      for (const tracked of trackedRef.values()) tracked.dispose?.()
+      trackedRef.clear()
+      for (const tracked of retainedRef.values()) tracked.releaseLookup()
+      retainedRef.clear()
+      pendingClearRef.clear()
+      consumedOperationsRef.clear()
+      pendingAutoReadingMetaRef.current = null
+      setSourceCostView(null)
+    }
+  }, [])
+
+  // clarification 期间改资料：旧 clarification 标识不得复用，直接丢弃；
+  // 旧提交的迟到 outcome 由消费处的 scopeKey/inputKey 校验忽略。
+  useEffect(() => {
+    if (autoReadingClarificationRef.current === null) return
+    if (autoReadingClarificationScopeRef.current === autoReadingScopeKey) return
+    autoReadingClarificationRef.current = null
+    autoReadingClarificationScopeRef.current = null
+    setAutoReadingClarification(null)
+    setAutoReadingNotice(null)
+  }, [autoReadingScopeKey])
+
+  // 输入 / 资料 / 模型 / 会话变化后的防抖预检。
+  useEffect(() => {
+    if (!autoReadingEnabled) return
+    if (activeRef === null || activeContextSessionKey === null) return
+    if (autoReadingClarification !== null) return
+    if (autoReadingDialogOpen) return
+    const abortCurrent = (): void => {
+      autoReadingAbortRef.current?.abort()
+      autoReadingAbortRef.current = null
+    }
+    if (!canExecute || confirmedModelId === null || autoReadingQueryText.length === 0) {
+      abortCurrent()
+      setAutoReadingChecking(false)
+      setAutoReadingFailed(false)
+      setAutoReadingError(null)
+      setAutoReadingPreflight(null)
+      setSourceCostView(null)
+      return
+    }
+    const key = autoReadingInputKey
+    const sessionId = activeRef.sessionId
+    const requestSeq = (autoReadingSeqRef.current += 1)
+    const decisionId = autoReadingDiagnosticRef.current?.decisionId ?? null
+    const timer = setTimeout(() => {
+      autoReadingTimerRef.current = null
+      abortCurrent()
+      const controller = new AbortController()
+      autoReadingAbortRef.current = controller
+      setAutoReadingChecking(true)
+      setAutoReadingFailed(false)
+      const query = autoReadingQueryText
+      const modelId = confirmedModelId
+      const revision = autoReadingRevisionRef.current
+      void requestAutoReadingPreflight({
+        sessionId,
+        query,
+        scope: scopeApi.getSnapshot(),
+        modelId,
+        editorRevision: revision,
+        decisionId,
+        signal: controller.signal,
+      }).then((result) => {
+        if (controller.signal.aborted) return
+        if (autoReadingSeqRef.current !== requestSeq) return
+        if (autoReadingInputKeyRef.current !== key) return
+        if (!autoReadingEnabledRef.current) return
+        setAutoReadingChecking(false)
+        if (!result.ok) {
+          setAutoReadingFailed(true)
+          setAutoReadingError({
+            key,
+            message: preflightTRef.current('research.target.autoReading.error.preflightFailed'),
+          })
+          setSourceCostView(null)
+          return
+        }
+        applyAutoReadingDiagnostic(key, result.diagnostic, sessionId)
+      })
+    }, AUTO_READING_PREFLIGHT_DEBOUNCE_MS)
+    autoReadingTimerRef.current = timer
+    return () => {
+      clearTimeout(timer)
+      if (autoReadingTimerRef.current === timer) autoReadingTimerRef.current = null
+    }
+  }, [
+    autoReadingEnabled,
+    autoReadingQueryText,
+    autoReadingInputKey,
+    autoReadingClarification,
+    autoReadingDialogOpen,
+    autoReadingScopeKey,
+    activeRef,
+    activeContextSessionKey,
+    canExecute,
+    confirmedModelId,
+    editorSnapshot?.revision,
+    requestAutoReadingPreflight,
+    applyAutoReadingDiagnostic,
+    scopeApi,
+  ])
+
+  const visibleAutoReadingSources = useMemo(
+    () =>
+      (sourcesQuery.data?.items ?? []).filter(
+        (source): source is ResearchSource & { source_id: string } =>
+          typeof source.source_id === 'string' && source.source_id.length > 0,
+      ),
+    [sourcesQuery.data],
+  )
+
+  const initialAutoReadingSelection = useCallback(
+    (scope: ResearchScopeSnapshot): string[] => {
+      if (scope.mode === 'single') {
+        return scope.singleSourceId === null ? [] : [scope.singleSourceId]
+      }
+      if (scope.mode === 'selected') return [...scope.sourceIds]
+      return visibleAutoReadingSources.map((source) => source.source_id)
+    },
+    [visibleAutoReadingSources],
+  )
+
+  const buildAutoReadingTempScope = useCallback(
+    (opened: ResearchScopeSnapshot, selected: readonly string[]): ResearchScopeSnapshot => {
+      if (
+        opened.mode === 'single' &&
+        opened.singleSourceId !== null &&
+        selected.includes(opened.singleSourceId)
+      ) {
+        return {
+          mode: 'single',
+          sourceIds: [...opened.sourceIds],
+          noteIds: [...opened.noteIds],
+          singleSourceId: opened.singleSourceId,
+        }
+      }
+      if (opened.mode === 'all') {
+        const allIds = visibleAutoReadingSources.map((source) => source.source_id)
+        if (
+          allIds.length > 0 &&
+          allIds.every((id) => selected.includes(id)) &&
+          selected.every((id) => allIds.includes(id))
+        ) {
+          return {
+            mode: 'all',
+            sourceIds: [],
+            noteIds: [...opened.noteIds],
+            singleSourceId: null,
+          }
+        }
+      }
+      return {
+        mode: 'selected',
+        sourceIds: [...selected],
+        noteIds: [...opened.noteIds],
+        singleSourceId: null,
+      }
+    },
+    [visibleAutoReadingSources],
+  )
+
+  const runAutoReadingDialogPreflight = useCallback(
+    (state: AutoReadingDialogState, selected: readonly string[]): void => {
+      if (selected.length === 0) {
+        // LOW-A：清空全部暂选时没有可试算的资料，不发预检也不保留旧结果；
+        // apply 另行要求暂选非空，避免把空选择交给服务端后 422。
+        const requestSeq = (autoReadingDialogSeqRef.current += 1)
+        autoReadingSeqRef.current += 1
+        autoReadingAbortRef.current?.abort()
+        autoReadingAbortRef.current = null
+        setAutoReadingDialog({
+          ...state,
+          tempSelected: [],
+          requestSeq,
+          decisionDropped: state.decisionDropped,
+          checking: false,
+          failed: false,
+          tempPreflight: null,
+        })
+        setSourceCostView(null)
+        return
+      }
+      const sessionId = activeRef?.sessionId ?? null
+      if (
+        sessionId === null ||
+        confirmedModelId === null ||
+        state.openedDraftText.trim().length === 0
+      ) {
+        const requestSeq = (autoReadingDialogSeqRef.current += 1)
+        autoReadingSeqRef.current += 1
+        setAutoReadingDialog({
+          ...state,
+          tempSelected: [...selected],
+          requestSeq,
+          decisionDropped: state.decisionDropped,
+          checking: false,
+          failed: true,
+          tempPreflight: null,
+        })
+        return
+      }
+      const scope = buildAutoReadingTempScope(state.openedScope, selected)
+      const trigger = state.trigger
+      const query = state.openedDraftText.trim()
+      const start = (decisionId: string | null, decisionDropped: boolean): void => {
+        const requestSeq = (autoReadingDialogSeqRef.current += 1)
+        autoReadingSeqRef.current += 1
+        autoReadingAbortRef.current?.abort()
+        const controller = new AbortController()
+        autoReadingAbortRef.current = controller
+        setAutoReadingDialog({
+          ...state,
+          tempSelected: [...selected],
+          requestSeq,
+          decisionDropped,
+          checking: true,
+          failed: false,
+        })
+        void requestAutoReadingPreflight({
+          sessionId,
+          query,
+          scope,
+          modelId: confirmedModelId,
+          editorRevision: state.openedRevision,
+          decisionId,
+          signal: controller.signal,
+        }).then((result) => {
+          if (controller.signal.aborted) return
+          if (autoReadingDialogSeqRef.current !== requestSeq) return
+          const latest = autoReadingDialogRef.current
+          if (latest === null || latest.trigger !== trigger) return
+          if (!result.ok) {
+            // PR4 把 scope_mode 纳入 decision 的 context_identity：取消/增加资料后
+            // 旧 decision_id 会 409 reading_decision_stale（或 404 not_found）。
+            // 客户端丢弃旧标识，同一弹窗内重试一次无 decision_id 预检（check_seq
+            // 递增，仍受 abort/seq/trigger 校验，迟到旧响应照样丢弃）。
+            if (
+              !decisionDropped &&
+              result.code !== null &&
+              AUTO_READING_DECISION_STALE_CODES.has(result.code)
+            ) {
+              start(null, true)
+              return
+            }
+            setAutoReadingDialog({
+              ...latest,
+              decisionDropped,
+              checking: false,
+              failed: true,
+              tempPreflight: null,
+            })
+            setSourceCostView(null)
+            return
+          }
+          setAutoReadingDialog({
+            ...latest,
+            decisionDropped,
+            checking: false,
+            failed: false,
+            tempPreflight: result.diagnostic,
+          })
+          storeAutoReadingSourceCost(sessionId, result.diagnostic)
+        })
+      }
+      // 弹窗内试算复用已判定 decision_id（判定身份含资料选择）：若此前已丢过旧标识
+      // （decisionDropped），之后切源一律不再回退 initialDiagnostic 的旧 id。
+      const decisionId = state.decisionDropped
+        ? null
+        : state.tempPreflight?.decisionId ?? state.initialDiagnostic?.decisionId ?? null
+      start(decisionId, state.decisionDropped)
+    },
+    [
+      activeRef,
+      buildAutoReadingTempScope,
+      confirmedModelId,
+      requestAutoReadingPreflight,
+      storeAutoReadingSourceCost,
+    ],
+  )
+
+  const openAutoReadingDialog = useCallback(
+    (opening: AutoReadingDialogOpening): void => {
+      if (!autoReadingEnabledRef.current) return
+      autoReadingAbortRef.current?.abort()
+      autoReadingAbortRef.current = null
+      const openedScope = scopeApi.getSnapshot()
+      const tempSelected = initialAutoReadingSelection(openedScope)
+      const trigger = (autoReadingDialogTriggerRef.current += 1)
+      const requestSeq = (autoReadingDialogSeqRef.current += 1)
+      const requestedQuestion = opening.question
+      if (
+        requestedQuestion !== undefined &&
+        (editor.controller?.getSnapshot()?.draftText ?? autoReadingDraftTextRef.current) !==
+          requestedQuestion
+      ) {
+        // 显式 question（澄清回答的 outcome）：草稿对齐到原问题，取消时可按 restoreDraft 回退。
+        editor.setDraftText(requestedQuestion)
+      }
+      const openedDraftText = requestedQuestion ?? autoReadingDraftTextRef.current
+      const next: AutoReadingDialogState = {
+        description: opening.description,
+        trigger,
+        requestSeq,
+        openedScope,
+        openedDraftText,
+        restoreDraft: opening.restoreDraft ?? null,
+        openedRevision: autoReadingRevisionRef.current,
+        initialDiagnostic: opening.preflight,
+        initialMissing: opening.missing,
+        tempSelected,
+        tempPreflight: opening.preflight,
+        decisionDropped: false,
+        checking: false,
+        failed: false,
+        applying: false,
+        pending: false,
+      }
+      if (opening.preflight === null || opening.missing.length > 0) {
+        runAutoReadingDialogPreflight(next, tempSelected)
+      } else {
+        setAutoReadingDialog(next)
+      }
+    },
+    [editor, initialAutoReadingSelection, runAutoReadingDialogPreflight, scopeApi],
+  )
+
+  const toggleAutoReadingDialogSource = useCallback(
+    (sourceId: string): void => {
+      const current = autoReadingDialogRef.current
+      if (current === null || current.applying) return
+      const nextSelected = current.tempSelected.includes(sourceId)
+        ? current.tempSelected.filter((id) => id !== sourceId)
+        : [...current.tempSelected, sourceId]
+      runAutoReadingDialogPreflight(current, nextSelected)
+    },
+    [runAutoReadingDialogPreflight],
+  )
+
+  const restoreAutoReadingScope = useCallback(
+    (snapshot: ResearchScopeSnapshot): void => {
+      const singleBaseMode: Exclude<ResearchScopeMode, 'single'> | null =
+        snapshot.mode === 'single'
+          ? scopeApi.singlePin?.baseMode ?? (snapshot.sourceIds.length > 0 ? 'selected' : 'all')
+          : null
+      scopeApi.hydrateScope(
+        {
+          mode:
+            snapshot.mode === 'single'
+              ? singleBaseMode ?? 'all'
+              : snapshot.mode === 'selected'
+                ? 'selected'
+                : 'all',
+          sourceIds:
+            snapshot.mode === 'single'
+              ? [...snapshot.sourceIds]
+              : snapshot.mode === 'selected'
+                ? [...snapshot.sourceIds]
+                : [],
+          noteIds: [...snapshot.noteIds],
+          singleSourceId: snapshot.singleSourceId,
+        },
+        activeRef?.sessionId ?? null,
+      )
+      for (const edit of scopeSnapshotToEditorEdits(snapshot, singleBaseMode)) {
+        editor.setScope(edit)
+      }
+    },
+    [activeRef, editor, scopeApi],
+  )
+
+  const cancelAutoReadingDialog = useCallback((): void => {
+    const current = autoReadingDialogRef.current
+    if (current === null || current.applying) return
+    autoReadingAbortRef.current?.abort()
+    autoReadingAbortRef.current = null
+    autoReadingDialogSeqRef.current += 1
+    const latestScope = scopeApi.getSnapshot()
+    if (JSON.stringify(latestScope) !== JSON.stringify(current.openedScope)) {
+      restoreAutoReadingScope(current.openedScope)
+    }
+    const latestDraft =
+      editor.controller?.getSnapshot()?.draftText ?? autoReadingDraftTextRef.current
+    if (current.restoreDraft !== null && latestDraft === current.openedDraftText) {
+      // 取消只回退自动对齐的草稿（澄清回答场景回到答案）；用户已改的新输入保留。
+      editor.setDraftText(current.restoreDraft)
+    }
+    setAutoReadingDialog(null)
+  }, [editor, restoreAutoReadingScope, scopeApi])
+
+  const focusAutoReadingInput = useCallback((): void => {
+    const focusInput = (): void => {
+      if (typeof document === 'undefined') return
+      const input = document.querySelector<HTMLElement>('[data-testid="chat-input"]')
+      input?.focus()
+    }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusInput)
+    else setTimeout(focusInput, 0)
+  }, [])
+
+  const editQuestionFromAutoReadingDialog = useCallback((): void => {
+    const current = autoReadingDialogRef.current
+    if (current === null || current.applying) return
+    autoReadingAbortRef.current?.abort()
+    autoReadingAbortRef.current = null
+    autoReadingDialogSeqRef.current += 1
+    const latestDraft =
+      editor.controller?.getSnapshot()?.draftText ?? autoReadingDraftTextRef.current
+    if (latestDraft !== current.openedDraftText) {
+      // 保留原问题；不恢复澄清答案。
+      editor.setDraftText(current.openedDraftText)
+    }
+    setAutoReadingDialog(null)
+    focusAutoReadingInput()
+  }, [editor, focusAutoReadingInput])
+
+  useEffect(
+    () =>
+      subscribeAutoReadingOutcomes(() => {
+        setAutoReadingOutcomeTick((value) => value + 1)
+      }),
+    [],
+  )
+
+  // outcome 版本推进后消费 tracked 登记的结果（迟到/旧会话/未登记一律忽略）。
+  useEffect(() => {
+    if (autoReadingOutcomeTick === 0) return
+    if (!autoReadingEnabledRef.current) return
+    const currentSessionKey = activeContextSessionKey
+    const currentScopeKey = autoReadingScopeKeyRef.current
+    const currentInputKey = autoReadingInputKeyRef.current
+    const currentSessionId = activeRef?.sessionId ?? null
+    const candidates = [
+      ...Array.from(autoReadingTrackedRef.current.entries()).map(([trackedKey, entry]) => ({
+        trackedKey,
+        entry,
+        forget: (): void => {
+          autoReadingTrackedRef.current.delete(trackedKey)
+          entry.dispose?.()
+        },
+      })),
+      ...Array.from(autoReadingRetainedRef.current.entries()).map(([trackedKey, entry]) => ({
+        trackedKey,
+        entry,
+        forget: (): void => {
+          autoReadingRetainedRef.current.delete(trackedKey)
+          entry.releaseLookup()
+        },
+      })),
+    ]
+    for (const { trackedKey, entry: tracked, forget } of candidates) {
+      const outcome = readAutoReadingOutcome(trackedKey)
+      if (outcome === null) continue
+      clearAutoReadingOutcome(trackedKey)
+      if (tracked.sessionKey !== currentSessionKey) {
+        forget()
+        continue
+      }
+      // 资料/问题/模型已变：除已受理终态（lookup_service_rejected，可能已清稿）外，
+      // 迟到结果按新请求丢弃，不得复用旧标识或弹旧弹窗。
+      if (
+        outcome.kind !== 'lookup_service_rejected' &&
+        (tracked.scopeKey !== currentScopeKey || tracked.inputKey !== currentInputKey)
+      ) {
+        forget()
+        continue
+      }
+      // 消费完即注销：避免登记/registry 泄漏，同一幂等键重试时可重新登记。
+      forget()
+      if (tracked.meta.operationId != null && tracked.meta.operationId.length > 0) {
+        consumedSubmissionOperationsRef.current.add(tracked.meta.operationId)
+      }
+      const key = currentInputKey
+      // 澄清回答提交的草稿在发送时被对齐为原问题；答案文本对应的输入键用于
+      // notice/error 显示（诊断回填仍用原问题键），避免恢复答案后提示不显示。
+      const answerKey =
+        tracked.isClarificationAnswer && tracked.answer !== null
+          ? autoReadingInputKeyForQuery(tracked.inputKey, tracked.answer)
+          : key
+      const noticeKey = tracked.isClarificationAnswer ? answerKey : key
+      const diagnosticKey = tracked.isClarificationAnswer ? tracked.inputKey : key
+      const restoreClarificationAnswer = (): void => {
+        if (!tracked.isClarificationAnswer || tracked.answer === null) return
+        const latestDraft =
+          editor.controller?.getSnapshot()?.draftText ?? autoReadingDraftTextRef.current
+        if (latestDraft === tracked.originalQuery) {
+          editor.setDraftText(tracked.answer)
+        }
+      }
+      const clearClarification = (): void => {
+        autoReadingClarificationRef.current = null
+        autoReadingClarificationScopeRef.current = null
+        setAutoReadingClarification(null)
+      }
+      setAutoReadingChecking(false)
+      setAutoReadingFailed(false)
+      if (outcome.kind === 'clarification_required') {
+        const clarification = outcome.clarification
+        if (clarification === null) continue
+        autoReadingClarificationScopeRef.current = currentScopeKey
+        setAutoReadingClarification({
+          clarificationId: clarification.clarificationId,
+          question: clarification.question,
+          originalQuery: tracked.originalQuery,
+        })
+        setAutoReadingNotice(null)
+        setAutoReadingError(null)
+        restoreClarificationAnswer()
+        continue
+      }
+      if (outcome.kind === 'unresolved') {
+        // 澄清回答提交的 200 unresolved 是终态结果：旧澄清必须先清，否则残留 answer 主按钮/旧提示。
+        if (tracked.isClarificationAnswer) clearClarification()
+        setAutoReadingNotice({
+          key: noticeKey,
+          notice: {
+            kind: 'unresolved',
+            title: t('research.target.autoReading.unresolved.title'),
+            hint: t('research.target.autoReading.unresolved.hint'),
+            question: null,
+            missing: [],
+          },
+        })
+        setAutoReadingError(null)
+        restoreClarificationAnswer()
+        continue
+      }
+      if (outcome.kind === 'lookup_service_rejected') {
+        if (tracked.isClarificationAnswer) clearClarification()
+        setAutoReadingNotice(null)
+        setAutoReadingError({
+          key: noticeKey,
+          message: autoReadingErrorText(outcome.code ?? outcome.reason ?? null),
+        })
+        openAutoReadingDialog({
+          description: 'serviceRejected',
+          preflight: outcome.preflight,
+          missing: outcome.missing,
+          question: tracked.originalQuery,
+          restoreDraft: tracked.isClarificationAnswer ? tracked.answer : null,
+        })
+        continue
+      }
+      // preflight_rejected（422 / 503）
+      const code = outcome.code ?? outcome.reason ?? null
+      const missing =
+        outcome.missing.length > 0
+          ? outcome.missing
+          : outcome.preflight?.readingPlan?.missing ?? []
+      const unavailableRejection =
+        outcome.preflight?.status === 'unavailable' ||
+        (outcome.preflight === null &&
+          (code === 'research_auto_reading_full_unavailable' ||
+            code === 'intent_unavailable'))
+      if (unavailableRejection) {
+        // 检查不可用（能力/意图/服务）不是超限：不打开容量恢复弹窗、不清澄清、
+        // 不覆盖答案草稿；先回填诊断再设置具体原因（apply 会清除旧错误）。
+        if (outcome.preflight !== null && currentSessionId !== null) {
+          applyAutoReadingDiagnostic(diagnosticKey, outcome.preflight, currentSessionId)
+        }
+        // 澄清回答提交的检查不可用：保留澄清以便重试回答，恢复答案草稿并
+        // 以答案文本对应的输入键挂错误，使 hint 可见（原问题键会被诊断覆盖）。
+        restoreClarificationAnswer()
+        setAutoReadingError({
+          key: noticeKey,
+          message:
+            outcome.preflight !== null
+              ? autoReadingUnavailableText(outcome.preflight)
+              : autoReadingErrorText(code),
+        })
+        setAutoReadingNotice(null)
+        continue
+      }
+      const message = autoReadingErrorText(code)
+      setAutoReadingError({ key: noticeKey, message })
+      // 422/503 的 detail.preflight 回填主输入区诊断（含 decision_id）：取消弹窗后
+      // 主按钮按已知超限/缺资料提示，不再以空 decision_id 重新触发判定。
+      if (outcome.preflight !== null && currentSessionId !== null) {
+        applyAutoReadingDiagnostic(diagnosticKey, outcome.preflight, currentSessionId)
+      }
+      if (
+        code === 'clarification_stale' ||
+        code === 'clarification_expired' ||
+        code === 'clarification_invalid' ||
+        code === 'clarification_answer_invalid' ||
+        code === 'clarification_not_found' ||
+        code === 'clarification_in_progress' ||
+        code === 'decision_stale' ||
+        code === 'decision_in_progress' ||
+        code === 'reading_decision_stale' ||
+        code === 'reading_decision_in_progress' ||
+        code === 'reading_decision_not_found'
+      ) {
+        clearClarification()
+        setAutoReadingNotice(null)
+        if (!code.startsWith('clarification_')) {
+          restoreClarificationAnswer()
+          continue
+        }
+      }
+      // 澄清回答提交的非 clarification_* 422（如 context_limit_exceeded）同样是旧澄清终态。
+      if (tracked.isClarificationAnswer) clearClarification()
+      setAutoReadingNotice(null)
+      if (outcome.preflight === null && missing.length === 0) {
+        restoreClarificationAnswer()
+        continue
+      }
+      const description: CapacityRecoveryDescription =
+        code === 'service_rejected' || outcome.preflight?.reason === 'service_rejected'
+          ? 'serviceRejected'
+          : missing.length > 0
+            ? 'missingRequired'
+            : 'default'
+      openAutoReadingDialog({
+        description,
+        preflight: outcome.preflight,
+        missing,
+        question: tracked.originalQuery,
+        restoreDraft: tracked.isClarificationAnswer ? tracked.answer : null,
+      })
+    }
+  }, [
+    activeContextSessionKey,
+    activeRef,
+    applyAutoReadingDiagnostic,
+    autoReadingErrorText,
+    autoReadingUnavailableText,
+    autoReadingOutcomeTick,
+    editor,
+    openAutoReadingDialog,
+    t,
+  ])
+
+  /**
+   * runSend 的自动阅读闸门：fit/unknown 放行（fit 回传 decision_id），
+   * over_limit/missing/unavailable 阻断并给出 notice/dialog/hint，
+   * 无有效诊断时立即预检（同一 key 判定）；clarification 等待期走回答路径。
+   */
+  const gateAutoReadingSend = useCallback(
+    async (text: string): Promise<boolean> => {
+      if (!autoReadingEnabledRef.current) return true
+      if (pendingAutoReadingMetaRef.current !== null) return true
+      const clarification = autoReadingClarificationRef.current
+      if (clarification !== null) {
+        // 澄清回答必须是实际答案：空答案/未改答案不派发、不设 pending meta。
+        const answer = text.trim()
+        if (answer.length === 0 || answer === clarification.originalQuery.trim()) {
+          setSendError(t('research.target.autoReading.hint.answerRequired'))
+          return false
+        }
+        pendingAutoReadingMetaRef.current = {
+          decisionId: null,
+          clarification: {
+            clarificationId: clarification.clarificationId,
+            originalQuery: clarification.originalQuery,
+            answer: text,
+          },
+        }
+        return true
+      }
+      const rejectDiagnostic = (diagnostic: PreflightDiagnostic): false => {
+        const missing = diagnostic.readingPlan?.missing ?? []
+        if (diagnostic.status === 'unavailable') {
+          setSendError(autoReadingUnavailableText(diagnostic))
+          return false
+        }
+        const missingBlocked =
+          diagnostic.status === 'missing_required' || missing.length > 0
+        setSendError(
+          missingBlocked
+            ? t('research.target.autoReading.hint.missingRequired')
+            : t('research.target.autoReading.hint.overLimit'),
+        )
+        openAutoReadingDialog({
+          description: missingBlocked ? 'missingRequired' : 'default',
+          preflight: diagnostic,
+          missing,
+        })
+        return false
+      }
+      const diagnostic = autoReadingDiagnosticRef.current
+      if (diagnostic !== null) {
+        const missing = diagnostic.readingPlan?.missing ?? []
+        if (
+          diagnostic.status === 'unavailable' ||
+          diagnostic.status === 'over_limit' ||
+          diagnostic.status === 'missing_required' ||
+          missing.length > 0
+        ) {
+          return rejectDiagnostic(diagnostic)
+        }
+        pendingAutoReadingMetaRef.current = {
+          decisionId: diagnostic.status === 'fit' ? diagnostic.decisionId : null,
+          clarification: null,
+        }
+        return true
+      }
+      const query = text.trim()
+      if (query.length === 0) {
+        setSendError(t('research.target.composer.emptyDisabled'))
+        return false
+      }
+      const sessionId = activeRef?.sessionId ?? null
+      if (sessionId === null) {
+        setSendError(t('research.target.composer.noActiveSession'))
+        return false
+      }
+      const modelId = confirmedModelId
+      if (modelId === null) {
+        setSendError(
+          blockedHint.length > 0 ? blockedHint : t('research.target.composer.modelUnavailable'),
+        )
+        return false
+      }
+      const key = autoReadingInputKeyRef.current
+      autoReadingSeqRef.current += 1
+      // 取消尚未触发的防抖预检，避免其稍后 abort 本次立即预检。
+      if (autoReadingTimerRef.current !== null) {
+        clearTimeout(autoReadingTimerRef.current)
+        autoReadingTimerRef.current = null
+      }
+      autoReadingAbortRef.current?.abort()
+      const controller = new AbortController()
+      autoReadingAbortRef.current = controller
+      setAutoReadingChecking(true)
+      setAutoReadingFailed(false)
+      const result = await requestAutoReadingPreflight({
+        sessionId,
+        query,
+        scope: scopeApi.getSnapshot(),
+        modelId,
+        editorRevision: autoReadingRevisionRef.current,
+        decisionId: null,
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted) return false
+      if (!autoReadingEnabledRef.current || autoReadingInputKeyRef.current !== key) {
+        setAutoReadingChecking(false)
+        setSendError(t('research.target.autoReading.error.inputChanged'))
+        return false
+      }
+      setAutoReadingChecking(false)
+      if (!result.ok) {
+        const message = t('research.target.autoReading.error.preflightFailed')
+        setAutoReadingFailed(true)
+        setAutoReadingError({ key, message })
+        setSourceCostView(null)
+        setSendError(message)
+        return false
+      }
+      applyAutoReadingDiagnostic(key, result.diagnostic, sessionId)
+      const diagnosticAfter = result.diagnostic
+      const missingAfter = diagnosticAfter.readingPlan?.missing ?? []
+      if (
+        diagnosticAfter.status === 'unavailable' ||
+        diagnosticAfter.status === 'over_limit' ||
+        diagnosticAfter.status === 'missing_required' ||
+        missingAfter.length > 0
+      ) {
+        return rejectDiagnostic(diagnosticAfter)
+      }
+      pendingAutoReadingMetaRef.current = {
+        decisionId: diagnosticAfter.status === 'fit' ? diagnosticAfter.decisionId : null,
+        clarification: null,
+      }
+      return true
+    },
+    [
+      activeRef,
+      applyAutoReadingDiagnostic,
+      autoReadingUnavailableText,
+      blockedHint,
+      confirmedModelId,
+      openAutoReadingDialog,
+      requestAutoReadingPreflight,
+      scopeApi,
+      t,
+    ],
+  )
+
   /**
    * session 模式发送（DESIGN §9.6/I4）：editor hold → flush → 快照复核 →
    * controller.send。任一步失败都释放 hold、保留输入，并给出**可见原因**
@@ -983,6 +2223,29 @@ export function useTargetConversation(options: {
         setSendError(t('research.target.composer.noActiveSession'))
         return false
       }
+      // #1768 PR6：捕获并消费一次性的自动阅读提交元数据（决策 id / 澄清回答）。
+      const pendingAutoReading = pendingAutoReadingMetaRef.current
+      pendingAutoReadingMetaRef.current = null
+      const isClarificationAnswer = pendingAutoReading?.clarification != null
+      // #1768 PR6：澄清回答只把答案文本随澄清标识上送；用户原问题仍作为
+      // query（服务端按 clarification_id 关联原问题），且草稿在提交时刻须等于 query。
+      const answer = isClarificationAnswer ? query : null
+      if (isClarificationAnswer) {
+        const clarification = pendingAutoReading?.clarification ?? null
+        if (
+          clarification === null ||
+          answer === null ||
+          answer.trim().length === 0 ||
+          answer.trim() === clarification.originalQuery.trim()
+        ) {
+          setSendError(t('research.target.autoReading.hint.answerRequired'))
+          return false
+        }
+      }
+      const wireQuery =
+        pendingAutoReading?.clarification != null
+          ? pendingAutoReading.clarification.originalQuery
+          : query
       // R21/R22：捕获本次发送意图所属视图代际/控制器/takeover 序号；迟到的
       // 异步成功只能进入这一意图的通知，不能作用于之后的会话/视图。
       const sendViewGeneration = viewGenerationRef.current
@@ -1009,12 +2272,22 @@ export function useTargetConversation(options: {
       // 互斥形态（single → source_ids=[] / note_ids=[]）。
       const wireSelection = normalizeSelectionForWire(selection)
       const scopeLabel = formatScopeLabel(frozenScope, t)
+      let keepErrorSilent = false
       const sent = await runGuarded(
         async (modelId) => {
           const operationId =
             typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
               ? crypto.randomUUID()
               : `op_${Date.now()}_${Math.random().toString(36).slice(2)}`
+          if (isClarificationAnswer && answer !== null) {
+            // PR4：澄清绑定要求 facts.query == original question；提交时刻草稿也须等于
+            // wire query（答案只由 clarification_answer 上送），因此先把草稿对齐原问题。
+            const currentDraft =
+              editor.controller?.getSnapshot()?.draftText ?? autoReadingDraftTextRef.current
+            if (currentDraft !== wireQuery) {
+              editor.setDraftText(wireQuery)
+            }
+          }
           editor.hold('submit', operationId)
           const flushed = await editor.flush('submit')
           // §9.3/I4：只有已保存/无需保存才允许发送（不以旧版本发出）。
@@ -1025,7 +2298,7 @@ export function useTargetConversation(options: {
           }
           const controller = editor.controller
           const fresh = controller?.getSnapshot() ?? null
-          if (fresh === null || fresh.draftText !== query) {
+          if (fresh === null || fresh.draftText !== wireQuery) {
             pendingSubmitTextRef.current = null
             editor.release(operationId)
             setSendError(t('research.target.composer.draftNotSaved'))
@@ -1059,7 +2332,8 @@ export function useTargetConversation(options: {
             setSendError(t('research.target.composer.scopeChanged'))
             return false
           }
-          pendingSubmitTextRef.current = query
+          // 提交时刻草稿已对齐为 wire query（澄清回答也提交原问题）；清稿结算按它比对。
+          pendingSubmitTextRef.current = wireQuery
           let idempotencyKey: string
           try {
             idempotencyKey = buildSubmissionKey({
@@ -1076,9 +2350,76 @@ export function useTargetConversation(options: {
             setSendError(t('research.target.composer.sendFailed'))
             return false
           }
+          // #1768 PR6：自动阅读提交登记（api 层据此附带 v1 头 / decision_id 或
+          // clarification_id+answer，并记录 200 状态 / 422 / 503 诊断 outcome）。
+          if (autoReadingEnabledRef.current === true) {
+            const meta: AutoReadingMeta = {
+              projectId: projectId ?? '',
+              sessionId: targetSessionId,
+              target: { kind: 'global' },
+              draftToken: fresh.draftToken,
+              idempotencyKey,
+              decisionId: isClarificationAnswer ? null : pendingAutoReading?.decisionId ?? null,
+              clarification:
+                isClarificationAnswer &&
+                pendingAutoReading?.clarification != null &&
+                answer !== null
+                  ? {
+                      id: pendingAutoReading.clarification.clarificationId,
+                      answer,
+                    }
+                  : null,
+              operationId,
+            }
+            const dispose = registerAutoReadingSubmission(meta)
+            // 新问题 / 新澄清回答 = 新逻辑操作：同会话上一逻辑操作的登记与 outcome 作废。
+            for (const [trackedKey, tracked] of Array.from(autoReadingTrackedRef.current.entries())) {
+              if (tracked.sessionKey === sendSessionKey && trackedKey !== idempotencyKey) {
+                tracked.dispose?.()
+                autoReadingTrackedRef.current.delete(trackedKey)
+                clearAutoReadingOutcome(trackedKey)
+              }
+            }
+            for (const [trackedKey, tracked] of Array.from(autoReadingRetainedRef.current.entries())) {
+              if (tracked.sessionKey === sendSessionKey && trackedKey !== idempotencyKey) {
+                tracked.releaseLookup()
+                autoReadingRetainedRef.current.delete(trackedKey)
+                clearAutoReadingOutcome(trackedKey)
+              }
+            }
+            // 用本次发送的实际冻结范围/模型/草稿组装 key（与渲染期
+            // autoReadingScopeKey/autoReadingInputKey 形状一致），避免
+            // 弹窗 apply 后 restore 范围尚未重渲染时被误判为迟到结果。
+            const trackedScopeKey = JSON.stringify({
+              mode: frozenScope.mode,
+              sourceIds: frozenScope.sourceIds,
+              noteIds: frozenScope.noteIds,
+              singleSourceId: frozenScope.singleSourceId,
+            })
+            const trackedInputKey = JSON.stringify({
+              session: sendSessionKey,
+              query: fresh.draftText,
+              modelId: modelId ?? null,
+              scope: trackedScopeKey,
+            })
+            autoReadingTrackedRef.current.set(idempotencyKey, {
+              sessionKey: sendSessionKey,
+              scopeKey: trackedScopeKey,
+              inputKey: trackedInputKey,
+              originalQuery: wireQuery,
+              isClarificationAnswer,
+              answer: isClarificationAnswer ? answer : null,
+              meta,
+              dispose,
+            })
+            pendingAutoReadingClearRef.current.set(operationId, {
+              answer: isClarificationAnswer,
+              idempotencyKey,
+            })
+          }
           pendingClearControllersRef.current.set(operationId, chatConversation)
           const result = await chatConversation.send({
-            query,
+            query: wireQuery,
             modelId,
             contextLevel: sendContextLevel,
             sourceIds: [...wireSelection.sourceIds],
@@ -1099,6 +2440,20 @@ export function useTargetConversation(options: {
             workPurpose: purposeInferenceAvailable === true ? purpose : null,
           })
           if (result.status !== 'ok') {
+            const trackedAuto = autoReadingTrackedRef.current.get(idempotencyKey)
+            const outcomeConsumed = consumedSubmissionOperationsRef.current.has(operationId)
+            const outcomePending = readAutoReadingOutcome(idempotencyKey) !== null
+            const hadAutoReadingOutcome =
+              trackedAuto !== undefined && (outcomePending || outcomeConsumed)
+            consumedSubmissionOperationsRef.current.delete(operationId)
+            // api 层已同步记录 422/503/200 状态体 outcome 时保留登记，等 outcome effect 消费
+            // （否则提前清掉会让弹窗/澄清丢失）；无 outcome 的普通失败才立刻作废。
+            if (trackedAuto !== undefined && !hadAutoReadingOutcome) {
+              trackedAuto.dispose?.()
+              autoReadingTrackedRef.current.delete(idempotencyKey)
+              clearAutoReadingOutcome(idempotencyKey)
+            }
+            pendingAutoReadingClearRef.current.delete(operationId)
             pendingSubmitTextRef.current = null
             pendingClearControllersRef.current.delete(operationId)
             editor.release(operationId)
@@ -1120,8 +2475,21 @@ export function useTargetConversation(options: {
               // 上一条消息状态未知时先查回服务端事实，避免把未知误报成模型/范围错误。
               setSendError(t('research.submission.outcomeUnknownHint'))
               void chatConversation.lookupSubmission()
+            } else if (hadAutoReadingOutcome) {
+              // 422/503/200 状态体 outcome 由 outcome effect 呈现澄清/弹窗/notice；
+              // 不把受控拒绝显示为"消息未发送"。
+              setSendError(null)
+              keepErrorSilent = true
             } else {
               setSendError(t('research.target.composer.sendFailed'))
+            }
+            if (!hadAutoReadingOutcome && isClarificationAnswer && answer !== null) {
+              // 无 outcome 的真实失败：把草稿从对齐用的原问题恢复为答案（仅当草稿未再变）。
+              const currentDraft =
+                editor.controller?.getSnapshot()?.draftText ?? autoReadingDraftTextRef.current
+              if (currentDraft === wireQuery) {
+                editor.setDraftText(answer)
+              }
             }
             return false
           }
@@ -1162,7 +2530,10 @@ export function useTargetConversation(options: {
       )
       if (sent !== true) {
         // consent 取消/身份失效：runGuarded 未派发（零副作用），原因可见。
-        setSendError((current) => current ?? t('research.target.composer.sendFailed'))
+        // outcome 已消费的受控拒绝保持 sendError 为空（由 clarification/notice/弹窗呈现）。
+        if (!keepErrorSilent) {
+          setSendError((current) => current ?? t('research.target.composer.sendFailed'))
+        }
         return false
       }
       return true
@@ -1225,7 +2596,13 @@ export function useTargetConversation(options: {
       contextLevelOverride?: ResearchContextLevel,
     ): Promise<boolean> => {
       const query = text
-      if (query.trim().length === 0) return false
+      if (query.trim().length === 0) {
+        // 澄清等待期空答案直接给出可见原因（不静默吞掉）。
+        if (autoReadingEnabledRef.current && autoReadingClarificationRef.current !== null) {
+          setSendError(t('research.target.autoReading.hint.answerRequired'))
+        }
+        return false
+      }
       setSendError(null)
       if (noActiveSession) {
         setSendError(t('research.target.composer.noActiveSession'))
@@ -1253,7 +2630,18 @@ export function useTargetConversation(options: {
         return false
       }
       if (sessionRuntime === null) return sendLegacy(query, effectiveSendLevel)
-      return sendSession(query, purpose, effectiveSendLevel)
+      const autoReadingAllowed = await gateAutoReadingSend(query)
+      if (!autoReadingAllowed) {
+        pendingAutoReadingMetaRef.current = null
+        return false
+      }
+      // LOW-5：gate 放行后 sendSession 可能在消费 meta 前早退（无会话/澄清校验失败），
+      // 用 finally 兜底清空 pending meta，避免脏 decision/澄清答案带到下一次提交。
+      try {
+        return await sendSession(query, purpose, effectiveSendLevel)
+      } finally {
+        pendingAutoReadingMetaRef.current = null
+      }
     },
     [
       blockedHint,
@@ -1261,6 +2649,7 @@ export function useTargetConversation(options: {
       confirmedModelId,
       contextLevelBlockedText,
       contextLevel,
+      gateAutoReadingSend,
       isScopeBlockedFor,
       noActiveSession,
       scopeSnapshot.mode,
@@ -1625,6 +3014,342 @@ export function useTargetConversation(options: {
     [activeRef, scopeApi],
   )
 
+  const applyAutoReadingDialog = useCallback((): void => {
+    const current = autoReadingDialogRef.current
+    if (current === null || current.applying || current.checking || current.failed) return
+    if (current.tempSelected.length === 0) return
+    const diagnostic = current.tempPreflight
+    if (diagnostic === null) return
+    const isFit = diagnostic.status === 'fit'
+    // H1：409/404 后丢弃旧 decision_id 并以无 decision 重试；PR4 该路径返回
+    // 200 unknown —— 视作新操作，允许 apply（服务端在提交时首次判定）。
+    const isDroppedUnknown = current.decisionDropped && diagnostic.status === 'unknown'
+    if (!isFit && !isDroppedUnknown) return
+    if ((diagnostic.readingPlan?.missing ?? []).length > 0) return
+    const nextScope = buildAutoReadingTempScope(current.openedScope, current.tempSelected)
+    restoreAutoReadingScope(nextScope)
+    pendingAutoReadingMetaRef.current = {
+      decisionId: isFit ? diagnostic.decisionId : null,
+      clarification: null,
+    }
+    const latestDraft =
+      editor.controller?.getSnapshot()?.draftText ?? autoReadingDraftTextRef.current
+    if (latestDraft !== current.openedDraftText) {
+      // apply 以弹窗问题文本提交；草稿被用户改动时先对齐。
+      editor.setDraftText(current.openedDraftText)
+    }
+    setAutoReadingDialog({ ...current, applying: true, failed: false })
+    void send(current.openedDraftText).then((ok) => {
+      if (ok) {
+        autoReadingDialogSeqRef.current += 1
+        autoReadingAbortRef.current?.abort()
+        autoReadingAbortRef.current = null
+        setAutoReadingDialog(null)
+        return
+      }
+      pendingAutoReadingMetaRef.current = null
+      const latest = autoReadingDialogRef.current
+      if (latest !== null && latest.trigger === current.trigger) {
+        setAutoReadingDialog({ ...latest, applying: false, failed: true })
+      }
+    })
+  }, [buildAutoReadingTempScope, editor, restoreAutoReadingScope, send])
+
+  const autoReadingStoredNotice =
+    autoReadingNotice !== null && autoReadingNotice.key === autoReadingInputKey
+      ? autoReadingNotice.notice
+      : null
+  const autoReadingMatchedError =
+    autoReadingError !== null && autoReadingError.key === autoReadingInputKey
+      ? autoReadingError.message
+      : null
+  const autoReadingClarificationNotice: TargetAutoReadingNotice | null =
+    autoReadingClarification !== null
+      ? {
+          kind: 'clarification',
+          title: t('research.target.autoReading.clarification.title'),
+          hint: t('research.target.autoReading.clarification.hint'),
+          question: autoReadingClarification.question,
+          missing: [],
+        }
+      : null
+  const autoReadingMissingNotice: TargetAutoReadingNotice | null =
+    autoReadingEnabled && autoReadingShowMissing && autoReadingClarification === null
+      ? {
+          kind: 'missing',
+          title: t('research.target.autoReading.missing.title'),
+          hint: t('research.target.autoReading.missing.hint'),
+          question: null,
+          missing: autoReadingMissingList,
+        }
+      : null
+  const autoReadingNoticeProjection = autoReadingEnabled
+    ? autoReadingClarificationNotice ?? autoReadingStoredNotice ?? autoReadingMissingNotice
+    : null
+
+  const autoReadingHintProjection: string | null = (() => {
+    if (!autoReadingEnabled) {
+      return sessionWired ? t('research.target.autoReading.hint.manual') : null
+    }
+    if (autoReadingDialogOpen) return null
+    if (autoReadingMatchedError !== null) return autoReadingMatchedError
+    if (autoReadingClarification !== null) {
+      return autoReadingQueryText.length === 0
+        ? t('research.target.autoReading.hint.answerRequired')
+        : null
+    }
+    // LOW-2：空草稿不是「正在检查」，主按钮显示空草稿禁用原因，hint 留空。
+    if (autoReadingQueryText.length === 0) return null
+    if (autoReadingChecking) return t('research.target.autoReading.hint.checking')
+    if (autoReadingFailed) return t('research.target.autoReading.error.preflightFailed')
+    if (autoReadingDiagnostic === null) return t('research.target.autoReading.hint.checking')
+    if (autoReadingShowMissing) return t('research.target.autoReading.hint.missingRequired')
+    if (autoReadingDiagnostic.status === 'over_limit') {
+      return t('research.target.autoReading.hint.overLimit')
+    }
+    if (autoReadingDiagnostic.status === 'unavailable') {
+      return autoReadingUnavailableText(autoReadingDiagnostic)
+    }
+    return null
+  })()
+
+  const autoReadingModelBlocked = !canExecute
+    ? blockedHint.length > 0
+      ? blockedHint
+      : t('research.target.composer.modelUnavailable')
+    : null
+  const autoReadingSendBlocked =
+    autoReadingModelBlocked ??
+    scopeBlockedText ??
+    (autoReadingQueryText.length === 0
+      ? t('research.target.composer.emptyDisabled')
+      : isStreaming
+        ? t('research.errors.generationInProgress')
+        : null)
+
+  const autoReadingPrimary: TargetAutoReadingPrimary = (() => {
+    const disabledPrimary = (
+      kind: TargetAutoReadingPrimary['kind'],
+      label: string,
+      reason: string | null,
+    ): TargetAutoReadingPrimary => ({
+      kind,
+      label,
+      disabled: true,
+      reason,
+      onActivate: () => {},
+    })
+    if (!autoReadingEnabled) {
+      return disabledPrimary('send', t('research.target.autoReading.primary.send'), null)
+    }
+    if (autoReadingClarification !== null) {
+      // P5：澄清等待期不改写原问题为答案——草稿仍等于原问题时视为尚未作答。
+      const answerUnchanged =
+        autoReadingQueryText.trim() === autoReadingClarification.originalQuery.trim()
+      const answerBlocked =
+        autoReadingQueryText.length === 0 || answerUnchanged
+          ? t('research.target.autoReading.hint.answerRequired')
+          : autoReadingModelBlocked ??
+            (isStreaming ? t('research.errors.generationInProgress') : null)
+      return {
+        kind: 'answer',
+        label: t('research.target.autoReading.primary.answer'),
+        disabled: answerBlocked !== null,
+        reason: answerBlocked,
+        onActivate: () => {
+          void send(autoReadingDraftTextRef.current)
+        },
+      }
+    }
+    if (autoReadingQueryText.length === 0) {
+      return disabledPrimary(
+        'send',
+        t('research.target.autoReading.primary.send'),
+        t('research.target.composer.emptyDisabled'),
+      )
+    }
+    if (autoReadingChecking) {
+      return disabledPrimary(
+        'checking',
+        t('research.target.autoReading.primary.send'),
+        t('research.target.autoReading.hint.checking'),
+      )
+    }
+    if (autoReadingFailed) {
+      return disabledPrimary(
+        'unavailable',
+        t('research.target.autoReading.primary.unavailable'),
+        t('research.target.autoReading.error.preflightFailed'),
+      )
+    }
+    if (autoReadingDiagnostic === null) {
+      return disabledPrimary(
+        'checking',
+        t('research.target.autoReading.primary.send'),
+        t('research.target.autoReading.hint.checking'),
+      )
+    }
+    if (
+      autoReadingShowMissing ||
+      autoReadingDiagnostic.status === 'over_limit'
+    ) {
+      const isMissing =
+        autoReadingDiagnostic.status === 'missing_required' ||
+        autoReadingMissingList.length > 0
+      const blockReason = isMissing
+        ? t('research.target.autoReading.hint.missingRequired')
+        : t('research.target.autoReading.hint.overLimit')
+      const actions = autoReadingDiagnostic.actions
+      // 契约：主按钮按 actions 中 PR6 可执行动作显示（adjust_sources / edit_question）；
+      // 仅有 switch_model/new_conversation 时不造伪动作，禁用并给通用提示。
+      if (actions.length === 0 || actions.includes('adjust_sources')) {
+        return {
+          kind: 'adjust_sources',
+          label: t('research.target.autoReading.primary.adjustSources'),
+          disabled: false,
+          reason: blockReason,
+          onActivate: () => {
+            openAutoReadingDialog({
+              description: isMissing ? 'missingRequired' : 'default',
+              preflight: autoReadingDiagnosticRef.current,
+              missing: autoReadingDiagnosticRef.current?.readingPlan?.missing ?? [],
+            })
+          },
+        }
+      }
+      if (actions.includes('edit_question')) {
+        return {
+          kind: 'edit_question',
+          label: t('research.target.autoReading.primary.editQuestion'),
+          disabled: false,
+          reason: blockReason,
+          onActivate: focusAutoReadingInput,
+        }
+      }
+      return disabledPrimary(
+        'unavailable',
+        t('research.target.autoReading.primary.unavailable'),
+        t('research.target.autoReading.hint.unavailable'),
+      )
+    }
+    if (autoReadingDiagnostic.status === 'unavailable') {
+      return disabledPrimary(
+        'unavailable',
+        t('research.target.autoReading.primary.unavailable'),
+        autoReadingUnavailableText(autoReadingDiagnostic),
+      )
+    }
+    const disabled = autoReadingSendBlocked !== null
+    return {
+      kind: 'send',
+      label: t('research.target.autoReading.primary.send'),
+      disabled,
+      reason: disabled ? autoReadingSendBlocked : null,
+      onActivate: () => {
+        void send(autoReadingDraftTextRef.current)
+      },
+    }
+  })()
+
+  const autoReadingDialogProjection: TargetCapacityRecoveryState | null =
+    autoReadingDialog === null
+      ? null
+      : (() => {
+          const current = autoReadingDialog
+          const diagnostic = current.tempPreflight ?? current.initialDiagnostic
+          const tokenBySource = new Map<string, number | null>()
+          for (const entry of diagnostic?.bySource ?? []) {
+            tokenBySource.set(entry.sourceId, entry.tokens)
+          }
+          const labelBySource = new Map<string, string>()
+          for (const source of visibleAutoReadingSources) {
+            labelBySource.set(
+              source.source_id,
+              researchSourceTitle({
+                title: source.title ?? null,
+                document_id: source.document_id,
+              }),
+            )
+          }
+          const ids: string[] = []
+          const addId = (id: string | null): void => {
+            if (id !== null && id.length > 0 && !ids.includes(id)) ids.push(id)
+          }
+          for (const source of visibleAutoReadingSources) addId(source.source_id)
+          for (const id of current.openedScope.sourceIds) addId(id)
+          addId(current.openedScope.singleSourceId)
+          for (const id of current.tempSelected) addId(id)
+          for (const entry of diagnostic?.bySource ?? []) addId(entry.sourceId)
+          const sources: CapacityRecoverySourceRow[] = ids.map((sourceId) => ({
+            sourceId,
+            label: labelBySource.get(sourceId) ?? sourceId,
+            tokens: tokenBySource.get(sourceId) ?? null,
+            checked: current.tempSelected.includes(sourceId),
+          }))
+          const missing = diagnostic?.readingPlan?.missing ?? current.initialMissing
+          const notChecked =
+            current.tempPreflight === null && !current.checking && !current.failed
+          const dialogStatus = current.tempPreflight?.status ?? null
+          const droppedUnknown =
+            current.decisionDropped && dialogStatus === 'unknown'
+          const selectionEmpty = current.tempSelected.length === 0
+          const applyEnabled =
+            current.tempPreflight !== null &&
+            (current.tempPreflight.status === 'fit' || droppedUnknown) &&
+            (current.tempPreflight.readingPlan?.missing ?? []).length === 0 &&
+            !selectionEmpty &&
+            !current.checking &&
+            !current.failed &&
+            !current.applying
+          const dialogHint =
+            current.checking || current.failed || current.applying
+              ? null
+              : selectionEmpty
+                ? t('research.target.autoReading.hint.selectionEmpty')
+                : droppedUnknown
+                  ? // H1：旧 decision 已被丢弃，暂选尚未经服务端判定（提交时首次判定）。
+                    t('research.target.autoReading.hint.selectionPending')
+                  : !notChecked && !applyEnabled
+                  ? missing.length > 0 || dialogStatus === 'missing_required'
+                    ? t('research.target.autoReading.hint.missingRequired')
+                    : dialogStatus === 'over_limit'
+                      ? t('research.target.autoReading.hint.overLimit')
+                      : dialogStatus === 'unavailable'
+                        ? autoReadingUnavailableText(diagnostic)
+                        : dialogStatus === 'unknown' || dialogStatus === null
+                          ? t('research.target.autoReading.hint.capacityUnknown')
+                          : null
+                  : null
+          return {
+            description: current.description,
+            unit: diagnostic?.unit ?? null,
+            requiredInput: diagnostic?.requiredInput ?? null,
+            inputBudget: diagnostic?.inputBudget ?? null,
+            reduceBy: diagnostic?.reduceBy ?? null,
+            sources,
+            missing,
+            checking: current.checking,
+            failed: current.failed,
+            notChecked,
+            hint: dialogHint,
+            applyEnabled,
+            applying: current.applying,
+            onToggleSource: toggleAutoReadingDialogSource,
+            onApply: applyAutoReadingDialog,
+            onEditQuestion: editQuestionFromAutoReadingDialog,
+            onCancel: cancelAutoReadingDialog,
+          }
+        })()
+
+  const autoReadingState: TargetAutoReadingState = {
+    enabled: autoReadingEnabled,
+    status: autoReadingEnabled ? autoReadingDiagnostic?.status ?? null : null,
+    primary: autoReadingPrimary,
+    hint: autoReadingHintProjection,
+    notice: autoReadingNoticeProjection,
+    dialog: autoReadingDialogProjection,
+  }
+
   return {
     sessionWired,
     runtimeAvailable,
@@ -1676,5 +3401,6 @@ export function useTargetConversation(options: {
     openSession,
     newSession,
     pinSingleSource,
+    autoReading: autoReadingState,
   }
 }
