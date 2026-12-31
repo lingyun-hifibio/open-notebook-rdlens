@@ -3183,7 +3183,8 @@ export function useTargetConversation(options: {
    * PR7：新建对话并把当前草稿与资料范围带入新会话（不自动发送）。
    * 失败时不切换会话、不清空草稿/范围；应用级 applying 同步互斥。
    */
-  const runNewConversation = useCallback(async (): Promise<boolean> => {
+  const runNewConversation = useCallback(
+    async (options?: { onFailed?: () => void }): Promise<boolean> => {
     if (autoReadingApplyingRef.current) return false
     autoReadingApplyingRef.current = true
     const carriedDraft =
@@ -3202,7 +3203,10 @@ export function useTargetConversation(options: {
       } catch {
         created = null
       }
-      if (!created) return false
+      if (!created) {
+        options?.onFailed?.()
+        return false
+      }
       const nextSessionKey = sessionKey(created.ref)
       try {
         // 先置位：hydrateScope 可能已部分写入后抛错，失败时仍需恢复原范围。
@@ -3253,12 +3257,33 @@ export function useTargetConversation(options: {
         freshSessionKeyRef.current = previousFreshKey
         hydratedSessionKeyRef.current = previousHydratedKey
         pendingNewConversationCarryRef.current = previousCarry
+        options?.onFailed?.()
         return false
       }
     } finally {
       autoReadingApplyingRef.current = false
     }
-  }, [activate, create, editor, restoreAutoReadingScope, scopeApi])
+    },
+    [activate, create, editor, restoreAutoReadingScope, scopeApi],
+  )
+
+  /**
+   * G1：主按钮「新对话」——失败经既有 sendError 可见通道显示并允许重试；
+   * 应用级或弹窗 applying 在途时忽略重复点击，不并发创建也不误报失败。
+   */
+  const startNewConversationFromPrimary = useCallback((): void => {
+    if (autoReadingApplyingRef.current || autoReadingDialogRef.current?.applying) {
+      return
+    }
+    setSendError(null)
+    void runNewConversation({
+      onFailed: () => {
+        setSendError(t('research.target.capacityRecovery.newConversationFailed'))
+      },
+    }).then((created) => {
+      if (created) setSendError(null)
+    })
+  }, [runNewConversation, t])
 
   /**
    * PR7：切换模型并发送（switch_model）。
@@ -3664,7 +3689,7 @@ export function useTargetConversation(options: {
           disabled: false,
           reason: blockReason,
           onActivate: () => {
-            void runNewConversation()
+            startNewConversationFromPrimary()
           },
         }
       }

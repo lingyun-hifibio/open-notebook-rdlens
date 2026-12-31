@@ -603,6 +603,7 @@ beforeEach(() => {
   controllerFixture.lookupSubmission.mockClear()
   controllerFixture.getSnapshot.mockReturnValue({ turn: null, history: [], detailCursor: null })
   sessionsFixture.result.create.mockClear()
+  sessionsFixture.result.sessions = []
   globalModelFixture.canExecute = true
   globalModelFixture.confirmedModelId = 'model_1'
   globalModelFixture.blockedReason = null
@@ -5257,6 +5258,39 @@ describe('useTargetConversation · PR7 容量恢复状态机', () => {
     return hook
   }
 
+  const openPrimaryNewConversation = async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    editorFixture.followSession = true
+    editorFixture.lastSessionId = 'sess_1'
+    editorFixture.setDraftText.mockClear()
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr7SwitchOverLimit({
+          fittingModels: [],
+          actions: ['new_conversation'],
+          withoutHistory: {
+            status: 'fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+            reduceBy: 0,
+          },
+        }),
+      )
+    const hook = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(hook.result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    await waitFor(
+      () =>
+        expect(hook.result.current.conversation.autoReading!.primary.kind).toBe(
+          'new_conversation',
+        ),
+      { timeout: 3000 },
+    )
+    return hook
+  }
+
   it('PR7：主按钮优先级 switch_model 先于 new_conversation/edit_question；点击只打开弹窗不发送', async () => {
     displayFixture.display = { surface: 'global', ref: SESSION_REF }
     preflightFixture.handler = async () =>
@@ -5561,6 +5595,225 @@ describe('useTargetConversation · PR7 容量恢复状态机', () => {
     expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
   })
 
+  it('G1：主按钮 new_conversation 在 sessions.create 抛错时显示错误、保持状态并允许重试', async () => {
+    const hook = await openPrimaryNewConversation()
+    const scopeBefore = hook.result.current.scope.getSnapshot()
+    sessionsFixture.result.create.mockRejectedValueOnce(new Error('create failed'))
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.sendError).toBe(
+        'research.target.capacityRecovery.newConversationFailed',
+      ),
+    )
+    expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_1')
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_new'),
+    )
+    await waitFor(() => expect(hook.result.current.conversation.sendError).toBeNull())
+    expect(sessionsFixture.result.create).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(editorFixture.setDraftText).toHaveBeenCalledWith('Question'))
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+  })
+
+  it('G1：主按钮 new_conversation 在 sessions.create 返回 null 时显示错误、保持状态并允许重试', async () => {
+    const hook = await openPrimaryNewConversation()
+    const scopeBefore = hook.result.current.scope.getSnapshot()
+    sessionsFixture.result.create.mockResolvedValueOnce(null as never)
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.sendError).toBe(
+        'research.target.capacityRecovery.newConversationFailed',
+      ),
+    )
+    expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_1')
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_new'),
+    )
+    await waitFor(() => expect(hook.result.current.conversation.sendError).toBeNull())
+    expect(sessionsFixture.result.create).toHaveBeenCalledTimes(2)
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+  })
+
+  it('G1：主按钮 new_conversation 在 runtime.activate 返回 false 时显示错误、回滚范围并允许重试', async () => {
+    const hook = await openPrimaryNewConversation()
+    const scopeBefore = hook.result.current.scope.getSnapshot()
+    runtimeFixture.runtime.activate.mockReturnValueOnce(false)
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.sendError).toBe(
+        'research.target.capacityRecovery.newConversationFailed',
+      ),
+    )
+    expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_1')
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_new'),
+    )
+    await waitFor(() => expect(hook.result.current.conversation.sendError).toBeNull())
+    expect(sessionsFixture.result.create).toHaveBeenCalledTimes(2)
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+  })
+
+  it('G1：主按钮 new_conversation 在 hydrateScope 抛错时显示错误、回滚范围并允许重试', async () => {
+    const hook = await openPrimaryNewConversation()
+    const scopeBefore = hook.result.current.scope.getSnapshot()
+    const scopeValue = hook.result.current.scope as unknown as {
+      hydrateScope: (next: unknown, sessionId: string | null) => void
+    }
+    const originalHydrate = scopeValue.hydrateScope
+    scopeValue.hydrateScope = (next, sessionId) => {
+      originalHydrate(next, sessionId)
+      scopeValue.hydrateScope = originalHydrate
+      throw new Error('hydrate failed')
+    }
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.sendError).toBe(
+        'research.target.capacityRecovery.newConversationFailed',
+      ),
+    )
+    expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_1')
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_new'),
+    )
+    await waitFor(() => expect(hook.result.current.conversation.sendError).toBeNull())
+    expect(sessionsFixture.result.create).toHaveBeenCalledTimes(2)
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+  })
+
+  it('G1：主按钮 new_conversation 在途重复点击不并发创建、不误报失败，完成后清错', async () => {
+    const hook = await openPrimaryNewConversation()
+    const pending = deferred<{ ref: ResearchSessionRef }>()
+    sessionsFixture.result.create.mockReturnValueOnce(pending.promise as never)
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.conversation.sendError).toBeNull()
+    await act(async () => {
+      pending.resolve({ ref: { ...SESSION_REF, sessionId: 'sess_new' } })
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_new'),
+    )
+    expect(hook.result.current.conversation.sendError).toBeNull()
+    expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('G3：新对话后旧会话仍在列表且历史未被改写，可切回旧会话继续查看', async () => {
+    const oldTurn = { id: 'old_turn', role: 'user', content: '旧问题' }
+    const oldTurns = [oldTurn]
+    chatFixture.turns = oldTurns
+    const oldCard = { id: 'sess_1', title: '旧对话' }
+    chatFixture.sessionCards = [oldCard]
+    const oldSession = {
+      sessionId: 'sess_1',
+      title: '旧对话',
+      createdAt: '2025-01-01T00:00:00Z',
+      messageCount: 1,
+    }
+    const sessions = sessionsFixture.result.sessions as unknown as Array<Record<string, unknown>>
+    sessions.length = 0
+    sessions.push(oldSession)
+    sessionsFixture.result.create.mockImplementationOnce(async () => {
+      sessions.push({
+        sessionId: 'sess_new',
+        title: '新对话',
+        createdAt: '2025-01-02T00:00:00Z',
+        messageCount: 0,
+      })
+      return { ref: { ...SESSION_REF, sessionId: 'sess_new' } }
+    })
+    const hook = await openPrimaryNewConversation()
+    runtimeFixture.runtime.activate.mockClear()
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_new'),
+    )
+    const visibleSessions = hook.result.current.conversation.sessions?.sessions as unknown as Array<
+      Record<string, unknown>
+    >
+    expect(visibleSessions).toHaveLength(2)
+    expect(visibleSessions.find((item) => item.sessionId === 'sess_1')).toEqual(oldSession)
+    expect(visibleSessions.find((item) => item.sessionId === 'sess_new')).toMatchObject({
+      sessionId: 'sess_new',
+      title: '新对话',
+    })
+    expect(hook.result.current.conversation.turns).toEqual(oldTurns)
+    expect(chatFixture.turns).toHaveLength(1)
+    expect(chatFixture.turns[0]).toEqual(oldTurn)
+    expect(chatFixture.sessionCards).toEqual([oldCard])
+
+    let opened = false
+    act(() => {
+      opened = hook.result.current.conversation.openSession(SESSION_REF)
+    })
+    expect(opened).toBe(true)
+    await waitFor(() =>
+      expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_1'),
+    )
+    expect(runtimeFixture.runtime.activate).toHaveBeenLastCalledWith('global', SESSION_REF)
+    expect(hook.result.current.conversation.turns).toEqual(oldTurns)
+    expect(hook.result.current.conversation.sessions?.sessions).toContainEqual(oldSession)
+    expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+  })
+
   it('PR7：弹窗 new_conversation 展示固定参考提示；创建成功携带草稿/范围并关闭弹窗，创建失败保留会话/弹窗/草稿', async () => {
     displayFixture.display = { surface: 'global', ref: SESSION_REF }
     chatFixture.turns = [{ id: 'old_turn', role: 'user', content: '问过的问题' }]
@@ -5624,6 +5877,7 @@ describe('useTargetConversation · PR7 容量恢复状态机', () => {
     expect(result.current.conversation.autoReading!.dialog?.modelError).toBe(
       'research.target.capacityRecovery.newConversationFailed',
     )
+    expect(result.current.conversation.sendError).toBeNull()
     expect(result.current.conversation.activeRef?.sessionId).toBe('sess_1')
     expect(editorFixture.snapshot.draftText).toBe('Question')
     expect(result.current.conversation.autoReading!.dialog).not.toBeNull()
@@ -5646,6 +5900,38 @@ describe('useTargetConversation · PR7 容量恢复状态机', () => {
     })
     expect(controllerFixture.send).not.toHaveBeenCalled()
     expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+  })
+
+  it('G4：无历史且 without_history fit 时弹窗 new_conversation 可用且不显示 referenceHint', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr7SwitchOverLimit({
+          fittingModels: [],
+          actions: ['adjust_sources', 'new_conversation'],
+          withoutHistory: {
+            status: 'fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+            reduceBy: 0,
+          },
+        }),
+      )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(chatFixture.turns).toEqual([])
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('adjust_sources')
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    const dialog = result.current.conversation.autoReading!.dialog!
+    expect(dialog.actions).toEqual(['adjust_sources', 'new_conversation'])
+    expect(dialog.newConversationEnabled).toBe(true)
+    expect(dialog.showReferenceHint).toBe(false)
   })
 
   it('PR7：弹窗候选预检使用选中 model_id；switchEnabled 成立后保存→发送一次（目标模型与临时范围）', async () => {
