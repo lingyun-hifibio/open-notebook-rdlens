@@ -513,6 +513,16 @@ export function TargetConversation({
           hint={capacityDialog.hint}
           applyEnabled={capacityDialog.applyEnabled}
           applying={capacityDialog.applying}
+          actions={capacityDialog.actions}
+          modelOptions={capacityDialog.modelOptions}
+          selectedModelId={capacityDialog.selectedModelId}
+          onSelectModel={capacityDialog.onSelectModel}
+          switchEnabled={capacityDialog.switchEnabled}
+          onSwitchModelAndSend={capacityDialog.onSwitchModelAndSend}
+          newConversationEnabled={capacityDialog.newConversationEnabled}
+          onNewConversation={capacityDialog.onNewConversation}
+          showReferenceHint={capacityDialog.showReferenceHint}
+          modelError={capacityDialog.modelError}
           onToggleSource={capacityDialog.onToggleSource}
           onApply={capacityDialog.onApply}
           onEditQuestion={capacityDialog.onEditQuestion}

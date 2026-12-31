@@ -40,6 +40,19 @@ const baseProps = (
   notChecked: false,
   hint: null,
   applyEnabled: true,
+  actions: ['adjust_sources', 'switch_model', 'edit_question', 'new_conversation'],
+  modelOptions: [
+    { modelId: 'model_2', displayName: 'Model Two', inputBudget: 180000 },
+    { modelId: 'model_3', displayName: null, inputBudget: null },
+  ],
+  selectedModelId: 'model_2',
+  onSelectModel: vi.fn(),
+  switchEnabled: true,
+  onSwitchModelAndSend: vi.fn(),
+  newConversationEnabled: true,
+  onNewConversation: vi.fn(),
+  showReferenceHint: false,
+  modelError: null,
   onToggleSource: vi.fn(),
   onApply: vi.fn(),
   onEditQuestion: vi.fn(),
@@ -285,5 +298,204 @@ describe('CapacityRecoveryDialog', () => {
   it('renders nothing when closed', () => {
     render(<CapacityRecoveryDialog {...baseProps({ open: false })} />)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('renders model candidates only when modelOptions is non-empty and selects without submitting', () => {
+    const onSelectModel = vi.fn()
+    const onApply = vi.fn()
+    const onSwitchModelAndSend = vi.fn()
+    const { rerender } = render(
+      <CapacityRecoveryDialog {...baseProps({ modelOptions: [] })} />,
+    )
+    expect(screen.queryByTestId('rdlens-capacity-switch-model')).not.toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('rdlens-capacity-switch-model-item-model_2')).not.toBeInTheDocument()
+
+    rerender(
+      <CapacityRecoveryDialog
+        {...baseProps({ onSelectModel, onApply, onSwitchModelAndSend })}
+      />,
+    )
+    expect(
+      screen.getByRole('radiogroup', {
+        name: 'research.target.capacityRecovery.modelCandidates',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-capacity-switch-model-item-model_2')).toHaveTextContent(
+      'Model Two',
+    )
+    expect(screen.getByTestId('rdlens-capacity-switch-model-item-model_3')).toHaveTextContent(
+      'model_3',
+    )
+
+    fireEvent.click(screen.getByTestId('rdlens-capacity-switch-model-item-model_2'))
+    expect(onSelectModel).toHaveBeenCalledTimes(1)
+    expect(onSelectModel).toHaveBeenCalledWith('model_2')
+    expect(onApply).not.toHaveBeenCalled()
+    expect(onSwitchModelAndSend).not.toHaveBeenCalled()
+  })
+
+  it('enables “Switch model and send” only when the contract allows it and calls it once', () => {
+    const onSwitchModelAndSend = vi.fn()
+    const onApply = vi.fn()
+    const { rerender } = render(
+      <CapacityRecoveryDialog
+        {...baseProps({ onSwitchModelAndSend, onApply, switchEnabled: false })}
+      />,
+    )
+    const switchButton = () => screen.getByTestId('rdlens-capacity-switch-model')
+    expect(switchButton()).toBeDisabled()
+    fireEvent.click(switchButton())
+    expect(onSwitchModelAndSend).not.toHaveBeenCalled()
+
+    rerender(
+      <CapacityRecoveryDialog
+        {...baseProps({ onSwitchModelAndSend, onApply, switchEnabled: true })}
+      />,
+    )
+    expect(switchButton()).not.toBeDisabled()
+    fireEvent.click(switchButton())
+    expect(onSwitchModelAndSend).toHaveBeenCalledTimes(1)
+    expect(onApply).not.toHaveBeenCalled()
+
+    rerender(
+      <CapacityRecoveryDialog
+        {...baseProps({ onSwitchModelAndSend, onApply, switchEnabled: true, applying: true })}
+      />,
+    )
+    expect(switchButton()).toBeDisabled()
+    fireEvent.click(switchButton())
+    expect(onSwitchModelAndSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders all four actions when allowed and routes each callback once', () => {
+    const onApply = vi.fn()
+    const onEditQuestion = vi.fn()
+    const onSelectModel = vi.fn()
+    const onSwitchModelAndSend = vi.fn()
+    const onNewConversation = vi.fn()
+    render(
+      <CapacityRecoveryDialog
+        {...baseProps({
+          onApply,
+          onEditQuestion,
+          onSelectModel,
+          onSwitchModelAndSend,
+          onNewConversation,
+        })}
+      />,
+    )
+
+    expect(screen.getByTestId('rdlens-capacity-actions')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-capacity-apply')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-capacity-edit-question')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-capacity-switch-model')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-capacity-new-conversation')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('rdlens-capacity-apply'))
+    fireEvent.click(screen.getByTestId('rdlens-capacity-edit-question'))
+    fireEvent.click(screen.getByTestId('rdlens-capacity-switch-model'))
+    fireEvent.click(screen.getByTestId('rdlens-capacity-new-conversation'))
+    fireEvent.click(screen.getByTestId('rdlens-capacity-switch-model-item-model_2'))
+
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(onEditQuestion).toHaveBeenCalledTimes(1)
+    expect(onSwitchModelAndSend).toHaveBeenCalledTimes(1)
+    expect(onNewConversation).toHaveBeenCalledTimes(1)
+    expect(onSelectModel).toHaveBeenCalledTimes(1)
+    expect(onSelectModel).toHaveBeenCalledWith('model_2')
+  })
+
+  it('hides actions that are not allowed or lack proven data', () => {
+    const { rerender } = render(
+      <CapacityRecoveryDialog
+        {...baseProps({ actions: ['adjust_sources', 'edit_question'], modelOptions: [] })}
+      />,
+    )
+    expect(screen.queryByTestId('rdlens-capacity-switch-model')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('rdlens-capacity-new-conversation')).not.toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-capacity-apply')).toBeInTheDocument()
+    expect(screen.getByTestId('rdlens-capacity-edit-question')).toBeInTheDocument()
+
+    rerender(
+      <CapacityRecoveryDialog
+        {...baseProps({
+          actions: ['adjust_sources', 'switch_model'],
+          newConversationEnabled: false,
+        })}
+      />,
+    )
+    expect(screen.getByTestId('rdlens-capacity-switch-model')).toBeInTheDocument()
+    expect(screen.queryByTestId('rdlens-capacity-new-conversation')).not.toBeInTheDocument()
+  })
+
+  it('shows the reference hint only when showReferenceHint is true', () => {
+    const { rerender } = render(<CapacityRecoveryDialog {...baseProps()} />)
+    expect(screen.queryByTestId('rdlens-capacity-reference-hint')).not.toBeInTheDocument()
+
+    rerender(<CapacityRecoveryDialog {...baseProps({ showReferenceHint: true })} />)
+    expect(screen.getByTestId('rdlens-capacity-reference-hint')).toHaveTextContent(
+      'research.target.capacityRecovery.referenceHint',
+    )
+  })
+
+  it('shows modelError as an alert without blocking cancel or edit question', () => {
+    const onCancel = vi.fn()
+    const onEditQuestion = vi.fn()
+    const onApply = vi.fn()
+    const onSwitchModelAndSend = vi.fn()
+    render(
+      <CapacityRecoveryDialog
+        {...baseProps({
+          modelError: 'Could not save the model. Nothing was sent; try again.',
+          onCancel,
+          onEditQuestion,
+          onApply,
+          onSwitchModelAndSend,
+        })}
+      />,
+    )
+
+    const alert = screen.getByTestId('rdlens-capacity-action-error')
+    expect(alert).toHaveAttribute('role', 'alert')
+    expect(alert).toHaveTextContent('Could not save the model. Nothing was sent; try again.')
+
+    fireEvent.click(screen.getByTestId('rdlens-capacity-edit-question'))
+    expect(onEditQuestion).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByTestId('rdlens-capacity-cancel'))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(onApply).not.toHaveBeenCalled()
+    expect(onSwitchModelAndSend).not.toHaveBeenCalled()
+  })
+
+  it('cancels once with the new actions present and never submits', () => {
+    const onCancel = vi.fn()
+    const onApply = vi.fn()
+    const onSwitchModelAndSend = vi.fn()
+    const onNewConversation = vi.fn()
+    const onSelectModel = vi.fn()
+    const { unmount } = render(
+      <CapacityRecoveryDialog
+        {...baseProps({
+          onCancel,
+          onApply,
+          onSwitchModelAndSend,
+          onNewConversation,
+          onSelectModel,
+        })}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('rdlens-capacity-cancel'))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', code: 'Escape' })
+    expect(onCancel).toHaveBeenCalledTimes(2)
+
+    expect(onApply).not.toHaveBeenCalled()
+    expect(onSwitchModelAndSend).not.toHaveBeenCalled()
+    expect(onNewConversation).not.toHaveBeenCalled()
+    expect(onSelectModel).not.toHaveBeenCalled()
+    unmount()
   })
 })

@@ -4,7 +4,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
 import { ResearchScopeProvider, scopeStorageKey, useResearchScope } from '@/lib/research/scope'
-import { useTargetConversation } from './use-target-conversation'
+import {
+  effectivePreflightActions,
+  useTargetConversation,
+} from './use-target-conversation'
 import { TargetShell } from './TargetShell'
 import { TargetSourcesPane } from './TargetSourcesPane'
 import type { ResearchSessionRef } from '@/lib/research/session-contract'
@@ -150,7 +153,11 @@ const editorFixture = vi.hoisted(() => {
   }
   return {
     snapshot,
+    followSession: false,
+    lastSessionId: 'sess_1' as string | null,
     reset(): void {
+      editorFixture.followSession = false
+      editorFixture.lastSessionId = 'sess_1'
       snapshot.ref = ref
       snapshot.phase = 'ready'
       snapshot.loading = false
@@ -192,6 +199,7 @@ const controllerFixture = vi.hoisted(() => ({
   }),
   notifyClearSettled: vi.fn(),
   getSnapshot: vi.fn(() => ({ turn: null, history: [], detailCursor: null })),
+  lookupSubmission: vi.fn(async () => null),
   subscribe: vi.fn(() => () => {}),
   load: vi.fn(),
   loadMore: vi.fn(),
@@ -212,6 +220,18 @@ const globalModelFixture = vi.hoisted(() => ({
   } as Record<string, unknown> | null,
   // #1106：purpose 推断能力位（默认 false=fail-closed；用例可覆盖）
   purposeInferenceAvailable: false,
+  models: [
+    { model_id: 'model_1', display_name: 'Model One' },
+    { model_id: 'model_2', display_name: null },
+  ] as Array<{ model_id: string; display_name: string | null }>,
+  saveModel: vi.fn(async (modelId?: string | null) => {
+    globalModelFixture.confirmedModelId = modelId ?? null
+  }),
+  restoreConfirmedModel: vi.fn(async (modelId: string | null) => {
+    globalModelFixture.confirmedModelId = modelId
+    return true
+  }),
+  canExecuteModel: vi.fn((modelId: string | null) => modelId !== null),
 }))
 
 const sessionsFixture = vi.hoisted(() => {
@@ -244,6 +264,7 @@ const chatFixture = vi.hoisted(() => ({
   send: vi.fn(),
   turns: [] as unknown[],
   sessionCards: [] as unknown[],
+  submissionLookup: null as Record<string, unknown> | null,
 }))
 
 vi.mock('@/lib/hooks/use-toast', () => ({
@@ -260,7 +281,15 @@ vi.mock('@/lib/hooks/use-research-sessions', () => ({
 }))
 
 vi.mock('@/lib/hooks/use-research-editor', () => ({
-  useResearchEditor: () => ({
+  useResearchEditor: (options?: { sessionId?: string | null }) => {
+    if (editorFixture.followSession && options?.sessionId) {
+      if (editorFixture.lastSessionId !== options.sessionId) {
+        editorFixture.lastSessionId = options.sessionId
+        editorFixture.snapshot.draftText = ''
+      }
+      editorFixture.snapshot.ref = { ...editorFixture.snapshot.ref, sessionId: options.sessionId }
+    }
+    return {
     snapshot: editorFixture.snapshot,
     controller: editorFixture.controller,
     transportWired: true,
@@ -280,7 +309,8 @@ vi.mock('@/lib/hooks/use-research-editor', () => ({
     restoreDraft: vi.fn(),
     refreshDraftCandidates: vi.fn(),
     releaseDocument: vi.fn(),
-  }),
+    }
+  },
 }))
 
 vi.mock('@/lib/hooks/use-research-chat', async (importOriginal) => {
@@ -300,7 +330,7 @@ vi.mock('@/lib/hooks/use-research-chat', async (importOriginal) => {
         conversation: controllerFixture,
         sessionMeta: null,
         sessionCards: chatFixture.sessionCards,
-        submissionLookup: null,
+        submissionLookup: chatFixture.submissionLookup,
         markerWriteFailed: false,
         refreshMarkerLookups: vi.fn(),
       }
@@ -319,19 +349,24 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
   return {
     ...actual,
     useResearchGlobalModel: () => ({
-      runGuarded: async (operation: (modelId: string) => Promise<boolean> | boolean) => {
-        const result = await operation(globalModelFixture.confirmedModelId ?? '')
+      runGuarded: async (
+        operation: (modelId: string) => Promise<boolean> | boolean,
+        options?: { modelId?: string | null },
+      ) => {
+        const result = await operation(
+          options?.modelId ?? globalModelFixture.confirmedModelId ?? '',
+        )
         return result === true
       },
       canExecute: globalModelFixture.canExecute,
+      canExecuteModel: globalModelFixture.canExecuteModel,
       blockedReason: globalModelFixture.blockedReason,
       confirmedModelId: globalModelFixture.confirmedModelId,
       confirmedModel: globalModelFixture.confirmedModel,
       localModelUnavailableMessage: null,
-      models: [
-        { model_id: 'model_1', display_name: 'Model One' },
-        { model_id: 'model_2', display_name: null },
-      ],
+      models: globalModelFixture.models,
+      saveModel: globalModelFixture.saveModel,
+      restoreConfirmedModel: globalModelFixture.restoreConfirmedModel,
       purposeInferenceAvailable: globalModelFixture.purposeInferenceAvailable,
     }),
   }
@@ -525,6 +560,7 @@ beforeEach(() => {
   editorFixture.controller.rotateDraftToken.mockClear()
   chatFixture.turns = []
   chatFixture.sessionCards = []
+  chatFixture.submissionLookup = null
   editorFixture.controller.flush.mockClear()
   editorFixture.hold.mockClear()
   editorFixture.release.mockClear()
@@ -536,6 +572,7 @@ beforeEach(() => {
   controllerFixture.retryTerminal.mockClear()
   controllerFixture.retryTerminal.mockResolvedValue({ status: 'ok', value: { turnId: 'turn_2' } })
   controllerFixture.notifyClearSettled.mockClear()
+  controllerFixture.lookupSubmission.mockClear()
   controllerFixture.getSnapshot.mockReturnValue({ turn: null, history: [], detailCursor: null })
   sessionsFixture.result.create.mockClear()
   globalModelFixture.canExecute = true
@@ -548,6 +585,22 @@ beforeEach(() => {
     supports_document_context: false,
   }
   globalModelFixture.purposeInferenceAvailable = false
+  globalModelFixture.models = [
+    { model_id: 'model_1', display_name: 'Model One' },
+    { model_id: 'model_2', display_name: null },
+  ]
+  globalModelFixture.saveModel.mockReset()
+  globalModelFixture.saveModel.mockImplementation(async (modelId?: string | null) => {
+    globalModelFixture.confirmedModelId = modelId ?? null
+  })
+  globalModelFixture.restoreConfirmedModel.mockReset()
+  globalModelFixture.restoreConfirmedModel.mockImplementation(async (modelId: string | null) => {
+    globalModelFixture.confirmedModelId = modelId
+    return true
+  })
+  globalModelFixture.canExecuteModel = vi.fn(
+    (modelId: string | null) => modelId !== null,
+  )
   chatFixture.lastOptions = null
 })
 
@@ -2335,6 +2388,34 @@ function pr6Diagnostic(overrides: Record<string, unknown> = {}): Pr6DiagnosticSh
 
 function pr6PreflightOk(diagnostic: Pr6DiagnosticShape): Record<string, unknown> {
   return { ok: true, httpStatus: 200, diagnostic }
+}
+
+function pr7SwitchOverLimit(overrides: Record<string, unknown> = {}): Pr6DiagnosticShape {
+  return pr6Diagnostic({
+    status: 'over_limit',
+    reason: 'history_only',
+    decisionId: 'dec_hist',
+    requiredInput: 1200,
+    inputBudget: 800,
+    bySource: [],
+    reduceBy: 400,
+    fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+    actions: ['switch_model'],
+    ...overrides,
+  })
+}
+
+function pr7SwitchFit(overrides: Record<string, unknown> = {}): Pr6DiagnosticShape {
+  return pr6Diagnostic({
+    status: 'fit',
+    decisionId: 'dec_switch_fit',
+    requiredInput: 100,
+    inputBudget: 2000,
+    withoutHistory: null,
+    fittingModels: [],
+    actions: [],
+    ...overrides,
+  })
 }
 
 function pr6Response(status: number, body: unknown, contentType = 'application/json'): Response {
@@ -4779,7 +4860,7 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
     expect(controllerFixture.send).not.toHaveBeenCalled()
   })
 
-  it('F2：history_only 超限（含 PR7 的 without_history/fitting_models 数据）PR6 主按钮只提供 adjust_sources，忽略 without_history/fitting_models 动作', async () => {
+  it('F2/PR7：history_only 超限 → 主按钮 adjust_sources；弹窗只给可证明的 actions（switch_model 可用、new_conversation 因 requires_choice 隐藏）并透出 modelOptions', async () => {
     displayFixture.display = { surface: 'global', ref: SESSION_REF }
     preflightFixture.handler = async () =>
       pr6PreflightOk(
@@ -4819,6 +4900,16 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
     await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
     expect(result.current.conversation.autoReading!.dialog?.description).toBe('default')
     expect(result.current.conversation.autoReading!.dialog?.reduceBy).toBe(400)
+    const dialog = result.current.conversation.autoReading!.dialog!
+    expect(dialog.actions).toEqual(['adjust_sources', 'switch_model'])
+    expect(dialog.modelOptions).toEqual([
+      { modelId: 'model_2', displayName: 'model_2', inputBudget: 2000 },
+    ])
+    expect(dialog.selectedModelId).toBeNull()
+    expect(dialog.switchEnabled).toBe(false)
+    expect(dialog.newConversationEnabled).toBe(false)
+    expect(dialog.showReferenceHint).toBe(false)
+    expect(dialog.modelError).toBeNull()
     expect(controllerFixture.send).not.toHaveBeenCalled()
   })
 
@@ -5065,5 +5156,1757 @@ describe('PR6 自动阅读 · 目标壳 hook 集成', () => {
     const missingItem = screen.getByTestId('rdlens-sources-missing-item')
     expect(missingItem.textContent).toContain('论文 B')
     expect(missingItem.textContent).toContain('named_comparison')
+  })
+})
+
+describe('useTargetConversation · PR7 容量恢复状态机', () => {
+  const flushMicrotasks = async (): Promise<void> => {
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+
+  const openSwitchDialog = async (overrides: Record<string, unknown> = {}) => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') return pr6PreflightOk(pr7SwitchFit())
+      return pr6PreflightOk(pr7SwitchOverLimit(overrides))
+    }
+    const hook = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(hook.result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(hook.result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onToggleSource('src_1')
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.checking).toBe(false),
+    )
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    return hook
+  }
+
+  const openNewConversationDialog = async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    editorFixture.followSession = true
+    editorFixture.lastSessionId = 'sess_1'
+    chatFixture.turns = [{ id: 'old_turn', role: 'user', content: '问过的问题' }]
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr7SwitchOverLimit({
+          fittingModels: [],
+          actions: ['adjust_sources', 'new_conversation'],
+          withoutHistory: { status: 'fit', requiredInput: 100, inputBudget: 2000, reduceBy: 0 },
+        }),
+      )
+    const hook = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(hook.result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(hook.result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onToggleSource('src_1')
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.checking).toBe(false),
+    )
+    return hook
+  }
+
+  it('PR7：主按钮优先级 switch_model 先于 new_conversation/edit_question；点击只打开弹窗不发送', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'history_only',
+          decisionId: 'dec_priority',
+          requiredInput: 1200,
+          inputBudget: 800,
+          bySource: [],
+          reduceBy: 400,
+          withoutHistory: {
+            status: 'fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+            reduceBy: 0,
+          },
+          fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+          actions: ['switch_model', 'new_conversation', 'edit_question'],
+        }),
+      )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('switch_model')
+    expect(result.current.conversation.autoReading!.primary.label).toBe(
+      'research.target.autoReading.primary.switchModel',
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    const dialog = result.current.conversation.autoReading!.dialog!
+    expect(dialog.actions).toEqual(['switch_model', 'new_conversation', 'edit_question'])
+    expect(dialog.newConversationEnabled).toBe(true)
+    expect(dialog.switchEnabled).toBe(false)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+  })
+
+  it('PR7：无 adjust/switch/new_conversation 时主按钮降级 edit_question；无可用动作则禁用 unavailable', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_edit',
+          requiredInput: 1200,
+          inputBudget: 800,
+          reduceBy: 400,
+          actions: ['edit_question'],
+        }),
+      )
+    const { result, unmount } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('edit_question')
+    expect(result.current.conversation.autoReading!.primary.label).toBe(
+      'research.target.autoReading.primary.editQuestion',
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    expect(result.current.conversation.autoReading!.dialog).toBeNull()
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    unmount()
+
+    cleanup()
+    preflightFixture.calls.length = 0
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_none',
+          requiredInput: 1200,
+          inputBudget: 800,
+          reduceBy: 400,
+          actions: [],
+        }),
+      )
+    const second = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(second.result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(second.result.current.conversation.autoReading!.primary.kind).toBe('unavailable')
+    expect(second.result.current.conversation.autoReading!.primary.disabled).toBe(true)
+    expect(second.result.current.conversation.autoReading!.primary.reason).toBe(
+      'research.target.autoReading.hint.unavailable',
+    )
+    expect(second.result.current.conversation.autoReading!.dialog).toBeNull()
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+  })
+
+  it('PR7：actions 门控——fittingModel 为空不显示 switch_model；new_conversation 需 without_history fit', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'history_only',
+          decisionId: 'dec_gate',
+          requiredInput: 1200,
+          inputBudget: 800,
+          reduceBy: 400,
+          withoutHistory: {
+            status: 'fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+            reduceBy: 0,
+          },
+          fittingModels: [],
+          actions: ['switch_model', 'new_conversation'],
+        }),
+      )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('new_conversation')
+    expect(result.current.conversation.autoReading!.primary.label).toBe(
+      'research.target.autoReading.primary.newConversation',
+    )
+
+    cleanup()
+    preflightFixture.calls.length = 0
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'history_only',
+          decisionId: 'dec_gate2',
+          requiredInput: 1200,
+          inputBudget: 800,
+          reduceBy: 400,
+          withoutHistory: {
+            status: 'requires_choice',
+            requiredInput: 100,
+            inputBudget: 2000,
+            reduceBy: 0,
+          },
+          fittingModels: [],
+          actions: ['adjust_sources', 'switch_model', 'new_conversation'],
+        }),
+      )
+    const second = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(second.result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(second.result.current.conversation.autoReading!.primary.kind).toBe('adjust_sources')
+    act(() => {
+      second.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() =>
+      expect(second.result.current.conversation.autoReading!.dialog).not.toBeNull(),
+    )
+    const dialog = second.result.current.conversation.autoReading!.dialog!
+    expect(dialog.actions).toEqual(['adjust_sources'])
+    expect(dialog.modelOptions).toEqual([])
+    expect(dialog.switchEnabled).toBe(false)
+    expect(dialog.newConversationEnabled).toBe(false)
+    expect(dialog.showReferenceHint).toBe(false)
+  })
+
+  it('PR7：主按钮 new_conversation 直接新建会话，携带草稿与当前资料范围，不自动发送', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    editorFixture.followSession = true
+    editorFixture.lastSessionId = 'sess_1'
+    editorFixture.setDraftText.mockClear()
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'history_only',
+          decisionId: 'dec_newconv',
+          requiredInput: 1200,
+          inputBudget: 800,
+          bySource: [],
+          reduceBy: 400,
+          withoutHistory: {
+            status: 'fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+            reduceBy: 0,
+          },
+          fittingModels: [],
+          actions: ['new_conversation'],
+        }),
+      )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.scope.toggleSource('src_1')
+    })
+    await waitFor(() =>
+      expect(result.current.scope.getSnapshot()).toEqual({
+        mode: 'selected',
+        sourceIds: ['src_1'],
+        noteIds: [],
+        singleSourceId: null,
+      }),
+    )
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.primary.kind).toBe('new_conversation'),
+      { timeout: 3000 },
+    )
+    expect(result.current.conversation.autoReading!.hint).toBe(
+      'research.target.autoReading.hint.overLimit',
+    )
+    expect(result.current.conversation.autoReading!.hint).not.toBe(
+      'research.target.capacityRecovery.referenceHint',
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.activeRef?.sessionId).toBe('sess_new'))
+    expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(editorFixture.setDraftText).toHaveBeenCalledWith('Question'),
+    )
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(result.current.scope.getSnapshot()).toEqual({
+      mode: 'selected',
+      sourceIds: ['src_1'],
+      noteIds: [],
+      singleSourceId: null,
+    })
+    expect(result.current.conversation.autoReading!.dialog).toBeNull()
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+  })
+
+  it('PR7：主按钮 new_conversation 且有历史时，点击前即显示 referenceHint', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    chatFixture.turns = [{ id: 'old_turn', role: 'user', content: '问过的问题' }]
+    editorFixture.followSession = true
+    editorFixture.lastSessionId = 'sess_1'
+    editorFixture.setDraftText.mockClear()
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'history_only',
+          decisionId: 'dec_newconv_hint',
+          requiredInput: 1200,
+          inputBudget: 800,
+          bySource: [],
+          reduceBy: 400,
+          withoutHistory: {
+            status: 'fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+            reduceBy: 0,
+          },
+          fittingModels: [],
+          actions: ['new_conversation'],
+        }),
+      )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.scope.toggleSource('src_1')
+    })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.primary.kind).toBe('new_conversation'),
+      { timeout: 3000 },
+    )
+    expect(result.current.conversation.autoReading!.hint).toBe(
+      'research.target.capacityRecovery.referenceHint',
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.activeRef?.sessionId).toBe('sess_new'))
+    expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(editorFixture.setDraftText).toHaveBeenCalledWith('Question'))
+    expect(result.current.scope.getSnapshot()).toEqual({
+      mode: 'selected',
+      sourceIds: ['src_1'],
+      noteIds: [],
+      singleSourceId: null,
+    })
+    expect(result.current.conversation.autoReading!.dialog).toBeNull()
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+  })
+
+  it('PR7：弹窗 new_conversation 展示固定参考提示；创建成功携带草稿/范围并关闭弹窗，创建失败保留会话/弹窗/草稿', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    chatFixture.turns = [{ id: 'old_turn', role: 'user', content: '问过的问题' }]
+    editorFixture.followSession = true
+    editorFixture.lastSessionId = 'sess_1'
+    editorFixture.setDraftText.mockClear()
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'history_only',
+          decisionId: 'dec_dialog_new',
+          requiredInput: 1200,
+          inputBudget: 800,
+          bySource: [],
+          reduceBy: 400,
+          withoutHistory: {
+            status: 'fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+            reduceBy: 0,
+          },
+          fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+          actions: ['adjust_sources', 'switch_model', 'new_conversation'],
+        }),
+      )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.scope.toggleSource('src_1')
+    })
+    await waitFor(() =>
+      expect(result.current.scope.getSnapshot().sourceIds).toEqual(['src_1']),
+    )
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.primary.kind).toBe('adjust_sources'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    let dialog = result.current.conversation.autoReading!.dialog!
+    expect(dialog.actions).toEqual(['adjust_sources', 'switch_model', 'new_conversation'])
+    expect(dialog.newConversationEnabled).toBe(true)
+    expect(dialog.showReferenceHint).toBe(true)
+    expect(dialog.applyEnabled).toBe(false)
+
+    // 创建失败：不切换会话、保留弹窗与草稿。
+    sessionsFixture.result.create.mockResolvedValueOnce(null as never)
+    act(() => {
+      dialog.onNewConversation()
+    })
+    await waitFor(() => expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    expect(result.current.conversation.autoReading!.dialog?.modelError).toBe(
+      'research.target.capacityRecovery.newConversationFailed',
+    )
+    expect(result.current.conversation.activeRef?.sessionId).toBe('sess_1')
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(result.current.conversation.autoReading!.dialog).not.toBeNull()
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+
+    dialog = result.current.conversation.autoReading!.dialog!
+    act(() => {
+      dialog.onNewConversation()
+    })
+    await waitFor(() => expect(result.current.conversation.activeRef?.sessionId).toBe('sess_new'))
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    await waitFor(() => expect(editorFixture.setDraftText).toHaveBeenCalledWith('Question'))
+    expect(result.current.scope.getSnapshot()).toEqual({
+      mode: 'selected',
+      sourceIds: ['src_1'],
+      noteIds: [],
+      singleSourceId: null,
+    })
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+  })
+
+  it('PR7：弹窗候选预检使用选中 model_id；switchEnabled 成立后保存→发送一次（目标模型与临时范围）', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    globalModelFixture.models = [
+      { model_id: 'model_1', display_name: 'Model One' },
+      { model_id: 'model_2', display_name: 'Model Two' },
+    ]
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') {
+        return pr6PreflightOk(
+          pr6Diagnostic({
+            status: 'fit',
+            decisionId: 'dec_switch_fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+            withoutHistory: null,
+            fittingModels: [],
+            actions: [],
+          }),
+        )
+      }
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_hist',
+          requiredInput: 1200,
+          inputBudget: 800,
+          bySource: [],
+          reduceBy: 400,
+          fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+          actions: ['switch_model'],
+        }),
+      )
+    }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(result.current.conversation.autoReading!.primary.kind).toBe('switch_model')
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    let dialog = result.current.conversation.autoReading!.dialog!
+    expect(dialog.modelOptions).toEqual([
+      { modelId: 'model_2', displayName: 'Model Two', inputBudget: 2000 },
+    ])
+    expect(dialog.selectedModelId).toBeNull()
+    expect(dialog.switchEnabled).toBe(false)
+    expect(dialog.newConversationEnabled).toBe(false)
+
+    act(() => {
+      dialog.onToggleSource('src_1')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.checking).toBe(false),
+    )
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.selectedModelId).toBe('model_2'),
+    )
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    dialog = result.current.conversation.autoReading!.dialog!
+    expect(dialog.checking).toBe(false)
+    expect(dialog.applyEnabled).toBe(false)
+    const bodies = preflightFixture.calls.map(
+      (call) => (call as { body: { model_id: string } }).body,
+    )
+    expect(bodies.some((body) => body.model_id === 'model_2')).toBe(true)
+    expect(bodies.filter((body) => body.model_id === 'model_2').length).toBeGreaterThanOrEqual(1)
+
+    act(() => {
+      dialog.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    expect(globalModelFixture.saveModel).toHaveBeenCalledWith('model_2')
+    expect(globalModelFixture.restoreConfirmedModel).not.toHaveBeenCalled()
+    const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.modelId).toBe('model_2')
+    expect(payload.query).toBe('Question')
+    expect(payload.sourceIds).toEqual(['src_2'])
+    expect(payload.scope).toMatchObject({ mode: 'selected', sourceIds: ['src_2'] })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).toBeNull())
+    await waitFor(() =>
+      expect(result.current.conversation.confirmedModelId).toBe('model_2'),
+    )
+  })
+
+  it('PR7：保存目标模型失败不发送并显示错误；再次手动点击可成功发送一次', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') {
+        return pr6PreflightOk(
+          pr6Diagnostic({
+            status: 'fit',
+            decisionId: 'dec_switch_fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+          }),
+        )
+      }
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_hist',
+          requiredInput: 1200,
+          inputBudget: 800,
+          reduceBy: 400,
+          fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+          actions: ['switch_model'],
+        }),
+      )
+    }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    globalModelFixture.saveModel.mockRejectedValueOnce(new Error('save failed'))
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.modelError).toBe(
+        'research.target.capacityRecovery.modelSaveFailed',
+      ),
+    )
+    expect(globalModelFixture.saveModel).toHaveBeenCalledWith('model_2')
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.restoreConfirmedModel).not.toHaveBeenCalled()
+    const failed = result.current.conversation.autoReading!.dialog!
+    expect(failed.applying).toBe(false)
+    expect(failed.selectedModelId).toBe('model_2')
+    expect(failed.switchEnabled).toBe(true)
+    expect(result.current.conversation.autoReading!.dialog).not.toBeNull()
+
+    act(() => {
+      failed.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).toBeNull())
+  })
+
+  it('PR7：目标模型明确未受理 → 回写旧模型、恢复打开前范围、保留草稿且不再发送', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') {
+        return pr6PreflightOk(
+          pr6Diagnostic({
+            status: 'fit',
+            decisionId: 'dec_switch_fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+          }),
+        )
+      }
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_hist',
+          requiredInput: 1200,
+          inputBudget: 800,
+          reduceBy: 400,
+          fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+          actions: ['switch_model'],
+        }),
+      )
+    }
+    controllerFixture.send.mockResolvedValueOnce({
+      status: 'blocked',
+      error: { code: 'model_unavailable' },
+    } as never)
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    const openedScope = result.current.scope.getSnapshot()
+    expect(openedScope.mode).toBe('all')
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onToggleSource('src_1')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.checking).toBe(false),
+    )
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledWith('model_1'))
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.confirmedModelId).toBe('model_1')
+    expect(result.current.conversation.confirmedModelId).toBe('model_1')
+    expect(result.current.scope.getSnapshot()).toEqual(openedScope)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    const rejected = result.current.conversation.autoReading!.dialog!
+    expect(rejected).not.toBeNull()
+    expect(rejected.applying).toBe(false)
+    expect(rejected.selectedModelId).toBeNull()
+    expect(rejected.switchEnabled).toBe(false)
+    expect(rejected.modelError).toBe('research.target.composer.sendFailed')
+    // 不自动重试：没有第二次保存或发送。
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1)
+  })
+
+  it('PR7：旧模型回写失败显示错误，保留草稿，不自动重试也不宣称一致', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') {
+        return pr6PreflightOk(
+          pr6Diagnostic({
+            status: 'fit',
+            decisionId: 'dec_switch_fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+          }),
+        )
+      }
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_hist',
+          requiredInput: 1200,
+          inputBudget: 800,
+          reduceBy: 400,
+          fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+          actions: ['switch_model'],
+        }),
+      )
+    }
+    controllerFixture.send.mockResolvedValueOnce({
+      status: 'blocked',
+      error: { code: 'model_unavailable' },
+    } as never)
+    globalModelFixture.restoreConfirmedModel.mockResolvedValueOnce(false)
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.modelError).toBe(
+        'research.target.capacityRecovery.modelRestoreFailed',
+      ),
+    )
+    expect(result.current.conversation.autoReading!.dialog?.applying).toBe(false)
+    expect(result.current.conversation.autoReading!.dialog?.selectedModelId).toBeNull()
+    expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(false)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { label: 'replay_snapshot_unavailable', code: 'replay_snapshot_unavailable' },
+    {
+      label: 'duplicate_execution_confirmation_required',
+      code: 'duplicate_execution_confirmation_required',
+    },
+    { label: 'clear_settlement_pending', code: 'clear_settlement_pending' },
+    { label: 'session_busy/not_observed', code: 'session_busy', turnState: 'not_observed' },
+    { label: 'session_busy/unknown', code: 'session_busy', turnState: 'unknown' },
+    { label: 'session_busy/lookup_pending', code: 'session_busy', turnState: 'lookup_pending' },
+  ] as const)(
+    'PR7：switch 发送 blocked（$label）→ 立即按明确未受理回滚，不等查回',
+    async ({ code, turnState }) => {
+      const hook = await openSwitchDialog()
+      if (turnState !== undefined) {
+        controllerFixture.getSnapshot.mockReturnValue({
+          turn: { state: turnState },
+          history: [],
+          detailCursor: null,
+        } as never)
+      }
+      controllerFixture.send.mockResolvedValueOnce({
+        status: 'blocked',
+        error: { code },
+      } as never)
+      act(() => {
+        hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+      })
+      await waitFor(() =>
+        expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledWith('model_1'),
+      )
+      await waitFor(() =>
+        expect(hook.result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+      )
+      const rejected = hook.result.current.conversation.autoReading!.dialog!
+      expect(rejected).not.toBeNull()
+      expect(rejected.modelError).toBe('research.target.composer.sendFailed')
+      expect(rejected.selectedModelId).toBeNull()
+      expect(rejected.switchEnabled).toBe(false)
+      expect(rejected.newConversationEnabled).toBe(false)
+      expect(rejected.applyEnabled).toBe(false)
+      expect(globalModelFixture.confirmedModelId).toBe('model_1')
+      expect(hook.result.current.conversation.confirmedModelId).toBe('model_1')
+      expect(hook.result.current.scope.getSnapshot()).toEqual({
+        mode: 'all',
+        sourceIds: [],
+        noteIds: [],
+        singleSourceId: null,
+      })
+      expect(editorFixture.snapshot.draftText).toBe('Question')
+      expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+      expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1)
+      expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledTimes(1)
+      // blocked 即本次未派发：绝不进入查回等待。
+      expect(controllerFixture.lookupSubmission).not.toHaveBeenCalled()
+      // 回滚后仍可重新选择候选并重新预检。
+      act(() => {
+        rejected.onSelectModel('model_2')
+      })
+      await waitFor(() =>
+        expect(hook.result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+      )
+    },
+  )
+
+  it('PR7：HIGH-1 真实场景——存在旧 active turn token 的 submissionLookup 时 blocked 仍立即回滚', async () => {
+    const hook = await openSwitchDialog()
+    chatFixture.submissionLookup = {
+      token: 'tok_old_active_turn',
+      acceptance: 'accepted',
+      lookupFailed: false,
+    }
+    act(() => {
+      hook.rerender()
+    })
+    controllerFixture.send.mockResolvedValueOnce({
+      status: 'blocked',
+      error: { code: 'replay_snapshot_unavailable' },
+    } as never)
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledWith('model_1'),
+    )
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    const rejected = hook.result.current.conversation.autoReading!.dialog!
+    expect(rejected).not.toBeNull()
+    expect(rejected.modelError).toBe('research.target.composer.sendFailed')
+    expect(rejected.selectedModelId).toBeNull()
+    expect(rejected.switchEnabled).toBe(false)
+    expect(globalModelFixture.confirmedModelId).toBe('model_1')
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledTimes(1)
+    expect(controllerFixture.lookupSubmission).not.toHaveBeenCalled()
+  })
+
+  it('PR7：blocked 回滚后重新选择候选再 switch——只再保存一次发送一次并成功关闭', async () => {
+    const hook = await openSwitchDialog()
+    controllerFixture.send.mockResolvedValueOnce({
+      status: 'blocked',
+      error: { code: 'session_busy' },
+    } as never)
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledWith('model_1'),
+    )
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    await flushMicrotasks()
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledTimes(1)
+    // 回滚后不自动重试。
+    expect(hook.result.current.conversation.autoReading!.dialog).not.toBeNull()
+
+    const rejected = hook.result.current.conversation.autoReading!.dialog!
+    act(() => {
+      rejected.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(2)
+    expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.confirmedModelId).toBe('model_2')
+    expect(hook.result.current.conversation.confirmedModelId).toBe('model_2')
+  })
+
+  it('PR7：restoreConfirmedModel 抛错 → modelError=modelRestoreFailed，applying=false 且不抛出', async () => {
+    const hook = await openSwitchDialog()
+    globalModelFixture.restoreConfirmedModel.mockRejectedValueOnce(new Error('restore boom'))
+    controllerFixture.send.mockResolvedValueOnce({
+      status: 'blocked',
+      error: { code: 'replay_snapshot_unavailable' },
+    } as never)
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.modelError).toBe(
+        'research.target.capacityRecovery.modelRestoreFailed',
+      ),
+    )
+    const rejected = hook.result.current.conversation.autoReading!.dialog!
+    expect(rejected).not.toBeNull()
+    expect(rejected.applying).toBe(false)
+    expect(rejected.selectedModelId).toBeNull()
+    expect(rejected.switchEnabled).toBe(false)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledTimes(1)
+    await flushMicrotasks()
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('PR7：恢复打开前范围抛错不使 applyingRef/按钮死锁', async () => {
+    const hook = await openSwitchDialog()
+    const scopeValue = hook.result.current.scope as unknown as {
+      hydrateScope: (next: unknown, sessionId: string | null) => void
+    }
+    const originalHydrate = scopeValue.hydrateScope
+    let hydrateCalls = 0
+    scopeValue.hydrateScope = (next, sessionId) => {
+      hydrateCalls += 1
+      // 第一次是发送前应用暂选范围；第二次是回滚打开前范围 → 抛错。
+      if (hydrateCalls === 2) throw new Error('scope restore failed')
+      originalHydrate(next, sessionId)
+    }
+    controllerFixture.send.mockResolvedValueOnce({
+      status: 'blocked',
+      error: { code: 'replay_snapshot_unavailable' },
+    } as never)
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledWith('model_1'),
+    )
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    const rejected = hook.result.current.conversation.autoReading!.dialog!
+    expect(rejected).not.toBeNull()
+    expect(rejected.selectedModelId).toBeNull()
+    expect(rejected.switchEnabled).toBe(false)
+    expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledTimes(1)
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+    // 不死锁：重新选择候选可再次预检并发送成功。
+    scopeValue.hydrateScope = originalHydrate
+    act(() => {
+      rejected.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(2)
+  })
+
+  it('PR7：applying 同步防重入——连续两次点击只保存一次、只发送一次', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') {
+        return pr6PreflightOk(
+          pr6Diagnostic({
+            status: 'fit',
+            decisionId: 'dec_switch_fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+          }),
+        )
+      }
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_hist',
+          requiredInput: 1200,
+          inputBudget: 800,
+          reduceBy: 400,
+          fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+          actions: ['switch_model'],
+        }),
+      )
+    }
+    const save = deferred<void>()
+    globalModelFixture.saveModel.mockImplementationOnce(() => save.promise)
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    const dialog = result.current.conversation.autoReading!.dialog!
+    act(() => {
+      dialog.onSwitchModelAndSend()
+      dialog.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1))
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    await act(async () => {
+      save.resolve()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).toBeNull())
+  })
+
+  it('PR7：迟到候选预检响应失效——只采用最后一次选择，发送使用最新候选模型', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    globalModelFixture.models = [
+      { model_id: 'model_1', display_name: 'Model One' },
+      { model_id: 'model_2', display_name: 'Model Two' },
+      { model_id: 'model_3', display_name: 'Model Three' },
+    ]
+    const pending2 = deferred<unknown>()
+    const pending3 = deferred<unknown>()
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') return pending2.promise
+      if (body.model_id === 'model_3') return pending3.promise
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_hist',
+          requiredInput: 1200,
+          inputBudget: 800,
+          reduceBy: 400,
+          fittingModels: [
+            { modelId: 'model_2', inputBudget: 2000 },
+            { modelId: 'model_3', inputBudget: 4000 },
+          ],
+          actions: ['switch_model'],
+        }),
+      )
+    }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.selectedModelId).toBe('model_2'),
+    )
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_3')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.selectedModelId).toBe('model_3'),
+    )
+    await act(async () => {
+      pending3.resolve(
+        pr6PreflightOk(
+          pr6Diagnostic({
+            status: 'fit',
+            decisionId: 'dec_model3_fit',
+            requiredInput: 100,
+            inputBudget: 4000,
+          }),
+        ),
+      )
+      await Promise.resolve()
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    await act(async () => {
+      pending2.resolve(
+        pr6PreflightOk(
+          pr6Diagnostic({
+            status: 'fit',
+            decisionId: 'dec_model2_fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+          }),
+        ),
+      )
+      await Promise.resolve()
+    })
+    expect(result.current.conversation.autoReading!.dialog?.selectedModelId).toBe('model_3')
+    expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true)
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    expect(globalModelFixture.saveModel).toHaveBeenCalledWith('model_3')
+    const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.modelId).toBe('model_3')
+  })
+
+  it('PR7：候选检查中取消 → 零提交零 PATCH、清理候选状态并丢弃迟到响应', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const pending = deferred<unknown>()
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') return pending.promise
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_hist',
+          requiredInput: 1200,
+          inputBudget: 800,
+          reduceBy: 400,
+          fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+          actions: ['switch_model'],
+        }),
+      )
+    }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    const openedScope = result.current.scope.getSnapshot()
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onToggleSource('src_1')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.checking).toBe(false),
+    )
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.checking).toBe(true),
+    )
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onCancel()
+    })
+    expect(result.current.conversation.autoReading!.dialog).toBeNull()
+    await act(async () => {
+      pending.resolve(
+        pr6PreflightOk(
+          pr6Diagnostic({
+            status: 'fit',
+            decisionId: 'dec_late_fit',
+            requiredInput: 100,
+            inputBudget: 2000,
+          }),
+        ),
+      )
+      await Promise.resolve()
+    })
+    expect(result.current.conversation.autoReading!.dialog).toBeNull()
+    expect(result.current.scope.getSnapshot()).toEqual(openedScope)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+    expect(globalModelFixture.restoreConfirmedModel).not.toHaveBeenCalled()
+  })
+
+  it('PR7：effectivePreflightActions 数据门控——unknown / without_history unknown / inputBudget null 隐藏 new_conversation，空候选隐藏 switch_model', () => {
+    const diagnostic = (overrides: Record<string, unknown> = {}): never =>
+      pr6Diagnostic({
+        status: 'over_limit',
+        reason: 'history_only',
+        decisionId: 'dec_gate',
+        requiredInput: 1200,
+        inputBudget: 800,
+        reduceBy: 400,
+        withoutHistory: { status: 'fit', requiredInput: 100, inputBudget: 2000, reduceBy: 0 },
+        fittingModels: [{ modelId: 'model_2', inputBudget: 2000 }],
+        actions: ['adjust_sources', 'switch_model', 'new_conversation', 'edit_question'],
+        ...overrides,
+      }) as never
+    expect(effectivePreflightActions(diagnostic())).toEqual([
+      'adjust_sources',
+      'switch_model',
+      'new_conversation',
+      'edit_question',
+    ])
+    expect(effectivePreflightActions(diagnostic({ status: 'unknown' }))).toEqual([
+      'adjust_sources',
+      'switch_model',
+      'edit_question',
+    ])
+    expect(
+      effectivePreflightActions(
+        diagnostic({ withoutHistory: { status: 'unknown', requiredInput: null, inputBudget: 2000, reduceBy: 0 } }),
+      ),
+    ).toEqual(['adjust_sources', 'switch_model', 'edit_question'])
+    expect(
+      effectivePreflightActions(
+        diagnostic({ withoutHistory: { status: 'fit', requiredInput: 100, inputBudget: null, reduceBy: 0 } }),
+      ),
+    ).toEqual(['adjust_sources', 'switch_model', 'edit_question'])
+    expect(effectivePreflightActions(diagnostic({ fittingModels: [] }))).toEqual([
+      'adjust_sources',
+      'new_conversation',
+      'edit_question',
+    ])
+    expect(effectivePreflightActions(null)).toEqual([])
+  })
+
+  it('PR7：仅剩被数据门控隐藏的 new_conversation 时主按钮降级不可用', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr7SwitchOverLimit({
+          fittingModels: [],
+          actions: ['new_conversation'],
+          withoutHistory: { status: 'unknown', requiredInput: null, inputBudget: 2000, reduceBy: 0 },
+        }),
+      )
+    const first = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(first.result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(first.result.current.conversation.autoReading!.primary.kind).toBe('unavailable')
+    expect(first.result.current.conversation.autoReading!.primary.disabled).toBe(true)
+    expect(first.result.current.conversation.autoReading!.primary.reason).toBe(
+      'research.target.autoReading.hint.unavailable',
+    )
+    cleanup()
+    preflightFixture.calls.length = 0
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async () =>
+      pr6PreflightOk(
+        pr7SwitchOverLimit({
+          fittingModels: [],
+          actions: ['new_conversation'],
+          withoutHistory: { status: 'fit', requiredInput: 100, inputBudget: null, reduceBy: 0 },
+        }),
+      )
+    const second = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(second.result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    expect(second.result.current.conversation.autoReading!.primary.kind).toBe('unavailable')
+    expect(second.result.current.conversation.autoReading!.primary.disabled).toBe(true)
+  })
+
+  it('PR7：候选预检失败后重新选择同一候选可重新预检并启用 switch，发送一次成功', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    let candidateCalls = 0
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') {
+        candidateCalls += 1
+        if (candidateCalls === 1) {
+          return {
+            ok: false,
+            httpStatus: 503,
+            code: 'preflight_unavailable',
+            retryable: true,
+            message: null,
+          }
+        }
+        return pr6PreflightOk(pr7SwitchFit({ decisionId: 'dec_switch_fit_retry' }))
+      }
+      return pr6PreflightOk(pr7SwitchOverLimit())
+    }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.failed).toBe(true),
+    )
+    expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(false)
+    const failed = result.current.conversation.autoReading!.dialog!
+    act(() => {
+      failed.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    const ready = result.current.conversation.autoReading!.dialog!
+    expect(ready.failed).toBe(false)
+    act(() => {
+      ready.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    expect(globalModelFixture.saveModel).toHaveBeenCalledWith('model_2')
+    const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.modelId).toBe('model_2')
+  })
+
+  it('PR7：选择新候选时清除旧 fit 预检——旧响应不能启用 CTA，也不得发送', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    globalModelFixture.models = [
+      { model_id: 'model_1', display_name: 'Model One' },
+      { model_id: 'model_2', display_name: 'Model Two' },
+      { model_id: 'model_3', display_name: 'Model Three' },
+    ]
+    const pending3 = deferred<unknown>()
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_3') return pending3.promise
+      if (body.model_id === 'model_2') return pr6PreflightOk(pr7SwitchFit())
+      return pr6PreflightOk(
+        pr7SwitchOverLimit({
+          fittingModels: [
+            { modelId: 'model_2', inputBudget: 2000 },
+            { modelId: 'model_3', inputBudget: 4000 },
+          ],
+          actions: ['switch_model'],
+        }),
+      )
+    }
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_3')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.selectedModelId).toBe('model_3'),
+    )
+    expect(result.current.conversation.autoReading!.dialog?.checking).toBe(true)
+    expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(false)
+    const stale = result.current.conversation.autoReading!.dialog!
+    act(() => {
+      stale.onSwitchModelAndSend()
+    })
+    await flushMicrotasks()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    await act(async () => {
+      pending3.resolve(
+        pr6PreflightOk(pr7SwitchFit({ decisionId: 'dec_m3_fit', inputBudget: 4000 })),
+      )
+      await Promise.resolve()
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    expect(globalModelFixture.saveModel).toHaveBeenCalledWith('model_3')
+    const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.modelId).toBe('model_3')
+  })
+
+  it('PR7：switchEnabled 在 canExecuteModel(selected)=false 时禁用且点击不保存不发送', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') return pr6PreflightOk(pr7SwitchFit())
+      return pr6PreflightOk(pr7SwitchOverLimit())
+    }
+    globalModelFixture.canExecuteModel.mockImplementation(
+      (modelId: string | null) => modelId === 'model_1',
+    )
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.selectedModelId).toBe('model_2'),
+    )
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.checking).toBe(false),
+    )
+    expect(result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(false)
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await flushMicrotasks()
+    expect(globalModelFixture.saveModel).not.toHaveBeenCalled()
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+  })
+
+  it('PR7：全局 canExecute=false 但 canExecuteModel(目标)=true 时显式目标模型仍可切换发送一次', async () => {
+    globalModelFixture.canExecuteModel.mockImplementation(
+      (modelId: string | null) => modelId === 'model_2',
+    )
+    const hook = await openSwitchDialog()
+    globalModelFixture.canExecute = false
+    act(() => {
+      hook.rerender()
+    })
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    expect(globalModelFixture.saveModel).toHaveBeenCalledWith('model_2')
+    expect(globalModelFixture.restoreConfirmedModel).not.toHaveBeenCalled()
+    expect(globalModelFixture.confirmedModelId).toBe('model_2')
+    const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.modelId).toBe('model_2')
+  })
+
+  it('PR7：旧 mock 无 canExecuteModel 时回退全局闸门（canExecute=false 阻止发送并回写旧模型）', async () => {
+    const hook = await openSwitchDialog()
+    globalModelFixture.canExecute = false
+    globalModelFixture.canExecuteModel = undefined as never
+    act(() => {
+      hook.rerender()
+    })
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledWith('model_1'),
+    )
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.confirmedModelId).toBe('model_1')
+    expect(hook.result.current.conversation.autoReading!.dialog).not.toBeNull()
+  })
+
+  it('PR7：旧 mock 无 canExecuteModel 时 fallback 只判 canExecute——confirmedModelId=null 仍可显式目标发送', async () => {
+    const hook = await openSwitchDialog()
+    globalModelFixture.confirmedModelId = null
+    globalModelFixture.canExecute = true
+    globalModelFixture.canExecuteModel = undefined as never
+    act(() => {
+      hook.rerender()
+    })
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    expect(globalModelFixture.saveModel).toHaveBeenCalledWith('model_2')
+    expect(globalModelFixture.restoreConfirmedModel).not.toHaveBeenCalled()
+    expect(globalModelFixture.confirmedModelId).toBe('model_2')
+    const payload = controllerFixture.send.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.modelId).toBe('model_2')
+  })
+
+  it('PR7：新对话 create 抛错/返回 null → 保留会话/范围/草稿，显示错误且可重试成功', async () => {
+    const hook = await openNewConversationDialog()
+    const scopeBefore = hook.result.current.scope.getSnapshot()
+    sessionsFixture.result.create.mockRejectedValueOnce(new Error('create failed'))
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onNewConversation()
+    })
+    await waitFor(() => expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    expect(hook.result.current.conversation.autoReading!.dialog?.modelError).toBe(
+      'research.target.capacityRecovery.newConversationFailed',
+    )
+    expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_1')
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(hook.result.current.conversation.autoReading!.dialog).not.toBeNull()
+    sessionsFixture.result.create.mockResolvedValueOnce(null as never)
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onNewConversation()
+    })
+    await waitFor(() => expect(sessionsFixture.result.create).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    expect(hook.result.current.conversation.autoReading!.dialog?.modelError).toBe(
+      'research.target.capacityRecovery.newConversationFailed',
+    )
+    expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_1')
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onNewConversation()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_new'),
+    )
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    await waitFor(() => expect(editorFixture.snapshot.draftText).toBe('Question'))
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+  })
+
+  it('PR7：新对话 activate 返回 false → 不切换会话、恢复范围、显示错误且可重试', async () => {
+    const hook = await openNewConversationDialog()
+    const scopeBefore = hook.result.current.scope.getSnapshot()
+    runtimeFixture.runtime.activate.mockReturnValueOnce(false)
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onNewConversation()
+    })
+    await waitFor(() => expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    expect(hook.result.current.conversation.autoReading!.dialog?.modelError).toBe(
+      'research.target.capacityRecovery.newConversationFailed',
+    )
+    expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_1')
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(hook.result.current.conversation.autoReading!.dialog).not.toBeNull()
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onNewConversation()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_new'),
+    )
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    await waitFor(() => expect(editorFixture.snapshot.draftText).toBe('Question'))
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+  })
+
+  it('PR7：新对话 hydrateScope 抛错 → 回滚范围、不切换会话、显示错误且可重试', async () => {
+    const hook = await openNewConversationDialog()
+    const scopeBefore = hook.result.current.scope.getSnapshot()
+    const scopeValue = hook.result.current.scope as unknown as {
+      hydrateScope: (next: unknown, sessionId: string | null) => void
+    }
+    const originalHydrate = scopeValue.hydrateScope
+    scopeValue.hydrateScope = (next, sessionId) => {
+      originalHydrate(next, sessionId)
+      scopeValue.hydrateScope = originalHydrate
+      throw new Error('hydrate failed')
+    }
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onNewConversation()
+    })
+    await waitFor(() => expect(sessionsFixture.result.create).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    expect(hook.result.current.conversation.autoReading!.dialog?.modelError).toBe(
+      'research.target.capacityRecovery.newConversationFailed',
+    )
+    expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_1')
+    expect(hook.result.current.scope.getSnapshot()).toEqual(scopeBefore)
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onNewConversation()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.activeRef?.sessionId).toBe('sess_new'),
+    )
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    expect(controllerFixture.send).not.toHaveBeenCalled()
+  })
+
+  it('PR7：apply 发送 Promise reject 后释放 applying 锁，可取消退出', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    editorFixture.snapshot.baseScope = {
+      mode: 'selected',
+      sourceIds: ['src_1', 'src_2'],
+      singleSourceId: null,
+    }
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body?: Record<string, unknown> }).body ?? {}
+      if (body.decision_id === 'dec_over') {
+        return pr6PreflightOk(
+          pr6Diagnostic({ status: 'fit', decisionId: 'dec_fit_after_toggle' }),
+        )
+      }
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_over',
+          actions: ['adjust_sources'],
+          reduceBy: 100,
+        }),
+      )
+    }
+    controllerFixture.send.mockRejectedValueOnce(new Error('network'))
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onToggleSource('src_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.applyEnabled).toBe(true),
+    )
+    await act(async () => {
+      result.current.conversation.autoReading!.dialog?.onApply()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    expect(result.current.conversation.autoReading!.dialog?.failed).toBe(true)
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onCancel()
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+  })
+
+  it('PR7：apply 同步连点只发送一次', async () => {
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    editorFixture.snapshot.baseScope = {
+      mode: 'selected',
+      sourceIds: ['src_1', 'src_2'],
+      singleSourceId: null,
+    }
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body?: Record<string, unknown> }).body ?? {}
+      if (body.decision_id === 'dec_over') {
+        return pr6PreflightOk(
+          pr6Diagnostic({ status: 'fit', decisionId: 'dec_fit_after_toggle' }),
+        )
+      }
+      return pr6PreflightOk(
+        pr6Diagnostic({
+          status: 'over_limit',
+          reason: 'documents_total',
+          decisionId: 'dec_over',
+          actions: ['adjust_sources'],
+          reduceBy: 100,
+        }),
+      )
+    }
+    const pending = deferred<{ status: 'ok'; value: { turnId: string } }>()
+    controllerFixture.send.mockImplementationOnce(() => pending.promise)
+    const { result } = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      result.current.conversation.autoReading!.dialog?.onToggleSource('src_2')
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog?.applyEnabled).toBe(true),
+    )
+    const dialog = result.current.conversation.autoReading!.dialog!
+    act(() => {
+      dialog.onApply()
+      dialog.onApply()
+    })
+    await waitFor(() => expect(controllerFixture.send).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      pending.resolve({ status: 'ok', value: { turnId: 'turn_1' } })
+      await Promise.resolve()
+    })
+    await waitFor(() =>
+      expect(result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
   })
 })

@@ -1198,6 +1198,8 @@ export const enUS = {
           editQuestion: "Edit question",
           answer: "Send answer",
           unavailable: "Can't send",
+          switchModel: "Switch model and send",
+          newConversation: "Context over limit — ask in a new conversation",
         },
         hint: {
           overLimit: "This question exceeds the available capacity. Adjust the sources or edit the question.",
@@ -1265,6 +1267,13 @@ export const enUS = {
         checking: "Checking capacity…",
         notEstimated: "Capacity hasn't been checked yet.",
         preflightFailed: "Capacity check failed. Adjust the selection and try again.",
+        switchModel: "Switch model and send",
+        newConversation: "Context over limit — ask in a new conversation",
+        modelCandidates: "Available models",
+        referenceHint: "This conversation's history will not carry over. Complete references to earlier context in your new question.",
+        modelSaveFailed: "Could not save the model. Nothing was sent; try again.",
+        modelRestoreFailed: "Could not restore the previous model. The current model may not match your last successful submission.",
+        newConversationFailed: "Could not start a new conversation. Try again.",
       },
     },
     selection: {

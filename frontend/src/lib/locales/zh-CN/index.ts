@@ -1198,6 +1198,8 @@ export const zhCN = {
           editQuestion: "编辑问题",
           answer: "发送回答",
           unavailable: "无法发送",
+          switchModel: "切换模型并发送",
+          newConversation: "上下文超过限额，在新对话中提问",
         },
         hint: {
           overLimit: "当前问题超出可用容量，请调整资料或编辑问题。",
@@ -1265,6 +1267,13 @@ export const zhCN = {
         checking: "正在检查容量…",
         notEstimated: "尚未取得容量估算。",
         preflightFailed: "容量检查失败，请调整选择后重试。",
+        switchModel: "切换模型并发送",
+        newConversation: "上下文超过限额，在新对话中提问",
+        modelCandidates: "可用模型",
+        referenceHint: "该对话历史不会带入新会话；请在新问题中补全对旧上下文的指代。",
+        modelSaveFailed: "模型保存失败，尚未发送，请重试。",
+        modelRestoreFailed: "模型回写失败；当前模型可能与最后一次成功提交不一致。",
+        newConversationFailed: "无法新建对话，请重试。",
       },
     },
     selection: {

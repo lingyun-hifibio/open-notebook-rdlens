@@ -13,7 +13,11 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { X } from 'lucide-react'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import type { ReadingPlanMissing } from '@/lib/research/chat-preflight'
+import type { PreflightAction, ReadingPlanMissing } from '@/lib/research/chat-preflight'
+import {
+  CapacityRecoveryActions,
+  type CapacityRecoveryActionModelOption,
+} from './CapacityRecoveryActions'
 
 /** Dialog explanation variant: over-limit (default), missing required sources, or service rejection. */
 export type CapacityRecoveryDescription = 'default' | 'missingRequired' | 'serviceRejected'
@@ -46,11 +50,25 @@ export interface CapacityRecoveryDialogProps {
   /** Latest preflight fit and all required sources are present. */
   readonly applyEnabled: boolean
   readonly applying?: boolean
+  /** #1768 PR7：诊断允许的动作集合（缺省为空 → 动作区只渲染禁用态）。 */
+  readonly actions?: readonly PreflightAction[]
+  /** 已合并 displayName/inputBudget 的候选模型（来源仅 fitting_models）。 */
+  readonly modelOptions?: readonly CapacityRecoveryActionModelOption[]
+  readonly selectedModelId?: string | null
+  readonly onSelectModel?: (modelId: string) => void
+  readonly switchEnabled?: boolean
+  readonly onSwitchModelAndSend?: () => void
+  readonly newConversationEnabled?: boolean
+  readonly onNewConversation?: () => void
+  readonly showReferenceHint?: boolean
+  readonly modelError?: string | null
   readonly onToggleSource: (sourceId: string) => void
   readonly onApply: () => void
   readonly onEditQuestion: () => void
   readonly onCancel: () => void
 }
+
+const noop = (): void => {}
 
 const formatTokens = (value: number | null, unit: string): string | null =>
   value === null ? null : `${value.toLocaleString('en-US')} ${unit}`
@@ -75,6 +93,16 @@ export function CapacityRecoveryDialog({
   hint,
   applyEnabled,
   applying = false,
+  actions = [],
+  modelOptions = [],
+  selectedModelId = null,
+  onSelectModel,
+  switchEnabled = false,
+  onSwitchModelAndSend,
+  newConversationEnabled = false,
+  onNewConversation,
+  showReferenceHint = false,
+  modelError = null,
   onToggleSource,
   onApply,
   onEditQuestion,
@@ -223,22 +251,24 @@ export function CapacityRecoveryDialog({
           >
             {t('research.target.capacityRecovery.cancel')}
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            data-testid="rdlens-capacity-edit-question"
-            onClick={onEditQuestion}
-          >
-            {t('research.target.capacityRecovery.editQuestion')}
-          </Button>
-          <Button
-            type="button"
-            data-testid="rdlens-capacity-apply"
-            disabled={!applyEnabled || checking || failed || applying}
-            onClick={onApply}
-          >
-            {t('research.target.capacityRecovery.apply')}
-          </Button>
+          <CapacityRecoveryActions
+            actions={actions}
+            checking={checking}
+            failed={failed}
+            applying={applying}
+            applyEnabled={applyEnabled}
+            onApply={onApply}
+            modelCandidates={modelOptions}
+            selectedModelId={selectedModelId}
+            onSelectModel={onSelectModel ?? noop}
+            switchEnabled={switchEnabled}
+            onSwitchModelAndSend={onSwitchModelAndSend ?? noop}
+            newConversationEnabled={newConversationEnabled}
+            onNewConversation={onNewConversation ?? noop}
+            showReferenceHint={showReferenceHint}
+            onEditQuestion={onEditQuestion}
+            error={modelError}
+          />
         </DialogFooter>
       </DialogContent>
     </Dialog>

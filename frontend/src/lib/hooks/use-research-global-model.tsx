@@ -111,7 +111,23 @@ export interface UseResearchGlobalModelResult {
   searchContextDefault: ResearchPreviewContextLevel
   /** Search 局部档位的已保存默认值持久化（只 PATCH context） */
   saveSearchContext: (level: ResearchPreviewContextLevel) => Promise<void>
-  saveModel: () => Promise<void>
+  /**
+   * 保存模型偏好。无参 = 既有行为（保存 draft）；显式传 `modelId` 时只保存
+   * 该目标（不读 draft），校验 admin 只读/加载中/目标在目录中，成功同步
+   * confirmed 与 draft，失败置错、draft 回滚到当前 confirmed 并 rethrow。
+   */
+  saveModel: (modelId?: string | null) => Promise<void>
+  /**
+   * PR7：把 confirmed 回写为指定旧模型（新模型显式发送被拒后的返还）。
+   * 与当前 confirmed 相同直接返回 true（不发 PATCH）；成功返回 true 并同步
+   * confirmed 与模型草稿（对话草稿不变）；失败置错、不自动重试、返回 false
+   * （不抛错）、confirmed/draft 不变；admin 只读/目录加载中/目录缺失等不可
+   * 回写路径同样返回 false 并设置 saveModelError。
+   * 可选：只读 stub（src/test/global-model-stub.tsx）未实现该字段。
+   */
+  restoreConfirmedModel?: (modelId: string | null) => Promise<boolean>
+  /** PR7：纯读判定目标模型是否可执行（复用既有可用性判定，含 shared-GPU 规则） */
+  canExecuteModel?: (modelId: string | null) => boolean
   clearModel: () => Promise<void>
   isSavingModel: boolean
   isLoadingModel: boolean
@@ -170,6 +186,11 @@ export interface UseResearchGlobalModelResult {
       envelope?: Readonly<Record<string, unknown>>
       /** PR5（D-22）：幂等键随登记冻结（确认后原样复用） */
       idempotencyKey?: string
+      /**
+       * PR7：显式目标模型——只按目标判闸门并原样传给 operation；缺省时用
+       * 最新 confirmed（ref），显式 null 不得回退到 confirmed。
+       */
+      modelId?: string | null
       /** PR-1：未派发/已派发完成通知（consent 取消、身份失效、被禁用） */
       onCompletion?: (completion: GuardedOperationCompletion) => void
     },
@@ -245,6 +266,10 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
 
   const [draftModelId, setDraftModelId] = useState<string | null>(null)
   const [saveModelError, setSaveModelError] = useState<string | null>(null)
+  // PR7：保存/回写进行中的同步计数（ref 供同一事件循环内 runGuarded /
+  // canExecuteModel 读取，不依赖尚未 flush 的 isPending 重渲染）。
+  const savingRef = useRef(0)
+  const [savingCount, setSavingCount] = useState(0)
 
   // Provider 卸载（登出/会话结束）后，迟到的异步结果不得再触发执行体。
   const mountedRef = useRef(true)
@@ -319,6 +344,10 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
   }, [modelsQuery.isSuccess, scopeAllWithNote])
 
   const confirmedModelId = preferencesQuery.data?.preferred_model_id ?? null
+  // PR7：最新 confirmed 的 ref。渲染时同步 + 保存/回写成功时同 tick 直接写入，
+  // 保证 `await saveModel(target)` 后本事件循环内 runGuarded 读到 target。
+  const confirmedModelIdRef = useRef<string | null>(confirmedModelId)
+  confirmedModelIdRef.current = confirmedModelId
   // LOW-3：服务端旧偏好可能仍带 workspace；Chat 入口只承认 focused/document。
   const searchContextDefault: ResearchPreviewContextLevel =
     preferencesQuery.data?.default_context_level === 'document' ||
@@ -386,47 +415,155 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
   const modelPatch = useMutation(patchMutationOptions)
   const contextPatch = useMutation(patchMutationOptions)
 
-  const saveModel = useCallback(async (): Promise<void> => {
-    if (isAdminReadonly || draftModelId === null) return
-    const dispatchIdentity = identityRef.current
-    setSaveModelError(null)
-    try {
-      // 只 PATCH preferred_model_id；成功后服务端权威值成为 confirmed
-      // （draft 保留为用户选择，正常情况下两者相等）
-      await modelPatch.mutateAsync({
-        input: { preferred_model_id: draftModelId },
-        identity: dispatchIdentity,
-      })
-    } catch (err) {
-      // 身份已变化的失败结果不得写本地错误/回滚新代 draft。
-      if (!isIdentityCurrent(dispatchIdentity)) return
-      setSaveModelError(err instanceof Error ? err.message : String(err))
-      // 失败丢弃 draft，回滚到服务端值（§6.1：refetch authority）；
-      // 保存期间服务端值可能已变（如多标签页 refetch），闭包里的
-      // confirmedModelId 可能是陈旧回滚目标——invalidate 让权威值自愈
-      setDraftModelId(confirmedModelId)
-      setDraftTouched(false)
-      void queryClient.invalidateQueries({
-        queryKey: preferencesKey,
-      })
-      throw err
-    }
-  }, [confirmedModelId, draftModelId, isAdminReadonly, isIdentityCurrent, modelPatch, projectId, queryClient])
+  // R18：等待态只看模型目录与执行偏好；不再等待/请求 consent（已解除外发
+  // 确认阻断，Research workspace 不限制外发范围）。
+  const isLoadingModel = modelsQuery.isLoading || preferencesQuery.isLoading
+  const isSavingModel = modelPatch.isPending || savingCount > 0
+
+  const saveModel = useCallback(
+    async (modelId?: string | null): Promise<void> => {
+      const hasExplicitTarget = modelId !== undefined
+      const targetModelId = hasExplicitTarget ? (modelId ?? null) : draftModelId
+      if (hasExplicitTarget) {
+        // PR7：显式目标只保存该目标，校验 admin 只读/加载中/目录存在；
+        // 校验失败不发 PATCH，置错并 rethrow（不吞错）。
+        const validationError = isAdminReadonly
+          ? 'research model cannot be saved in admin read-only mode'
+          : isLoadingModel
+            ? 'research model catalog is still loading'
+            : targetModelId === null || !models.some((model) => model.model_id === targetModelId)
+              ? 'research target model is not available'
+              : null
+        if (validationError !== null) {
+          setSaveModelError(validationError)
+          throw new Error(validationError)
+        }
+      } else if (isAdminReadonly || targetModelId === null) {
+        return
+      }
+      const dispatchIdentity = identityRef.current
+      setSaveModelError(null)
+      savingRef.current += 1
+      setSavingCount(savingRef.current)
+      try {
+        // 只 PATCH preferred_model_id；成功后服务端权威值成为 confirmed
+        await modelPatch.mutateAsync({
+          input: { preferred_model_id: targetModelId },
+          identity: dispatchIdentity,
+        })
+        if (!isIdentityCurrent(dispatchIdentity)) return
+        // PR7：同 tick 可见——先写 ref；显式目标成功同步 draft 到目标
+        confirmedModelIdRef.current = targetModelId
+        if (hasExplicitTarget) {
+          setDraftModelId(targetModelId)
+          setDraftTouched(true)
+        }
+      } catch (err) {
+        // 身份已变化的失败结果不得写本地错误/回滚新代 draft。
+        if (!isIdentityCurrent(dispatchIdentity)) return
+        setSaveModelError(err instanceof Error ? err.message : String(err))
+        // 失败丢弃 draft，回滚到当前 confirmed（§6.1：refetch authority）；
+        // 保存期间服务端值可能已变（如多标签页 refetch），invalidate 让权威值自愈
+        setDraftModelId(confirmedModelIdRef.current)
+        setDraftTouched(false)
+        void queryClient.invalidateQueries({
+          queryKey: preferencesKey,
+        })
+        throw err
+      } finally {
+        savingRef.current = Math.max(0, savingRef.current - 1)
+        setSavingCount(savingRef.current)
+      }
+    },
+    [
+      draftModelId,
+      isAdminReadonly,
+      isIdentityCurrent,
+      isLoadingModel,
+      modelPatch,
+      models,
+      preferencesKey,
+      queryClient,
+    ],
+  )
+
+  /**
+   * PR7：恢复旧 confirmed（返还路径）。仅当目标与当前 confirmed 不同才 PATCH；
+   * 失败置错、不重试、返回 false（不抛错）、confirmed 不变。
+   * 模型草稿随恢复同步回旧 confirmed 值（lead 修订冻结契约：模型草稿同步；
+   * 对话草稿由调用方保留，不在本 hook 范围）。admin 只读/模型目录加载中/
+   * 目标不在目录（目录缺失）属不可回写路径：不发 PATCH、返回 false，且必须
+   * 设置可见 saveModelError（冻结契约：不得静默失败/不得宣称一致）。
+   */
+  const restoreConfirmedModel = useCallback(
+    async (modelId: string | null): Promise<boolean> => {
+      if (modelId === confirmedModelIdRef.current) {
+        setSaveModelError(null)
+        return true
+      }
+      const validationError = isAdminReadonly
+        ? 'research model cannot be restored in admin read-only mode'
+        : isLoadingModel
+          ? 'research model catalog is still loading'
+          : modelId !== null && !models.some((model) => model.model_id === modelId)
+            ? 'research target model is not available'
+            : null
+      if (validationError !== null) {
+        setSaveModelError(validationError)
+        return false
+      }
+      const dispatchIdentity = identityRef.current
+      setSaveModelError(null)
+      savingRef.current += 1
+      setSavingCount(savingRef.current)
+      try {
+        await modelPatch.mutateAsync({
+          input: { preferred_model_id: modelId },
+          identity: dispatchIdentity,
+        })
+        // 旧代 PATCH 成功不得写新代本地状态；此处不置错（与 saveModel 失败
+        // 分支一致：身份已变化的迟到结果不污染新一代状态）。
+        if (!isIdentityCurrent(dispatchIdentity)) return false
+        confirmedModelIdRef.current = modelId
+        // 成功同步模型草稿到恢复后的 confirmed（lead 修订：模型草稿同步；
+        // 对话草稿保持用户输入不变）。
+        setDraftModelId(modelId)
+        setDraftTouched(true)
+        return true
+      } catch (err) {
+        if (isIdentityCurrent(dispatchIdentity)) {
+          setSaveModelError(err instanceof Error ? err.message : String(err))
+        }
+        // 不自动重试；不抛错；confirmed/draft 保持原值
+        return false
+      } finally {
+        savingRef.current = Math.max(0, savingRef.current - 1)
+        setSavingCount(savingRef.current)
+      }
+    },
+    [isAdminReadonly, isIdentityCurrent, isLoadingModel, modelPatch, models],
+  )
 
   const clearModel = useCallback(async (): Promise<void> => {
     if (isAdminReadonly) return
     const dispatchIdentity = identityRef.current
     setSaveModelError(null)
+    savingRef.current += 1
+    setSavingCount(savingRef.current)
     try {
       await modelPatch.mutateAsync({ input: { preferred_model_id: null }, identity: dispatchIdentity })
       // 旧代 clear 的迟到成功不得覆盖新代本地选择（review F3）。
       if (!isIdentityCurrent(dispatchIdentity)) return
+      confirmedModelIdRef.current = null
       setDraftModelId(null)
       setDraftTouched(false)
     } catch (err) {
       if (!isIdentityCurrent(dispatchIdentity)) return
       setSaveModelError(err instanceof Error ? err.message : String(err))
       throw err
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
+      setSavingCount(savingRef.current)
     }
   }, [isAdminReadonly, isIdentityCurrent, modelPatch])
 
@@ -455,11 +592,6 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
         ? 'unavailable'
         : 'available'
 
-  const isSavingModel = modelPatch.isPending
-  // R18：等待态只看模型目录与执行偏好；不再等待/请求 consent（已解除外发
-  // 确认阻断，Research workspace 不限制外发范围）。
-  const isLoadingModel = modelsQuery.isLoading || preferencesQuery.isLoading
-
   const blockedReason: ResearchModelBlockedReason = isAdminReadonly
     ? 'admin-readonly'
     : isSavingModel
@@ -477,6 +609,19 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
               ? 'local-unavailable-shared-gpu'
               : 'none'
   const canExecute = blockedReason === 'none'
+  // PR7：目标模型纯读可用性判定（不改变状态、不发请求）；闸门规则与
+  // blockedReason 一致：admin 只读/保存中/加载中 + 目录存在 + shared-GPU 本地限制。
+  const canExecuteModel = useCallback(
+    (modelId: string | null): boolean => {
+      if (isAdminReadonly || savingRef.current > 0 || isLoadingModel) return false
+      if (modelId === null) return false
+      const model = models.find((candidate) => candidate.model_id === modelId)
+      if (!model) return false
+      if (localModelUnavailable && modelProviderIsExternal(model) === false) return false
+      return true
+    },
+    [isAdminReadonly, isLoadingModel, localModelUnavailable, models],
+  )
 
   // R18：Research workspace 不限制数据外发范围，不再要求外发确认；以下
   // consent 字段仅为消费方兼容保留（恒 false / null / no-op）。
@@ -500,9 +645,22 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
         envelope?: Readonly<Record<string, unknown>>
         idempotencyKey?: string
         onCompletion?: (completion: GuardedOperationCompletion) => void
+        modelId?: string | null
       },
     ): Promise<T | undefined> => {
-      const snapshot = confirmedModelId
+      // PR7：显式目标（含 null，不回退 confirmed）只按目标判闸门；缺省选项或
+      // 裸调用读取最新 confirmed ref，避免同一事件循环 save 后旧闭包误用旧值。
+      const explicitModelId = options?.modelId
+      const snapshot =
+        explicitModelId !== undefined ? explicitModelId : confirmedModelIdRef.current
+      const targetModel =
+        snapshot === null ? null : models.find((model) => model.model_id === snapshot) ?? null
+      const targetBlocked =
+        isAdminReadonly ||
+        savingRef.current > 0 ||
+        isLoadingModel ||
+        targetModel === null ||
+        (localModelUnavailable && modelProviderIsExternal(targetModel) === false)
       // 绑定本次渲染时的身份：旧闭包调用时既有权限/consent 判断与身份一致，
       // 身份变化后 isIdentityCurrent 必然判旧（review F4）。
       const dispatchIdentity = identityAtRender
@@ -514,7 +672,7 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
         })
         return undefined
       }
-      if (!canExecute || snapshot === null) {
+      if (targetBlocked || snapshot === null) {
         options?.onCompletion?.({
           dispatched: false,
           reason: 'blocked',
@@ -549,7 +707,7 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
       options?.onCompletion?.({ dispatched: true, modelId: snapshot })
       return result
     },
-    [canExecute, confirmedModelId, identityAtRender, isIdentityCurrent],
+    [identityAtRender, isIdentityCurrent, isAdminReadonly, isLoadingModel, localModelUnavailable, models],
   )
 
   // R18：consent 登记态恒为空（兼容消费方读取）。
@@ -564,6 +722,8 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
     searchContextDefault,
     saveSearchContext,
     saveModel,
+    restoreConfirmedModel,
+    canExecuteModel,
     clearModel,
     isSavingModel,
     isLoadingModel,
@@ -617,6 +777,8 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
     pendingConsentRegistration,
     runGuarded,
     saveModel,
+    restoreConfirmedModel,
+    canExecuteModel,
     saveModelError,
     saveSearchContext,
     searchContextDefault,
