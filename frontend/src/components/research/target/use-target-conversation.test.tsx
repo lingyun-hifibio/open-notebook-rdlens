@@ -4,6 +4,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { ResearchWorkspaceProvider } from '@/lib/embedded/workspace-context'
 import { ResearchScopeProvider, scopeStorageKey, useResearchScope } from '@/lib/research/scope'
+import { ResearchGlobalModelProvider } from '@/lib/hooks/use-research-global-model'
+import {
+  createConversationController,
+  type ConversationTransport,
+} from '@/lib/research/session-runtime'
 import {
   effectivePreflightActions,
   useTargetConversation,
@@ -232,6 +237,8 @@ const globalModelFixture = vi.hoisted(() => ({
     return true
   }),
   canExecuteModel: vi.fn((modelId: string | null) => modelId !== null),
+  // R4（M2）：集成用例切换到真实 provider 实现，其余用例仍用夹具。
+  useReal: false,
 }))
 
 const sessionsFixture = vi.hoisted(() => {
@@ -265,6 +272,8 @@ const chatFixture = vi.hoisted(() => ({
   turns: [] as unknown[],
   sessionCards: [] as unknown[],
   submissionLookup: null as Record<string, unknown> | null,
+  // R4（M2）：集成用例注入真实 controller，其余用例回退 controllerFixture。
+  conversation: null as unknown,
 }))
 
 vi.mock('@/lib/hooks/use-toast', () => ({
@@ -327,7 +336,7 @@ vi.mock('@/lib/hooks/use-research-chat', async (importOriginal) => {
         sendCoverage: vi.fn(),
         resolveChatOrigin: vi.fn(async () => null),
         getCurrentSessionId: vi.fn(() => null),
-        conversation: controllerFixture,
+        conversation: (chatFixture.conversation ?? controllerFixture) as typeof controllerFixture,
         sessionMeta: null,
         sessionCards: chatFixture.sessionCards,
         submissionLookup: chatFixture.submissionLookup,
@@ -348,7 +357,9 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/hooks/use-research-global-model')>()
   return {
     ...actual,
-    useResearchGlobalModel: () => ({
+    useResearchGlobalModel: () => {
+      if (globalModelFixture.useReal) return actual.useResearchGlobalModel()
+      return {
       runGuarded: async (
         operation: (modelId: string) => Promise<boolean> | boolean,
         options?: { modelId?: string | null },
@@ -368,7 +379,8 @@ vi.mock('@/lib/hooks/use-research-global-model', async (importOriginal) => {
       saveModel: globalModelFixture.saveModel,
       restoreConfirmedModel: globalModelFixture.restoreConfirmedModel,
       purposeInferenceAvailable: globalModelFixture.purposeInferenceAvailable,
-    }),
+      }
+    },
   }
 })
 
@@ -507,14 +519,27 @@ vi.mock('@/lib/embedded/shell', () => ({
   useRequestIngest: () => vi.fn(),
 }))
 
+// R4（M2）：真实 provider 集成用例需要跨 rerender 稳定的 QueryClient；
+// 其余用例保持原行为（每次 render 新建）。
+let realQueryClient: QueryClient | null = null
+
 function wrapper({ children }: { children: React.ReactNode }) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const queryClient = globalModelFixture.useReal
+    ? (realQueryClient ??= new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+    : new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const scoped = (
+    <ResearchScopeProvider userId="user_1" projectId="proj_1">
+      {children}
+    </ResearchScopeProvider>
+  )
   return (
     <QueryClientProvider client={queryClient}>
       <ResearchWorkspaceProvider projectId="proj_1" role="owner" userId="user_1">
-        <ResearchScopeProvider userId="user_1" projectId="proj_1">
-          {children}
-        </ResearchScopeProvider>
+        {globalModelFixture.useReal ? (
+          <ResearchGlobalModelProvider>{scoped}</ResearchGlobalModelProvider>
+        ) : (
+          scoped
+        )}
       </ResearchWorkspaceProvider>
     </QueryClientProvider>
   )
@@ -539,6 +564,9 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 beforeEach(() => {
   cleanup()
+  realQueryClient = null
+  globalModelFixture.useReal = false
+  chatFixture.conversation = null
   preflightFixture.calls.length = 0
   preflightFixture.handler = null
   window.localStorage.clear()
@@ -5997,7 +6025,9 @@ describe('useTargetConversation · PR7 容量恢复状态机', () => {
     },
   )
 
-  it('PR7：HIGH-1 真实场景——存在旧 active turn token 的 submissionLookup 时 blocked 仍立即回滚', async () => {
+  // R4（M2）：本用例是 mock 夹具场景（旧 active turn token 的 submissionLookup 存在时
+  // blocked 仍按未受理立即回滚）；真实 controller 集成见文件末尾 R4 集成 describe。
+  it('PR7：HIGH-1 mock 夹具场景——存在旧 active turn token 的 submissionLookup 时 blocked 仍立即回滚', async () => {
     const hook = await openSwitchDialog()
     chatFixture.submissionLookup = {
       token: 'tok_old_active_turn',
@@ -6908,5 +6938,278 @@ describe('useTargetConversation · PR7 容量恢复状态机', () => {
       expect(result.current.conversation.autoReading!.dialog).toBeNull(),
     )
     expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('PR7：send 返回 stale → 按未受理回滚，恢复旧模型与打开前范围，不重发', async () => {
+    const hook = await openSwitchDialog()
+    controllerFixture.send.mockResolvedValueOnce({ status: 'stale' } as never)
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledWith('model_1'),
+    )
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.applying).toBe(false),
+    )
+    const rejected = hook.result.current.conversation.autoReading!.dialog!
+    expect(rejected).not.toBeNull()
+    expect(rejected.modelError).toBe('research.target.composer.sendFailed')
+    expect(rejected.selectedModelId).toBeNull()
+    expect(rejected.switchEnabled).toBe(false)
+    expect(rejected.newConversationEnabled).toBe(false)
+    expect(rejected.applyEnabled).toBe(false)
+    expect(globalModelFixture.confirmedModelId).toBe('model_1')
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+    expect(hook.result.current.scope.getSnapshot()).toEqual({
+      mode: 'all',
+      sourceIds: [],
+      noteIds: [],
+      singleSourceId: null,
+    })
+    expect(controllerFixture.send).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.saveModel).toHaveBeenCalledTimes(1)
+    expect(globalModelFixture.restoreConfirmedModel).toHaveBeenCalledTimes(1)
+    expect(controllerFixture.lookupSubmission).not.toHaveBeenCalled()
+  })
+})
+
+// R4（M2）：真实 ResearchGlobalModelProvider + 真实 createConversationController
+// 的最小集成覆盖——只 mock HTTP（apiClient）、流式传输与 editor/scope 夹具，
+// 验证“保存模型 → runGuarded 目标模型 → 发送”的真实顺序与真实 blocked/stale 回滚。
+describe('useTargetConversation · R4（M2）真实 provider + 真实 controller 集成', () => {
+  let restoreApi: (() => void) | null = null
+
+  afterEach(() => {
+    restoreApi?.()
+    restoreApi = null
+    realQueryClient = null
+    globalModelFixture.useReal = false
+    chatFixture.conversation = null
+  })
+
+  const installModelApi = (options: { order: string[]; restoreFails?: boolean }): void => {
+    const preferences = {
+      project_id: 'proj_1',
+      default_context_level: 'focused',
+      preferred_model_id: 'model_1' as string | null,
+      updated_by: 1,
+      updated_at: null,
+    }
+    const models = [
+      {
+        model_id: 'model_1',
+        display_name: 'Model One',
+        entry_context_levels: { chat: ['focused'] },
+        supports_document_context: false,
+      },
+      {
+        model_id: 'model_2',
+        display_name: 'Model Two',
+        entry_context_levels: { chat: ['focused'] },
+        supports_document_context: false,
+      },
+    ]
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      const path = String(url)
+      if (path.endsWith('/models')) return { data: { models } } as never
+      if (path.endsWith('/execution-preferences')) return { data: preferences } as never
+      throw new Error(`unexpected GET ${path}`)
+    })
+    const patchSpy = vi.spyOn(apiClient, 'patch').mockImplementation(async (url: string, body: unknown) => {
+      const path = String(url)
+      if (!path.endsWith('/execution-preferences')) {
+        throw new Error(`unexpected PATCH ${path}`)
+      }
+      const next = (body as { preferred_model_id?: string | null } | undefined)?.preferred_model_id ?? null
+      options.order.push(`patch:${String(next)}`)
+      if (next === 'model_1' && options.restoreFails === true) {
+        throw new Error('restore failed')
+      }
+      return { data: { ...preferences, preferred_model_id: next } } as never
+    })
+    restoreApi = () => {
+      getSpy.mockRestore()
+      patchSpy.mockRestore()
+      restoreApi = null
+    }
+  }
+
+  const openRealSwitchDialog = async (
+    options: { restoreFails?: boolean; seedActiveTurn?: boolean } = {},
+  ) => {
+    const order: string[] = []
+    const streamInputs: Array<{ modelId: string; query: string; scope: unknown }> = []
+    const transport: ConversationTransport = {
+      openStream: (input) => {
+        streamInputs.push({
+          modelId: input.modelId,
+          query: input.query,
+          scope: input.scope,
+        })
+        order.push(`stream:${input.modelId}`)
+        return { abort: vi.fn() }
+      },
+      getSubmission: vi.fn(async () => null),
+    }
+    const controller = createConversationController({
+      ref: SESSION_REF,
+      authGeneration: 0,
+      transport,
+    })
+    if (options.seedActiveTurn === true) {
+      const seeded = await controller.send({
+        query: '旧问题',
+        modelId: 'model_1',
+        sourceIds: [],
+        noteIds: [],
+        scope: { mode: 'all', sourceIds: [], noteIds: [], singleSourceId: null },
+        editorRevision: 1,
+        draftToken: 'tok_setup',
+        editorIntentHash: 'hash_setup',
+        idempotencyKey: 'idem_setup',
+        operationId: 'op_setup',
+      })
+      expect(seeded.status).toBe('ok')
+      order.length = 0
+    }
+    installModelApi({ order, restoreFails: options.restoreFails })
+    chatFixture.conversation = controller
+    globalModelFixture.useReal = true
+    preflightFixture.handler = async (input: unknown) => {
+      const body = (input as { body: { model_id: string } }).body
+      if (body.model_id === 'model_2') return pr6PreflightOk(pr7SwitchFit())
+      return pr6PreflightOk(pr7SwitchOverLimit())
+    }
+    displayFixture.display = { surface: 'global', ref: SESSION_REF }
+    const hook = renderHook(useTargetHarness, { wrapper })
+    await waitFor(
+      () => expect(hook.result.current.conversation.confirmedModelId).toBe('model_1'),
+      { timeout: 3000 },
+    )
+    await waitFor(
+      () => expect(hook.result.current.conversation.autoReading!.status).toBe('over_limit'),
+      { timeout: 3000 },
+    )
+    act(() => {
+      hook.result.current.conversation.autoReading!.primary.onActivate()
+    })
+    await waitFor(() => expect(hook.result.current.conversation.autoReading!.dialog).not.toBeNull())
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onToggleSource('src_1')
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.checking).toBe(false),
+    )
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSelectModel('model_2')
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.switchEnabled).toBe(true),
+    )
+    return { hook, controller, order, streamInputs }
+  }
+
+  it('R4-M2 集成：switch 保存模型 → runGuarded 目标模型 → 发送一次，顺序与 scope/modelId 正确', async () => {
+    const { hook, order, streamInputs } = await openRealSwitchDialog()
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog).toBeNull(),
+    )
+    expect(order).toEqual(['patch:model_2', 'stream:model_2'])
+    expect(streamInputs).toHaveLength(1)
+    expect(streamInputs[0].modelId).toBe('model_2')
+    expect(streamInputs[0].query).toBe('Question')
+    expect(streamInputs[0].scope).toMatchObject({
+      mode: 'selected',
+      // 弹窗默认全选可见来源；onToggleSource('src_1') 取消 src_1 后只剩 src_2。
+      sourceIds: ['src_2'],
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.confirmedModelId).toBe('model_2'),
+    )
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+  })
+
+  it('R4-M2 集成：真实 controller blocked（session_busy）→ 未新增派发，恢复旧模型并显示 sendFailed', async () => {
+    const { hook, order, streamInputs } = await openRealSwitchDialog({ seedActiveTurn: true })
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.modelError).toBe(
+        'research.target.composer.sendFailed',
+      ),
+    )
+    const rejected = hook.result.current.conversation.autoReading!.dialog!
+    expect(rejected).not.toBeNull()
+    expect(rejected.applying).toBe(false)
+    expect(rejected.selectedModelId).toBeNull()
+    expect(rejected.switchEnabled).toBe(false)
+    expect(streamInputs).toHaveLength(1)
+    expect(streamInputs[0].query).toBe('旧问题')
+    expect(order).toEqual(['patch:model_2', 'patch:model_1'])
+    await waitFor(() =>
+      expect(hook.result.current.conversation.confirmedModelId).toBe('model_1'),
+    )
+    expect(globalModelFixture.confirmedModelId).toBe('model_1')
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+  })
+
+  it('R4-M2 集成：真实 controller stale（invalidate）→ transport 未派发，恢复旧模型并显示 sendFailed', async () => {
+    const { hook, controller, order, streamInputs } = await openRealSwitchDialog()
+    act(() => {
+      controller.invalidate()
+    })
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.modelError).toBe(
+        'research.target.composer.sendFailed',
+      ),
+    )
+    const rejected = hook.result.current.conversation.autoReading!.dialog!
+    expect(rejected).not.toBeNull()
+    expect(rejected.applying).toBe(false)
+    expect(rejected.selectedModelId).toBeNull()
+    expect(rejected.switchEnabled).toBe(false)
+    expect(rejected.newConversationEnabled).toBe(false)
+    expect(rejected.applyEnabled).toBe(false)
+    expect(streamInputs).toHaveLength(0)
+    expect(order).toEqual(['patch:model_2', 'patch:model_1'])
+    await waitFor(() =>
+      expect(hook.result.current.conversation.confirmedModelId).toBe('model_1'),
+    )
+    expect(editorFixture.snapshot.draftText).toBe('Question')
+  })
+
+  it('R4-M2 集成：blocked 后恢复旧模型失败 → modelError=modelRestoreFailed，不重发不锁死', async () => {
+    const { hook, order, streamInputs } = await openRealSwitchDialog({
+      seedActiveTurn: true,
+      restoreFails: true,
+    })
+    act(() => {
+      hook.result.current.conversation.autoReading!.dialog?.onSwitchModelAndSend()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.conversation.autoReading!.dialog?.modelError).toBe(
+        'research.target.capacityRecovery.modelRestoreFailed',
+      ),
+    )
+    const rejected = hook.result.current.conversation.autoReading!.dialog!
+    expect(rejected).not.toBeNull()
+    expect(rejected.applying).toBe(false)
+    expect(rejected.selectedModelId).toBeNull()
+    expect(rejected.switchEnabled).toBe(false)
+    expect(streamInputs).toHaveLength(1)
+    expect(order).toEqual(['patch:model_2', 'patch:model_1'])
+    // 保存成功且恢复失败：confirmed 保持新模型（不谎报已回滚）。
+    await waitFor(() =>
+      expect(hook.result.current.conversation.confirmedModelId).toBe('model_2'),
+    )
+    expect(editorFixture.snapshot.draftText).toBe('Question')
   })
 })

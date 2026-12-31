@@ -9,6 +9,7 @@
  * - Admin readonly：禁用控件语义，不发 PATCH；
  * - consent single-flight：取消无副作用（不创建任何状态）。
  */
+import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -106,6 +107,41 @@ function makeWrapper() {
 
 function renderGlobalModel() {
   return renderHook(() => useResearchGlobalModel(), { wrapper: makeWrapper() })
+}
+
+function setWorkspaceIdentity(userId: string, authGeneration: number) {
+  vi.mocked(useResearchWorkspace).mockReturnValue({
+    projectId: 'proj_1',
+    role: 'owner',
+    isOwner: true,
+    isAdminReadonly: false,
+    userId,
+    authGeneration,
+  })
+}
+
+/** 真实 Provider + 可强制重渲染的 wrapper：身份切换后 Provider 走真实身份重算。 */
+function renderGlobalModelWithIdentity() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  let bump: (() => void) | null = null
+  function Wrapper({ children }: { children: React.ReactNode }) {
+    const [, setEpoch] = useState(0)
+    bump = () => setEpoch((epoch) => epoch + 1)
+    return (
+      <QueryClientProvider client={queryClient}>
+        <ResearchGlobalModelProvider>{children}</ResearchGlobalModelProvider>
+      </QueryClientProvider>
+    )
+  }
+  const utils = renderHook(() => useResearchGlobalModel(), { wrapper: Wrapper })
+  const rerenderWorkspace = () => {
+    act(() => {
+      bump?.()
+    })
+  }
+  return { ...utils, rerenderWorkspace }
 }
 
 describe('useResearchGlobalModel（GMOD §6.1 draft/confirmed）', () => {
@@ -1251,4 +1287,187 @@ describe('PR7：显式目标模型 saveModel / restoreConfirmedModel / runGuarde
     expect(result.current.canExecuteModel!(null)).toBe(false)
     expect(patchExecutionPreferences).not.toHaveBeenCalled()
   })
+  // ---- R4 M1/M2：真实 Provider 身份切换下的全局模型保存/回写身份绑定 ----
+
+  it('R4：身份 A→B 后旧闭包 restoreConfirmedModel 不发 PATCH、不改 confirmed/draft/error、返回 false', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    const staleRestore = result.current.restoreConfirmedModel!
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    let ok: boolean | undefined = true
+    await act(async () => {
+      ok = await staleRestore('m-local')
+    })
+    expect(ok).toBe(false)
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    expect(result.current.draftModelId).toBe('m-ext')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('R4：身份切换后旧闭包 restoreConfirmedModel 同值快路径不绕过身份校验（返回 false、不清错误）', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    const staleRestore = result.current.restoreConfirmedModel!
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      await expect(result.current.saveModel('m-missing')).rejects.toThrow()
+    })
+    expect(result.current.saveModelError).toBe('research target model is not available')
+    let ok: boolean | undefined = true
+    await act(async () => {
+      ok = await staleRestore('m-ext')
+    })
+    expect(ok).toBe(false)
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.saveModelError).toBe('research target model is not available')
+  })
+
+  it('R4：身份 A→B 后旧闭包 saveModel（无参/显式目标）不发 PATCH、不改状态、不置错', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    act(() => result.current.setDraftModelId('m-ext'))
+    const staleSave = result.current.saveModel
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    // draft 已由用户触碰（draftTouched=true），身份切换后仍保留 m-ext；旧闭包也携带 m-ext
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-ext')
+    await act(async () => {
+      await staleSave()
+      await staleSave('m-ext')
+    })
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-ext')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('R4：restoreConfirmedModel 的 PATCH 成功返回前身份已变，不写本地状态且返回 false', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    let resolvePatch!: (value: unknown) => void
+    vi.mocked(patchExecutionPreferences).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePatch = resolve as (value: unknown) => void
+        }) as never,
+    )
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    let restorePromise: Promise<boolean> | null = null
+    act(() => {
+      restorePromise = result.current.restoreConfirmedModel!('m-local')
+    })
+    await waitFor(() => expect(patchExecutionPreferences).toHaveBeenCalledTimes(1))
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    let ok: boolean | undefined = true
+    await act(async () => {
+      resolvePatch({ ...PREFS_M_LOCAL, preferred_model_id: 'm-local' })
+      ok = await restorePromise!
+    })
+    expect(ok).toBe(false)
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    expect(result.current.draftModelId).toBe('m-ext')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('R4：saveModel 的 PATCH 成功返回前身份已变，不写本地状态', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    let resolvePatch!: (value: unknown) => void
+    vi.mocked(patchExecutionPreferences).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePatch = resolve as (value: unknown) => void
+        }) as never,
+    )
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    let savePromise: Promise<void> | null = null
+    act(() => {
+      savePromise = result.current.saveModel('m-ext')
+    })
+    await waitFor(() => expect(patchExecutionPreferences).toHaveBeenCalledTimes(1))
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      resolvePatch({ ...PREFS_M_LOCAL, preferred_model_id: 'm-ext' })
+      await savePromise
+    })
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-local')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('R4：身份 A→B 后旧闭包 clearModel 不发 PATCH、不改状态', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    const staleClear = result.current.clearModel
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      await staleClear()
+    })
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-local')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('R4：身份 A 当前闭包正常 saveModel/restore 仍成功（渲染期身份绑定不破坏正常路径）', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    const { result } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      await result.current.saveModel('m-ext')
+    })
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(patchExecutionPreferences).toHaveBeenLastCalledWith('proj_1', {
+      preferred_model_id: 'm-ext',
+    })
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    expect(result.current.draftModelId).toBe('m-ext')
+    let ok: boolean | undefined
+    await act(async () => {
+      ok = await result.current.restoreConfirmedModel!('m-local')
+    })
+    expect(ok).toBe(true)
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(2)
+    expect(patchExecutionPreferences).toHaveBeenLastCalledWith('proj_1', {
+      preferred_model_id: 'm-local',
+    })
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-local')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
 })

@@ -422,6 +422,10 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
 
   const saveModel = useCallback(
     async (modelId?: string | null): Promise<void> => {
+      // R4 M1：绑定渲染期身份；旧闭包在身份切换后不得沿用新身份发 PATCH /
+      // 写状态 / 置错（同 runGuarded 构造）。
+      const dispatchIdentity = identityAtRender
+      if (!isIdentityCurrent(dispatchIdentity)) return
       const hasExplicitTarget = modelId !== undefined
       const targetModelId = hasExplicitTarget ? (modelId ?? null) : draftModelId
       if (hasExplicitTarget) {
@@ -441,7 +445,6 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
       } else if (isAdminReadonly || targetModelId === null) {
         return
       }
-      const dispatchIdentity = identityRef.current
       setSaveModelError(null)
       savingRef.current += 1
       setSavingCount(savingRef.current)
@@ -477,6 +480,7 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
     },
     [
       draftModelId,
+      identityAtRender,
       isAdminReadonly,
       isIdentityCurrent,
       isLoadingModel,
@@ -497,6 +501,10 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
    */
   const restoreConfirmedModel = useCallback(
     async (modelId: string | null): Promise<boolean> => {
+      // R4 M1：绑定渲染期身份；旧闭包在身份切换后不得沿用新身份 PATCH /
+      // 写状态。必须在同值提前返回、validation、任何 setState/PATCH 之前校验。
+      const dispatchIdentity = identityAtRender
+      if (!isIdentityCurrent(dispatchIdentity)) return false
       if (modelId === confirmedModelIdRef.current) {
         setSaveModelError(null)
         return true
@@ -512,7 +520,6 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
         setSaveModelError(validationError)
         return false
       }
-      const dispatchIdentity = identityRef.current
       setSaveModelError(null)
       savingRef.current += 1
       setSavingCount(savingRef.current)
@@ -541,12 +548,14 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
         setSavingCount(savingRef.current)
       }
     },
-    [isAdminReadonly, isIdentityCurrent, isLoadingModel, modelPatch, models],
+    [identityAtRender, isAdminReadonly, isIdentityCurrent, isLoadingModel, modelPatch, models],
   )
 
   const clearModel = useCallback(async (): Promise<void> => {
+    // R4 M1：绑定渲染期身份；旧闭包在身份切换后不得沿用新身份 PATCH / 写状态。
+    const dispatchIdentity = identityAtRender
+    if (!isIdentityCurrent(dispatchIdentity)) return
     if (isAdminReadonly) return
-    const dispatchIdentity = identityRef.current
     setSaveModelError(null)
     savingRef.current += 1
     setSavingCount(savingRef.current)
@@ -565,7 +574,7 @@ export function ResearchGlobalModelProvider({ children }: { children: ReactNode 
       savingRef.current = Math.max(0, savingRef.current - 1)
       setSavingCount(savingRef.current)
     }
-  }, [isAdminReadonly, isIdentityCurrent, modelPatch])
+  }, [identityAtRender, isAdminReadonly, isIdentityCurrent, modelPatch])
 
   const saveSearchContext = useCallback(
     async (level: ResearchPreviewContextLevel): Promise<void> => {
