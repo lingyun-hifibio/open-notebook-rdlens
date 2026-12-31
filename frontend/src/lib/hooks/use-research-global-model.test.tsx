@@ -9,6 +9,7 @@
  * - Admin readonly：禁用控件语义，不发 PATCH；
  * - consent single-flight：取消无副作用（不创建任何状态）。
  */
+import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -18,6 +19,7 @@ import {
   getExecutionPreferences,
   patchExecutionPreferences,
   getExternalEgressConsent,
+  saveResultFromResult,
 } from '@/lib/research/api'
 import { useResearchWorkspace } from '@/lib/embedded/workspace-context'
 import type { ResearchModelOption } from '@/lib/research/types'
@@ -105,6 +107,41 @@ function makeWrapper() {
 
 function renderGlobalModel() {
   return renderHook(() => useResearchGlobalModel(), { wrapper: makeWrapper() })
+}
+
+function setWorkspaceIdentity(userId: string, authGeneration: number) {
+  vi.mocked(useResearchWorkspace).mockReturnValue({
+    projectId: 'proj_1',
+    role: 'owner',
+    isOwner: true,
+    isAdminReadonly: false,
+    userId,
+    authGeneration,
+  })
+}
+
+/** 真实 Provider + 可强制重渲染的 wrapper：身份切换后 Provider 走真实身份重算。 */
+function renderGlobalModelWithIdentity() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  let bump: (() => void) | null = null
+  function Wrapper({ children }: { children: React.ReactNode }) {
+    const [, setEpoch] = useState(0)
+    bump = () => setEpoch((epoch) => epoch + 1)
+    return (
+      <QueryClientProvider client={queryClient}>
+        <ResearchGlobalModelProvider>{children}</ResearchGlobalModelProvider>
+      </QueryClientProvider>
+    )
+  }
+  const utils = renderHook(() => useResearchGlobalModel(), { wrapper: Wrapper })
+  const rerenderWorkspace = () => {
+    act(() => {
+      bump?.()
+    })
+  }
+  return { ...utils, rerenderWorkspace }
 }
 
 describe('useResearchGlobalModel（GMOD §6.1 draft/confirmed）', () => {
@@ -801,4 +838,636 @@ describe('#813 shared 模式本地模型禁用（capabilities.local_model）', (
     expect(researchModelBlockedHint('saving', t)).toBe('research.globalModel.saving')
     expect(researchModelBlockedHint('none', t)).toBe('')
   })
+})
+
+// ── PR7（issue #1768 第 4 项）：显式目标模型保存 / 回写 / 目标闸门 ──
+
+describe('PR7：显式目标模型 saveModel / restoreConfirmedModel / runGuarded / canExecuteModel', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.mocked(useResearchWorkspace).mockReturnValue({
+      projectId: 'proj_1',
+      role: 'owner',
+      isOwner: true,
+      isAdminReadonly: false,
+    })
+    vi.mocked(listModels).mockResolvedValue({ models: MODELS })
+    vi.mocked(getExecutionPreferences).mockResolvedValue(PREFS_M_LOCAL)
+    vi.mocked(getExternalEgressConsent).mockResolvedValue(CONSENT_VALID)
+    vi.mocked(acknowledgeExternalEgressConsent).mockResolvedValue(CONSENT_VALID)
+    vi.mocked(patchExecutionPreferences).mockImplementation(
+      async (_projectId, input) => ({
+        ...PREFS_M_LOCAL,
+        ...(input.preferred_model_id !== undefined
+          ? { preferred_model_id: input.preferred_model_id }
+          : {}),
+        ...(input.default_context_level !== undefined
+          ? { default_context_level: input.default_context_level }
+          : {}),
+      }),
+    )
+  })
+
+  it('saveModel(modelId) 显式目标：只 PATCH 目标模型并同步 confirmed/draft，不触发 chat 相关请求', async () => {
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      await result.current.saveModel('m-ext')
+    })
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(patchExecutionPreferences).toHaveBeenCalledWith('proj_1', {
+      preferred_model_id: 'm-ext',
+    })
+    const payload = vi.mocked(patchExecutionPreferences).mock.calls[0][1]
+    expect(Object.keys(payload)).toEqual(['preferred_model_id'])
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    expect(result.current.draftModelId).toBe('m-ext')
+    expect(result.current.confirmedModelAvailability).toBe('available')
+    expect(result.current.saveModelError).toBeNull()
+    expect(acknowledgeExternalEgressConsent).not.toHaveBeenCalled()
+    // 保存模型不得触发任何 chat/result 派发
+    expect(saveResultFromResult).not.toHaveBeenCalled()
+  })
+
+  it('saveModel(modelId) 失败：置错、draft 回滚到当前 confirmed、rethrow、confirmed 不变', async () => {
+    vi.mocked(patchExecutionPreferences).mockRejectedValue(new Error('target save failed'))
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    // 显式目标独立于当前 draft（draft 仍是 m-local）：验证 PATCH 的是传入目标
+    expect(result.current.draftModelId).toBe('m-local')
+    await act(async () => {
+      await expect(result.current.saveModel('m-ext')).rejects.toThrow('target save failed')
+    })
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(patchExecutionPreferences).toHaveBeenCalledWith('proj_1', {
+      preferred_model_id: 'm-ext',
+    })
+    expect(result.current.saveModelError).toBe('target save failed')
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-local')
+    expect(saveResultFromResult).not.toHaveBeenCalled()
+  })
+
+  it('saveModel(modelId) 校验：目标不在目录中时不发 PATCH 且拒绝', async () => {
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      await expect(result.current.saveModel('m-missing')).rejects.toThrow()
+    })
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-local')
+  })
+
+  it('saveModel(modelId) 校验：模型未加载完成时不发 PATCH 且拒绝', async () => {
+    vi.mocked(getExecutionPreferences).mockImplementation(() => new Promise(() => {}))
+    const { result } = renderGlobalModel()
+    await act(async () => {
+      await expect(result.current.saveModel('m-ext')).rejects.toThrow()
+    })
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+  })
+
+  it('saveModel(modelId) 校验：Admin 只读时不发 PATCH 且拒绝', async () => {
+    vi.mocked(useResearchWorkspace).mockReturnValue({
+      projectId: 'proj_1',
+      role: 'admin_readonly',
+      isOwner: false,
+      isAdminReadonly: true,
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      await expect(result.current.saveModel('m-ext')).rejects.toThrow()
+    })
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.confirmedModelId).toBe('m-local')
+  })
+
+  it('runGuarded({modelId}) 仅按目标模型判定并把目标传给 operation', async () => {
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    const operation = vi.fn(async (modelId: string) => `ran:${modelId}`)
+    let outcome: string | undefined
+    await act(async () => {
+      outcome = await result.current.runGuarded(operation, { modelId: 'm-ext' })
+    })
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(operation).toHaveBeenCalledWith('m-ext')
+    expect(outcome).toBe('ran:m-ext')
+    // 判闸门不改变 confirmed
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.canExecuteModel!('m-local')).toBe(true)
+    expect(result.current.canExecuteModel!('m-ext')).toBe(true)
+  })
+
+  it('runGuarded({modelId})：confirmed 不可用但目标可用时仍执行（仅判目标模型）', async () => {
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-gone',
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelId).toBe('m-gone')
+    expect(result.current.confirmedModelAvailability).toBe('unavailable')
+    expect(result.current.canExecute).toBe(false)
+
+    const operation = vi.fn(async (modelId: string) => modelId)
+    let outcome: string | undefined
+    await act(async () => {
+      outcome = await result.current.runGuarded(operation, { modelId: 'm-ext' })
+    })
+    expect(operation).toHaveBeenCalledWith('m-ext')
+    expect(outcome).toBe('m-ext')
+    expect(result.current.canExecuteModel!('m-ext')).toBe(true)
+    expect(result.current.canExecuteModel!('m-gone')).toBe(false)
+  })
+
+  it('runGuarded({modelId})：目标模型不存在或 modelId=null 时不执行且返回 undefined', async () => {
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    const operation = vi.fn(async () => 'ok')
+    let missingOutcome: string | undefined = 'sentinel'
+    let nullOutcome: string | undefined = 'sentinel'
+    await act(async () => {
+      missingOutcome = await result.current.runGuarded(operation, { modelId: 'm-missing' })
+      nullOutcome = await result.current.runGuarded(operation, { modelId: null })
+    })
+    expect(operation).not.toHaveBeenCalled()
+    expect(missingOutcome).toBeUndefined()
+    expect(nullOutcome).toBeUndefined()
+    expect(result.current.canExecuteModel!('m-missing')).toBe(false)
+    expect(result.current.canExecuteModel!(null)).toBe(false)
+  })
+
+  it('runGuarded({modelId})：shared GPU 下本地目标被拦，外部目标不受影响', async () => {
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    vi.mocked(listModels).mockResolvedValue({
+      models: MODELS,
+      capabilities: { local_model: SHARED_LOCAL_MODEL_CAPABILITY },
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    const localOp = vi.fn(async () => 'local')
+    const extOp = vi.fn(async (modelId: string) => `ran:${modelId}`)
+    let blockedOutcome: string | undefined = 'sentinel'
+    let allowedOutcome: string | undefined
+    await act(async () => {
+      blockedOutcome = await result.current.runGuarded(localOp, { modelId: 'm-local' })
+      allowedOutcome = await result.current.runGuarded(extOp, { modelId: 'm-ext' })
+    })
+    expect(localOp).not.toHaveBeenCalled()
+    expect(blockedOutcome).toBeUndefined()
+    expect(extOp).toHaveBeenCalledWith('m-ext')
+    expect(allowedOutcome).toBe('ran:m-ext')
+    expect(result.current.canExecuteModel!('m-local')).toBe(false)
+    expect(result.current.canExecuteModel!('m-ext')).toBe(true)
+  })
+
+  it('runGuarded({modelId})：保留 Admin 只读闸门', async () => {
+    vi.mocked(useResearchWorkspace).mockReturnValue({
+      projectId: 'proj_1',
+      role: 'admin_readonly',
+      isOwner: false,
+      isAdminReadonly: true,
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    const operation = vi.fn(async () => 'ok')
+    let outcome: string | undefined = 'sentinel'
+    await act(async () => {
+      outcome = await result.current.runGuarded(operation, { modelId: 'm-ext' })
+    })
+    expect(operation).not.toHaveBeenCalled()
+    expect(outcome).toBeUndefined()
+    expect(result.current.canExecuteModel!('m-ext')).toBe(false)
+  })
+
+  it('runGuarded({modelId})：保留保存中闸门（保存挂起时显式目标也被拦）', async () => {
+    let resolveSave!: (value: unknown) => void
+    vi.mocked(patchExecutionPreferences).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve as (value: unknown) => void
+        }) as never,
+    )
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    let savePromise: Promise<void> | null = null
+    act(() => {
+      savePromise = result.current.saveModel('m-ext')
+    })
+    await waitFor(() => expect(result.current.isSavingModel).toBe(true))
+    expect(result.current.canExecuteModel!('m-ext')).toBe(false)
+    const operation = vi.fn(async () => 'ok')
+    let outcome: string | undefined = 'sentinel'
+    await act(async () => {
+      outcome = await result.current.runGuarded(operation, { modelId: 'm-ext' })
+    })
+    expect(operation).not.toHaveBeenCalled()
+    expect(outcome).toBeUndefined()
+    await act(async () => {
+      resolveSave({ ...PREFS_M_LOCAL, preferred_model_id: 'm-ext' })
+      await savePromise
+    })
+    await waitFor(() => expect(result.current.isSavingModel).toBe(false))
+    expect(result.current.canExecuteModel!('m-ext')).toBe(true)
+    expect(result.current.confirmedModelId).toBe('m-ext')
+  })
+
+  it('同一事件循环：await saveModel(target) 后立即 runGuarded 使用目标模型（PATCH 先于 operation）', async () => {
+    const order: string[] = []
+    vi.mocked(patchExecutionPreferences).mockImplementation(async (_projectId, input) => {
+      order.push(`patch:${String(input.preferred_model_id)}`)
+      return { ...PREFS_M_LOCAL, preferred_model_id: input.preferred_model_id ?? null }
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    // 保存前捕获的闭包：模拟消费方尚未因保存成功重渲染
+    const saveModel = result.current.saveModel
+    const runGuarded = result.current.runGuarded
+    const operation = vi.fn(async (modelId: string) => {
+      order.push(`op:${modelId}`)
+      return `ran:${modelId}`
+    })
+    let outcome: string | undefined
+    await act(async () => {
+      await saveModel('m-ext')
+      outcome = await runGuarded(operation)
+    })
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(operation).toHaveBeenCalledWith('m-ext')
+    expect(outcome).toBe('ran:m-ext')
+    expect(order).toEqual(['patch:m-ext', 'op:m-ext'])
+    expect(result.current.confirmedModelId).toBe('m-ext')
+  })
+
+  it('同一事件循环：保存完成后使用保存中渲染的 runGuarded 闭包不再被保存中闸门误拦', async () => {
+    let resolveSave!: (value: unknown) => void
+    vi.mocked(patchExecutionPreferences).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve as (value: unknown) => void
+        }) as never,
+    )
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    let savePromise: Promise<void> | null = null
+    act(() => {
+      savePromise = result.current.saveModel('m-ext')
+    })
+    await waitFor(() => expect(result.current.isSavingModel).toBe(true))
+    const runGuardedDuringSaving = result.current.runGuarded
+    const operation = vi.fn(async (modelId: string) => modelId)
+    let outcome: string | undefined
+    await act(async () => {
+      resolveSave({ ...PREFS_M_LOCAL, preferred_model_id: 'm-ext' })
+      await savePromise
+      outcome = await runGuardedDuringSaving(operation)
+    })
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(operation).toHaveBeenCalledWith('m-ext')
+    expect(outcome).toBe('m-ext')
+  })
+
+  it('restoreConfirmedModel 回写旧模型成功：PATCH、confirmed 与模型草稿同步回旧值、返回 true', async () => {
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    let ok: boolean | undefined
+    await act(async () => {
+      ok = await result.current.restoreConfirmedModel!('m-local')
+    })
+    expect(ok).toBe(true)
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(patchExecutionPreferences).toHaveBeenCalledWith('proj_1', {
+      preferred_model_id: 'm-local',
+    })
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-local')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('restoreConfirmedModel：目标等于当前 confirmed 时直接返回 true 且不发 PATCH', async () => {
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    let ok: boolean | undefined
+    await act(async () => {
+      ok = await result.current.restoreConfirmedModel!('m-local')
+    })
+    expect(ok).toBe(true)
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+  })
+
+  it('restoreConfirmedModel 回写失败：返回 false、置错、不重试、draft/confirmed 不变', async () => {
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    vi.mocked(patchExecutionPreferences).mockRejectedValue(new Error('restore failed'))
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    act(() => result.current.setDraftModelId('m-ext'))
+    let ok: boolean | undefined = true
+    await act(async () => {
+      ok = await result.current.restoreConfirmedModel!('m-local')
+    })
+    expect(ok).toBe(false)
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(result.current.saveModelError).toBe('restore failed')
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    expect(result.current.draftModelId).toBe('m-ext')
+    // 不自动重试
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+  })
+
+  it('restoreConfirmedModel：Admin 只读时返回 false、不发 PATCH、设置可 dismiss 的 saveModelError', async () => {
+    vi.mocked(useResearchWorkspace).mockReturnValue({
+      projectId: 'proj_1',
+      role: 'admin_readonly',
+      isOwner: false,
+      isAdminReadonly: true,
+    })
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    act(() => result.current.setDraftModelId('m-local'))
+    let ok: boolean | undefined = true
+    await act(async () => {
+      ok = await result.current.restoreConfirmedModel!('m-local')
+    })
+    expect(ok).toBe(false)
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.saveModelError).toBe(
+      'research model cannot be restored in admin read-only mode',
+    )
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    expect(result.current.draftModelId).toBe('m-local')
+    act(() => result.current.dismissSaveModelError())
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('restoreConfirmedModel：目录缺失（目标不在模型目录）时返回 false、不发 PATCH、设置错误', async () => {
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    act(() => result.current.setDraftModelId('m-missing'))
+    let ok: boolean | undefined = true
+    await act(async () => {
+      ok = await result.current.restoreConfirmedModel!('m-missing')
+    })
+    expect(ok).toBe(false)
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.saveModelError).toBe('research target model is not available')
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-missing')
+  })
+
+  it('restoreConfirmedModel：模型目录未加载完成时返回 false、不发 PATCH、设置错误', async () => {
+    vi.mocked(getExecutionPreferences).mockImplementation(() => new Promise(() => {}))
+    const { result } = renderGlobalModel()
+    let ok: boolean | undefined = true
+    await act(async () => {
+      ok = await result.current.restoreConfirmedModel!('m-local')
+    })
+    expect(ok).toBe(false)
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.saveModelError).toBe('research model catalog is still loading')
+  })
+
+  it('restoreConfirmedModel(null)：目标为无模型时回写 preferred_model_id=null 并同步 confirmed/草稿', async () => {
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    let ok: boolean | undefined
+    await act(async () => {
+      ok = await result.current.restoreConfirmedModel!(null)
+    })
+    expect(ok).toBe(true)
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(patchExecutionPreferences).toHaveBeenCalledWith('proj_1', {
+      preferred_model_id: null,
+    })
+    expect(result.current.confirmedModelId).toBeNull()
+    expect(result.current.draftModelId).toBeNull()
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('canExecuteModel：纯读复用目录可用性判定（含 null/缺失/shared GPU/confirmed 不可用仍可判目标）', async () => {
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-gone',
+    })
+    vi.mocked(listModels).mockResolvedValue({
+      models: MODELS,
+      capabilities: { local_model: SHARED_LOCAL_MODEL_CAPABILITY },
+    })
+    const { result } = renderGlobalModel()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.canExecute).toBe(false)
+    expect(result.current.canExecuteModel!('m-local')).toBe(false)
+    expect(result.current.canExecuteModel!('m-ext')).toBe(true)
+    expect(result.current.canExecuteModel!('m-missing')).toBe(false)
+    expect(result.current.canExecuteModel!(null)).toBe(false)
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+  })
+  // ---- R4 M1/M2：真实 Provider 身份切换下的全局模型保存/回写身份绑定 ----
+
+  it('R4：身份 A→B 后旧闭包 restoreConfirmedModel 不发 PATCH、不改 confirmed/draft/error、返回 false', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    const staleRestore = result.current.restoreConfirmedModel!
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    let ok: boolean | undefined = true
+    await act(async () => {
+      ok = await staleRestore('m-local')
+    })
+    expect(ok).toBe(false)
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    expect(result.current.draftModelId).toBe('m-ext')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('R4：身份切换后旧闭包 restoreConfirmedModel 同值快路径不绕过身份校验（返回 false、不清错误）', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    const staleRestore = result.current.restoreConfirmedModel!
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      await expect(result.current.saveModel('m-missing')).rejects.toThrow()
+    })
+    expect(result.current.saveModelError).toBe('research target model is not available')
+    let ok: boolean | undefined = true
+    await act(async () => {
+      ok = await staleRestore('m-ext')
+    })
+    expect(ok).toBe(false)
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.saveModelError).toBe('research target model is not available')
+  })
+
+  it('R4：身份 A→B 后旧闭包 saveModel（无参/显式目标）不发 PATCH、不改状态、不置错', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    act(() => result.current.setDraftModelId('m-ext'))
+    const staleSave = result.current.saveModel
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    // draft 已由用户触碰（draftTouched=true），身份切换后仍保留 m-ext；旧闭包也携带 m-ext
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-ext')
+    await act(async () => {
+      await staleSave()
+      await staleSave('m-ext')
+    })
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-ext')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('R4：restoreConfirmedModel 的 PATCH 成功返回前身份已变，不写本地状态且返回 false', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    vi.mocked(getExecutionPreferences).mockResolvedValue({
+      ...PREFS_M_LOCAL,
+      preferred_model_id: 'm-ext',
+    })
+    let resolvePatch!: (value: unknown) => void
+    vi.mocked(patchExecutionPreferences).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePatch = resolve as (value: unknown) => void
+        }) as never,
+    )
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    let restorePromise: Promise<boolean> | null = null
+    act(() => {
+      restorePromise = result.current.restoreConfirmedModel!('m-local')
+    })
+    await waitFor(() => expect(patchExecutionPreferences).toHaveBeenCalledTimes(1))
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    let ok: boolean | undefined = true
+    await act(async () => {
+      resolvePatch({ ...PREFS_M_LOCAL, preferred_model_id: 'm-local' })
+      ok = await restorePromise!
+    })
+    expect(ok).toBe(false)
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    expect(result.current.draftModelId).toBe('m-ext')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('R4：saveModel 的 PATCH 成功返回前身份已变，不写本地状态', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    let resolvePatch!: (value: unknown) => void
+    vi.mocked(patchExecutionPreferences).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePatch = resolve as (value: unknown) => void
+        }) as never,
+    )
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    let savePromise: Promise<void> | null = null
+    act(() => {
+      savePromise = result.current.saveModel('m-ext')
+    })
+    await waitFor(() => expect(patchExecutionPreferences).toHaveBeenCalledTimes(1))
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      resolvePatch({ ...PREFS_M_LOCAL, preferred_model_id: 'm-ext' })
+      await savePromise
+    })
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-local')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('R4：身份 A→B 后旧闭包 clearModel 不发 PATCH、不改状态', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    const { result, rerenderWorkspace } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    const staleClear = result.current.clearModel
+    setWorkspaceIdentity('user-b', 2)
+    rerenderWorkspace()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      await staleClear()
+    })
+    expect(patchExecutionPreferences).not.toHaveBeenCalled()
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-local')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
+  it('R4：身份 A 当前闭包正常 saveModel/restore 仍成功（渲染期身份绑定不破坏正常路径）', async () => {
+    setWorkspaceIdentity('user-a', 1)
+    const { result } = renderGlobalModelWithIdentity()
+    await waitFor(() => expect(result.current.isLoadingModel).toBe(false))
+    await act(async () => {
+      await result.current.saveModel('m-ext')
+    })
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(1)
+    expect(patchExecutionPreferences).toHaveBeenLastCalledWith('proj_1', {
+      preferred_model_id: 'm-ext',
+    })
+    expect(result.current.confirmedModelId).toBe('m-ext')
+    expect(result.current.draftModelId).toBe('m-ext')
+    let ok: boolean | undefined
+    await act(async () => {
+      ok = await result.current.restoreConfirmedModel!('m-local')
+    })
+    expect(ok).toBe(true)
+    expect(patchExecutionPreferences).toHaveBeenCalledTimes(2)
+    expect(patchExecutionPreferences).toHaveBeenLastCalledWith('proj_1', {
+      preferred_model_id: 'm-local',
+    })
+    expect(result.current.confirmedModelId).toBe('m-local')
+    expect(result.current.draftModelId).toBe('m-local')
+    expect(result.current.saveModelError).toBeNull()
+  })
+
 })
